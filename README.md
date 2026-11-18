@@ -2,7 +2,7 @@
 
 This repository is the **public hub for feedback and resources related to the JARU programming language and its IDE**, as well as a collection of **official example code** written in JARU.
 
-> **NOTE:** The **The JARU IDE itself is not open source.** and **is not included in this repository**.  
+> **NOTE:** **The JARU IDE itself is not open source.** and **is not included in this repository**.  
 > This repository is intended for **public issue tracking, feature requests, and example code only**.
 
 ---
