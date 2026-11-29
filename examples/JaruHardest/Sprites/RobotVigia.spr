@@ -1,0 +1,1 @@
+{"version": 1, "imageNodeID": 19, "imageRelativePath": "Images\\spr_RobotVigia.bmp", "animation": {"fps": 8, "alignment": 0, "isTransparent": true, "backgroundColor": 16711935, "gridWidth": 22, "gridHeight": 14}, "regions": [{"x": 0, "y": 0, "width": 22, "height": 14}, {"x": 22, "y": 0, "width": 22, "height": 14}]}

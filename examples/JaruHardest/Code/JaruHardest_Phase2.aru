@@ -1,0 +1,1402 @@
+// =================================================================
+// JaruHardest - SECOND LOAD: inside the KALDAR base.
+//
+// FIXED screen, no scrolling: one room is one screen and that's it. You change
+// rooms by leaving through a side hatch, and FLOORS by taking a lift or a
+// chain, so the manual's "three levels plus the hangar" are literally
+// four rows of rooms.
+//
+// -----------------------------------------------------------------
+// THE COMBAT RULE IS REVERSED
+// -----------------------------------------------------------------
+// On the surface the weapons were split by HEIGHT. Here what matters is what
+// the creature is made of:
+//
+//   MORADOR      green reptile. IMMUNE to the laser: only melee brings it down.
+//   GABARDA      robot. The laser blows it apart.
+//   MICROSONDA   flying probe. The laser works on it too.
+//
+// So the weapon that solved the first load is useless here against
+// half of what you run into, and you have to relearn the game with the same
+// character. That is what made Dinamic's two loads feel like two
+// different games.
+//
+// And the laser RUNS DOWN: each shot drains the charge, which refills on its
+// own. It's from the original ("the laser runs down after each shot, so at
+// times you will have to wait for it to recharge") and it is what stops you
+// from shooting your way through the base even with no Morador enemies.
+//
+// -----------------------------------------------------------------
+// The task chain, from the manual
+// -----------------------------------------------------------------
+//   1. read a ship captain's CODE on a terminal
+//   2. connect the hyperspace JUMP systems on another terminal
+//   3. take a NUCLEAR BATTERY to the cargo lift marked [N]
+//   4. board the ship of that color and type in the code
+//
+// While carrying the battery you can neither fight nor climb: that is why the
+// base is laid out so that there is always a path of hatches and
+// lifts from the battery to the cargo lift.
+// =================================================================
+
+// --- base physics and sizes --------------------------------------
+const AG_HALF_W = 6
+const AG_HALF_H = 14
+const AG_CROUCH_H = 8
+
+// Climbing is slower than walking on purpose: the ladder is the only place
+// where you can neither fight nor dodge, so going up has to cost something.
+const CLIMB_SPEED = 1.1
+
+// The punch reaches LESS far than the kick but chains much
+// faster. That is what makes it worth having: against a Morador lunging at
+// you there is no time to lift your leg.
+const PUNCH_TOP = -12
+const PUNCH_BOTTOM = 0
+const PUNCH_REACH = 14
+const PUNCH_MS = 150
+const PUNCH_HIT_FROM = 40
+const PUNCH_HIT_TO = 120
+const PUNCH_COOLDOWN_MS = 90
+
+const BLOCK_MS = 400                 // how long the block lasts
+
+// The laser drains and recharges on its own.
+const LASER_MAX = 100
+const LASER_COST = 34                // three shots and then wait
+const LASER_REGEN_MS = 700           // how often the charge goes up one step
+const LASER_REGEN = 4
+
+const CLIMB_MS = 700                 // how long one chain section takes
+const LIFT_MS = 900                  // ...and one lift section
+
+// --- base creatures ----------------------------------------------
+const MOR_HALF_W = 8
+const MOR_HALF_H = 14
+const GAB_HALF_W = 10
+const GAB_HALF_H = 13
+const MIC_HALF_W = 8
+const MIC_HALF_H = 7
+
+const MOR_SPEED = 1.05
+const GAB_SPEED = 0.65
+const MIC_SPEED = 1.30
+const MIC_BOB = 7
+const MIC_RANGE = 80
+
+const PTS_MORADOR = 300
+const PTS_GABARDA = 250
+const PTS_MICROSONDA = 150
+
+// --- mission state -----------------------------------------------
+enum TASK
+    CODE, HYPER, POWER
+end
+
+var room = 0                         // room we are in
+var roomGrid = nil                   // room graphics
+var roomCells = nil                  // room collision
+var roomCache = nil                  // the 16 rooms already loaded: [graphics, cells]
+var baseTiles = nil
+var agent = nil
+var baseFoes = nil
+var baseShots = nil
+var baseIcon = nil
+
+var knowsCode = false                // has read the code on a terminal
+var hyperOn = false                  // has connected the jump
+var shipPowered = false              // the battery is in the cargo lift
+var carrying = false                 // is carrying the battery
+var batteryRoom = -1                 // where the battery is right now
+var batteryCol = 0
+var msgUntil = 0                     // until when the message is shown
+var msgText = ""
+
+// --- autopilot ---------------------------------------------------
+// On the surface the choreography was a list of world X values. Not here:
+// what has to be covered is a GRAPH of rooms, and there is a task order too.
+// The path is computed beforehand with a BFS over the room graph and comes
+// in BASE_PLAN (JaruHardest_Base.aru); here the steps are only CONSUMED: the game
+// has no pathfinder, since only the demo would use it.
+var planIdx = 0
+const BASE_STUCK_MS = 3000           // column not reached by then: give up on the step
+const FIGHT_RANGE = 44               // at this distance it fights instead of walking
+const FIGHT_BAND = 22                // vertical band that counts as "in front"
+
+// Templates: loaded once, and every instance clones them.
+var morTpl = nil
+var gabTpl = nil
+var micTpl = nil
+var baseShotTpl = nil
+var baseBoomTpl = nil
+
+// ----------------------------------------------------------------
+// Asset loading and handover
+//
+// The two loads do NOT fit in the ESP32 together, so entering the base
+// literally means dropping everything and loading again. It goes in this
+// order --release first, then request-- so the GC has the space free BEFORE
+// the new memory is requested, the exact opposite of what feels natural.
+// ----------------------------------------------------------------
+func FreeSurface()
+    player = nil
+    foes = nil
+    lasers = nil
+    lifeIcon = nil
+    freddyIcon = nil
+    foeTpl = nil
+    laserTpl = nil
+    boomTpl = nil
+    scene = nil
+    physScene = nil
+    mapGrid = nil
+    collGrid = nil
+    tileset = nil
+    // And collect it right now. Releasing is not enough: without a collection the S3
+    // was left with 300-476 B free and the first base room could not read its map
+    // ("Invalid GMAP file: header too short").
+    GC.collect()
+    println(">>> surface freed, free: ", memFree())
+end
+
+func LoadBase()
+    baseTiles = Bitmap.load("Images/BaseTiles.bmp")
+
+    roomCache = []
+    foreach (var r in ROOM_MAP)
+        roomCache.append(nil)
+    end
+
+    scene = Scene.new()
+    scene.physics = false
+    physScene = Scene.new()
+    physScene.physics = false
+
+    morTpl = Sprite.load("Sprites/Morador.spr")
+    gabTpl = Sprite.load("Sprites/Gabarda.spr")
+    micTpl = Sprite.load("Sprites/Microsonda.spr")
+    baseShotTpl = Sprite.load("Sprites/BaseLaser.spr")
+    baseBoomTpl = Sprite.load("Sprites/BaseBoom.spr")
+
+    baseIcon = Sprite.load("Sprites/BaseLife.spr")
+    baseIcon.pivot = [6, 6]
+
+    // The base is a fixed screen: the camera never moves.
+    mapCols = ROOM_COLS
+    mapRows = ROOM_ROWS
+    worldW = ROOM_COLS * TILE
+    camX = 0
+
+    agent = ObjAgent()
+    baseShots = []
+    var i = 0
+    while (i < MAX_LASERS)
+        baseShots.append(ObjBaseShot())
+        i++
+    end
+
+    // The battery starts where the map placed it.
+    batteryRoom = BATTERY[0][0]
+    batteryCol = BATTERY[0][1]
+
+    EnterRoom(ROOM_ENTRY, -1)
+    println(">>> base loaded, free: ", memFree())
+end
+
+// The return handover. It is really needed: on finishing the base the loop
+// called RestartLevel(), which is the SURFACE restart, and the first thing
+// it does is walk the creature list... which FreeSurface had set to
+// nil two minutes earlier. The VM died with "Object is not iterable" on the
+// victory screen, that is, in the one place nobody is looking.
+func FreeBase()
+    agent = nil
+    baseFoes = nil
+    baseShots = nil
+    baseIcon = nil
+    morTpl = nil
+    gabTpl = nil
+    micTpl = nil
+    baseShotTpl = nil
+    baseBoomTpl = nil
+    roomGrid = nil
+    roomCells = nil
+    roomCache = nil
+    baseTiles = nil
+    scene = nil
+    physScene = nil
+    collGrid = nil
+    GC.collect()                     // same as in FreeSurface
+    println(">>> base freed, free: ", memFree())
+end
+
+// Back to the title after finishing or losing in the base: the whole base is
+// released and the surface is loaded again, with its map dimensions.
+func BackToSurface()
+    FreeBase()
+    phase = 1
+    mapCols = MAP_COLS
+    mapRows = MAP_ROWS
+    worldW = WORLD_W
+    camX = 0
+    knowsCode = false
+    hyperOn = false
+    shipPowered = false
+    carrying = false
+    planIdx = 0
+    lives = START_LIVES
+    score = 0
+    energy = MAX_ENERGY
+    LoadGameplay()
+    demo = true
+    gameState = GS.TITLE
+    stateUntil = clock() + TITLE_MS
+    musicOk = StartMusic()
+end
+
+// ----------------------------------------------------------------
+// Rooms
+// ----------------------------------------------------------------
+
+// desde: where you come in from (-1 = initial spawn, 0 = west, 1 = east,
+// 2 = from above, 3 = from below). Decides where the agent is placed.
+func EnterRoom(idx, desde)
+    room = idx
+
+    // Rooms are loaded ONCE and kept. All 16 take 8 KB of grid
+    // across both layers, so keeping them is cheap, while reloading them at
+    // every door was really expensive: two new GridMaps and two to the garbage
+    // every time Freddy crossed a threshold, that is, a round of garbage
+    // collection right while collisions are running. It also removes the stutter
+    // that showed when changing screens.
+    if (roomCache[idx] == nil) then
+        // Collect before opening its files, once per room: on the S3 the internal
+        // RAM fills up with garbage during play, and without free space LittleFS
+        // cannot read the map ("Invalid GMAP file: header too short").
+        GC.collect()
+        var g = GridMap.load(ROOM_MAP[idx] + "_tiles.gmap")
+        g.tileset = baseTiles
+        g.wrapX = false
+        var c = GridMap.load(ROOM_MAP[idx] + "_cells.gmap")
+        c.solids = [BCELL_SOLID]
+        c.platforms = [BCELL_ONEWAY]
+        roomCache[idx] = [g, c]
+    end
+    roomGrid = roomCache[idx][0]
+    roomCells = roomCache[idx][1]
+
+    // The shared collision helpers read collGrid, so the current
+    // room IS the collision map while it lasts.
+    collGrid = roomCells
+    scene.setGridMap(roomGrid)
+    scene.setCamera(0, 0)
+
+    var col = ROOM_VCOL[idx]
+    if (desde == 0) then
+        agent.place(2 * TILE, FLOOR_ROW * TILE - AG_HALF_H)
+        agent.facing = DIR.RIGHT
+    elsif (desde == 1) then
+        agent.place((ROOM_COLS - 3) * TILE, FLOOR_ROW * TILE - AG_HALF_H)
+        agent.facing = DIR.LEFT
+    elsif (desde == 2 or desde == 3) then
+        agent.place(col * TILE + TILE, FLOOR_ROW * TILE - AG_HALF_H)
+    else
+        agent.place(4 * TILE, FLOOR_ROW * TILE - AG_HALF_H)
+        agent.facing = DIR.RIGHT
+    end
+
+    SpawnBaseFoes(idx)
+end
+
+func SpawnBaseFoes(idx)
+    if (baseFoes != nil) then
+        foreach (var f in baseFoes)
+            f.dispose()
+        end
+    end
+    baseFoes = []
+    foreach (var s in FOES)
+        if (s[0] == idx) then
+            baseFoes.append(ObjBaseFoe(s[1], s[2]))
+        end
+    end
+
+    // Same as on the surface: new bodies get their first prevX/prevY
+    // here. In the base it is even more necessary, because changing rooms
+    // happens mid-frame --from checkExits, inside the agent's update--
+    // and the creatures of the new room query collisions without ever having
+    // gone through a physScene.update().
+    physScene.update()
+end
+
+// One-line message at the very bottom. It is how the base talks: terminals
+// don't open menus, they say one sentence and switch off.
+func Say(txt)
+    msgText = txt
+    msgUntil = clock() + 2600
+end
+
+// ----------------------------------------------------------------
+// THE AGENT (the same Freddy, with the base's move set)
+// ----------------------------------------------------------------
+class ObjAgent
+    def init()
+        this.sprIdle = Sprite.load("Sprites/Base_Idle.spr")
+        this.sprWalk = Sprite.load("Sprites/Base_Walk.spr")
+        this.sprJump = Sprite.load("Sprites/Base_Jump.spr")
+        this.sprCrouch = Sprite.load("Sprites/Base_Crouch.spr")
+        this.sprKick = Sprite.load("Sprites/Base_Kick.spr")
+        this.sprPunch = Sprite.load("Sprites/Base_Punch.spr")
+        this.sprBlock = Sprite.load("Sprites/Base_Block.spr")
+        this.sprClimb = Sprite.load("Sprites/Base_Climb.spr")
+        this.sprCarry = Sprite.load("Sprites/Base_Carry.spr")
+        this.sprHit = Sprite.load("Sprites/Base_Hit.spr")
+
+        this.pose(this.sprIdle, 0)
+        this.pose(this.sprWalk, 110)
+        this.pose(this.sprJump, 0)
+        this.pose(this.sprCrouch, 0)
+        this.pose(this.sprKick, 0)
+        this.pose(this.sprPunch, 0)
+        this.pose(this.sprBlock, 0)
+        this.pose(this.sprClimb, 140)
+        this.pose(this.sprCarry, 110)
+        this.pose(this.sprHit, 0)
+
+        this.body = MakeBody(this.sprIdle, 32, AG_HALF_W, AG_HALF_H)
+        physScene.addSprite(this.body)
+
+        this.x = 64
+        this.y = 100
+        this.reset()
+    end
+
+    def pose(spr, rate)
+        spr.pivot = [14, 16]
+        spr.frameRate = rate
+        spr.loop = true
+    end
+
+    def reset()
+        this.vx = 0
+        this.vy = 0
+        this.facing = DIR.RIGHT
+        this.onGround = false
+        this.moving = false
+        this.crouching = false
+        this.climbing = false
+        this.riding = 0              // != 0 while the lift is going up or down
+        this.rideUntil = 0
+        this.rideDir = 0
+        this.kickUntil = 0
+        this.kickReady = 0
+        this.punchUntil = 0
+        this.punchReady = 0
+        this.hitDone = false
+        this.blockUntil = 0
+        this.fireReady = 0
+        this.charge = LASER_MAX
+        this.chargeAt = 0
+        this.invulnUntil = 0
+        this.dying = false
+        this.deadDone = false
+        this.prevJump = false
+        this.prevKick = false
+        this.prevPunch = false
+        this.prevFire = false
+        this.prevUse = false
+        this.prevUp = false
+        this.prevDown = false
+        this.stuckSince = clock()
+        this.stuckX = this.x
+    end
+
+    def place(px, py)
+        this.x = px
+        this.y = py
+        this.vx = 0
+        this.vy = 0
+        this.climbing = false
+        this.riding = 0
+        this.body.x = px
+        this.body.y = py
+    end
+
+    def hitH()
+        return this.crouching ? AG_CROUCH_H : AG_HALF_H
+    end
+
+    def hitY()
+        return this.crouching ? this.y + (AG_HALF_H - AG_CROUCH_H) : this.y
+    end
+
+    def busy()
+        return clock() < this.kickUntil or clock() < this.punchUntil
+    end
+
+    def blocking()
+        return clock() < this.blockUntil
+    end
+
+    // He has been hit. If he is blocking and the blow comes FROM THE FRONT,
+    // nothing happens: that is the whole point of blocking.
+    def hurt(fromX)
+        if (this.dying or clock() < this.invulnUntil) then return end
+        if (this.blocking()) then
+            var deFrente = this.facing == DIR.RIGHT ? fromX > this.x : fromX < this.x
+            if (deFrente) then
+                this.invulnUntil = clock() + 260
+                SfxKick()
+                return
+            end
+        end
+        energy -= TOUCH_DAMAGE
+        this.invulnUntil = clock() + TOUCH_INVULN_MS
+        this.vx = fromX < this.x ? hitPushback : -hitPushback
+        this.vy = -2.4 * speedScale
+        this.onGround = false
+        this.climbing = false
+        if (energy <= 0) then
+            energy = 0
+            this.kill()
+        else
+            SfxHurt()
+        end
+    end
+
+    def kill()
+        if (this.dying) then return end
+        this.dying = true
+        this.vx = 0
+        this.vy = -4.0 * speedScale
+        this.crouching = false
+        this.climbing = false
+        // On death the battery is dropped where he was: if it were lost, the
+        // game would be unwinnable and there would be no way to know it.
+        if (carrying) then
+            carrying = false
+            batteryRoom = room
+            batteryCol = this.x div TILE
+        end
+        lives -= 1
+        if (lives > 0) then
+            if (not PlayMusicOnce(DIE_MUSIC_PATH, MM_BACK, DIE_MUSIC_MS)) then SfxDie() end
+        else
+            if (not PlayMusicOnce(DIE_MUSIC_PATH, MM_END, DIE_MUSIC_MS)) then SfxDie() end
+        end
+    end
+
+    def cellHere()
+        return CellAt(this.x div TILE, (this.y + AG_HALF_H - 2) div TILE)
+    end
+
+    // The ladder must also be grabbable with the feet in the air --coming
+    // down through the gap in the upper walkway there is no other way--, so
+    // chest height is checked too, not just the cell at the feet.
+    def onLadder()
+        return this.cellHere() == BCELL_LADDER or
+               CellAt(this.x div TILE, this.y div TILE) == BCELL_LADDER
+    end
+
+    // Climbing between the TWO floors of the same room. While climbing there is
+    // no gravity or collision: the map generator opens the gap in the upper
+    // walkway right at the two ladder cells, so the column is
+    // clear from one floor to the other and there is nothing to bump into.
+    def climbStep()
+        this.y += this.vy
+
+        // At the very top: he lands on the upper walkway. And not in the ladder
+        // column, because what is there is the gap he has just come up through
+        // --if he were let go in mid-air he would fall back down it-- but on the
+        // cell next to it, which is floor.
+        if (this.vy < 0 and this.y + AG_HALF_H <= UPPER_ROW * TILE + 2) then
+            var col = this.x div TILE
+            if (CellAt(col - 1, UPPER_ROW) == BCELL_LADDER) then col = col - 1 end
+            var destino = col - 1
+            if (CellAt(destino, UPPER_ROW) != BCELL_SOLID) then destino = col + 2 end
+            this.x = destino * TILE + TILE div 2
+            this.y = UPPER_ROW * TILE - AG_HALF_H
+            this.land()
+            return
+        end
+
+        // At the very bottom: he lands on the room floor.
+        if (this.vy > 0 and this.y + AG_HALF_H >= FLOOR_ROW * TILE) then
+            this.y = FLOOR_ROW * TILE - AG_HALF_H
+            this.land()
+            return
+        end
+
+        this.body.x = this.x
+        this.body.y = this.y
+
+        // He has left the ladder sideways: let go, and physics takes over again.
+        if (not this.onLadder()) then
+            this.climbing = false
+            this.vy = 0
+            this.onGround = false
+        end
+    end
+
+    def land()
+        this.climbing = false
+        this.vy = 0
+        this.onGround = true
+        this.body.x = this.x
+        this.body.y = this.y
+    end
+
+    def update()
+        if (this.dying) then
+            ApplyGravity(this)
+            this.y += this.vy
+            this.body.x = this.x
+            this.body.y = this.y
+            if (this.y > WORLD_H + 40) then
+                this.dying = false
+                this.deadDone = true
+            end
+            return
+        end
+
+        // The laser charge refills on its own.
+        if (clock() >= this.chargeAt and this.charge < LASER_MAX) then
+            this.charge = this.charge + LASER_REGEN
+            if (this.charge > LASER_MAX) then this.charge = LASER_MAX end
+            this.chargeAt = clock() + LASER_REGEN_MS
+        end
+
+        // On a lift or while climbing, physics is not in charge: he goes where he must.
+        if (this.riding != 0) then
+            this.rideStep()
+            return
+        end
+
+        this.vx = 0
+        this.moving = false
+        if (demo) then
+            this.autoPlay()
+        else
+            this.readInput()
+        end
+
+        if (this.climbing) then
+            this.climbStep()
+        else
+            ApplyGravity(this)
+            ResolveHorizontal(this, AG_HALF_W, AG_HALF_H)
+            ResolveVertical(this, AG_HALF_W, AG_HALF_H)
+        end
+
+        this.checkExits()
+    end
+
+    def readInput()
+        var jumpNow = hasInput and Input.pressed(ACTION.JUMP)
+        var kickNow = hasInput and Input.pressed(ACTION.KICK)
+        var punchNow = hasInput and Input.pressed(ACTION.PUNCH)
+        var fireNow = hasInput and Input.pressed(ACTION.FIRE)
+        var useNow = hasInput and Input.pressed(ACTION.USE)
+        var upNow = hasInput and Input.pressed(ACTION.UP)
+        var downNow = hasInput and Input.pressed(ACTION.CROUCH)
+
+        this.crouching = downNow and this.onGround and not this.climbing
+
+        if (not this.crouching and not this.busy()) then
+            if (Input.pressed(ACTION.LEFT)) then
+                this.vx = -playerSpeed
+                this.facing = DIR.LEFT
+                this.moving = true
+            elsif (Input.pressed(ACTION.RIGHT)) then
+                this.vx = playerSpeed
+                this.facing = DIR.RIGHT
+                this.moving = true
+            end
+        end
+
+        // Lift and chain: used while standing in their column. The lift
+        // goes up and down; the chain does the same, but with the climbing pose.
+        var celda = this.cellHere()
+
+        // The room's ladder: grabbed by pressing up or down while standing in
+        // its column, and climbed for as long as it is held. It goes BEFORE the lift
+        // because they share keys, but they don't clash: the lift is in
+        // its own column, never in the ladder's.
+        if (this.onLadder() and not this.busy() and not carrying) then
+            if (upNow) then
+                this.climbing = true
+                this.vy = -CLIMB_SPEED
+            elsif (downNow) then
+                this.climbing = true
+                this.vy = CLIMB_SPEED
+            elsif (this.climbing) then
+                this.vy = 0             // releasing the key leaves him hanging, he doesn't fall
+            end
+            if (this.climbing) then
+                this.x = (this.x div TILE) * TILE + TILE div 2
+                this.moving = false
+                this.vx = 0
+                this.onGround = false
+                // The input edges still have to be closed before returning: otherwise, on
+                // stepping off the ladder the engine thinks everything that was already
+                // held down has just been pressed.
+                this.prevJump = jumpNow
+                this.prevKick = kickNow
+                this.prevPunch = punchNow
+                this.prevFire = fireNow
+                this.prevUse = useNow
+                this.prevUp = upNow
+                this.prevDown = downNow
+                return
+            end
+        elsif (this.climbing) then
+            this.climbing = false
+        end
+
+        if ((celda == BCELL_LIFT or celda == BCELL_CHAIN) and this.onGround) then
+            if (upNow and not this.prevUp and ROOM_LINK[room][2] >= 0) then
+                this.startRide(-1, celda == BCELL_CHAIN)
+            elsif (downNow and not this.prevDown and ROOM_LINK[room][3] >= 0) then
+                this.startRide(1, celda == BCELL_CHAIN)
+            end
+        end
+
+        if (jumpNow and not this.prevJump and this.onGround and
+            not this.crouching and not carrying) then
+            this.vy = jumpSpeed
+            this.onGround = false
+            SfxJump()
+        end
+        if (this.prevJump and not jumpNow and this.vy < 0) then
+            this.vy = this.vy * JUMP_CUT
+        end
+
+        // With the battery in his arms he can't fight: it takes both hands.
+        if (not carrying) then
+            if (kickNow and not this.prevKick) then this.kick() end
+            if (punchNow and not this.prevPunch) then this.punch() end
+            if (fireNow and not this.prevFire) then this.fire() end
+            if (downNow and not this.prevDown and not this.onGround) then
+                this.blockUntil = clock() + BLOCK_MS
+            end
+        end
+        if (useNow and not this.prevUse) then this.interact() end
+
+        this.prevJump = jumpNow
+        this.prevKick = kickNow
+        this.prevPunch = punchNow
+        this.prevFire = fireNow
+        this.prevUse = useNow
+        this.prevUp = upNow
+        this.prevDown = downNow
+    end
+
+    def kick()
+        if (carrying) then return end
+        if (this.crouching or this.busy() or clock() < this.kickReady) then return end
+        this.kickUntil = clock() + KICK_MS
+        this.kickReady = clock() + KICK_MS + KICK_COOLDOWN_MS
+        this.hitDone = false
+        SfxKick()
+    end
+
+    def punch()
+        if (carrying) then return end
+        if (this.crouching or this.busy() or clock() < this.punchReady) then return end
+        this.punchUntil = clock() + PUNCH_MS
+        this.punchReady = clock() + PUNCH_MS + PUNCH_COOLDOWN_MS
+        this.hitDone = false
+        SfxKick()
+    end
+
+    // The laser still fires ONLY while crouching, as on the surface, and it also
+    // uses up charge. It does nothing to Morador enemies: that is settled in the
+    // collision code, not when firing.
+    def fire()
+        if (not this.crouching) then return end
+        if (clock() < this.fireReady or this.charge < LASER_COST) then return end
+        var dir = this.facing == DIR.RIGHT ? 1 : -1
+        foreach (var l in baseShots)
+            if (not l.active) then
+                l.launch(this.x + dir * (AG_HALF_W + 8),
+                         this.y + AG_HALF_H - LASER_Y_OFF - 2, dir)
+                this.fireReady = clock() + LASER_COOLDOWN_MS
+                this.charge -= LASER_COST
+                this.chargeAt = clock() + LASER_REGEN_MS
+                SfxLaser()
+                return
+            end
+        end
+    end
+
+    // Use whatever is in front of him: terminal, battery, cargo lift or ship.
+    // It can't be called use(): 'use' is the keyword the language uses to
+    // import modules, and the preprocessor chokes on it before reaching the
+    // parser, so the error comes out as "expected module name".
+    def interact()
+        var c = this.x div TILE
+
+        // The column is checked at THREE heights: chest, feet and the FLOOR.
+        // The floor one was needed and missing: the cargo lift's [N] mark
+        // is painted on the walkway, that is, on the row Freddy stands on, not
+        // the one he occupies. Without it the autopilot reached the hangar, used
+        // the mark, nothing happened, and the game was left one step
+        // from the end without saying why.
+        var pecho = CellAt(c, FLOOR_ROW - 2)
+        var celda = CellAt(c, FLOOR_ROW - 1)
+        var suelo = CellAt(c, FLOOR_ROW)
+
+        if (pecho == BCELL_TERM or celda == BCELL_TERM) then
+            this.useTerminal()
+            return
+        end
+        if (celda == BCELL_CARGO or suelo == BCELL_CARGO) then
+            this.useCargo()
+            return
+        end
+        if (pecho == BCELL_SHIP or celda == BCELL_SHIP) then
+            this.useShip()
+            return
+        end
+        // The battery: picked up and dropped.
+        if (carrying) then
+            carrying = false
+            batteryRoom = room
+            batteryCol = c
+            Say("BATTERY ON THE FLOOR")
+        elsif (batteryRoom == room and abs(batteryCol - c) <= 1) then
+            carrying = true
+            Say("NUCLEAR BATTERY")
+        end
+    end
+
+    // The MICRODIGITAL BN 2003 terminals. The first one touched gives the
+    // code and the next connects the jump: no need to remember which does what,
+    // which in a cut-down base with four terminals would be a fake puzzle.
+    def useTerminal()
+        if (not knowsCode) then
+            knowsCode = true
+            println(">>> code known")
+            Say("CAPTAIN " + SHIP_NAME + ": KEY " + SHIP_CODE)
+            SfxDoor()
+        elsif (not hyperOn) then
+            hyperOn = true
+            println(">>> hyperspace connected")
+            Say("HYPERSPACE JUMP CONNECTED")
+            SfxDoor()
+        else
+            Say("MICRODIGITAL BN 2003 - ALL CLEAR")
+        end
+    end
+
+    def useCargo()
+        if (shipPowered) then
+            Say("REACTOR ALREADY CHARGED")
+        elsif (carrying) then
+            carrying = false
+            shipPowered = true
+            batteryRoom = -1
+            println(">>> reactor charged")
+            Say("REACTOR CHARGED")
+            SfxDoor()
+        else
+            Say("A NUCLEAR BATTERY IS NEEDED")
+        end
+    end
+
+    // The ship. This is where the task chain is checked, and the message
+    // says EXACTLY what is missing: an arcade adventure that only answers "no"
+    // is played by looking at a map on the internet, not by playing it.
+    def useShip()
+        if (not shipPowered) then
+            Say("THE SHIP HAS NO POWER")
+        elsif (not hyperOn) then
+            Say("HYPERSPACE JUMP NOT CONNECTED")
+        elsif (not knowsCode) then
+            Say("THE CAPTAIN'S KEY IS REQUIRED")
+        else
+            println(">>> SHIP STOLEN: phase 2 completed")
+            gameState = GS.WIN
+            stateUntil = clock() + CLEAR_MUSIC_MS
+            if (not PlayMusicOnce(CLEAR_MUSIC_PATH, MM_END, CLEAR_MUSIC_MS)) then
+                SfxDoor()
+            end
+        end
+    end
+
+    // --------------------------------------------------------- autopilot
+    // Consumes BASE_PLAN step by step. Movement steps count as
+    // done when the CURRENT room is the destination --not when the
+    // hatch is stepped on-- because the room change is made by checkExits, and
+    // marking it done earlier would leave the plan one step ahead forever.
+    def autoPlay()
+        if (planIdx >= len(BASE_PLAN)) then
+            this.moving = false
+            return
+        end
+
+        var paso = BASE_PLAN[planIdx]
+        var acc = paso[0]
+        var col = paso[1]
+        var destino = paso[2]
+
+        // A movement step already done: on to the next one.
+        if (destino >= 0 and room == destino) then
+            planIdx += 1
+            this.stuckSince = clock()
+            this.stuckX = this.x
+            return
+        end
+
+        // Combat comes first: never cross a room with a Morador on top of you.
+        if (this.autoFight()) then return end
+
+        // Watchdog: if the column is not reached in three seconds --a creature
+        // pushing, a failed jump-- the step is skipped. Better for the demo to
+        // limp on than to stand stuck in a corridor.
+        if (abs(this.x - this.stuckX) > 12) then
+            this.stuckX = this.x
+            this.stuckSince = clock()
+        elsif (clock() - this.stuckSince > BASE_STUCK_MS) then
+            planIdx += 1
+            this.stuckSince = clock()
+            return
+        end
+
+        var meta = col * TILE + TILE / 2
+        if (abs(this.x - meta) > 5) then
+            this.facing = this.x < meta ? DIR.RIGHT : DIR.LEFT
+            this.vx = this.facing == DIR.RIGHT ? playerSpeed : -playerSpeed
+            this.moving = true
+            return
+        end
+
+        // Already in the column: carry out whatever the step says.
+        if (acc == P_USE) then
+            this.interact()
+            planIdx += 1
+            this.stuckSince = clock()
+        elsif (acc == P_UP and this.onGround) then
+            this.startRide(-1, this.cellHere() == BCELL_CHAIN)
+        elsif (acc == P_DOWN and this.onGround) then
+            this.startRide(1, this.cellHere() == BCELL_CHAIN)
+        end
+        // W and E steps do nothing here: walking to the hatch's
+        // column already triggers checkExits, and the step closes itself when the
+        // room changes.
+    end
+
+    // Reactive combat. The base rule picks the weapon by itself: against a
+    // Morador only melee works, and against the rest the punch is
+    // preferred because it uses no charge and chains faster. The laser is
+    // kept for whatever is far away and is not a Morador.
+    def autoFight()
+        var cerca = nil
+        var dist = 999
+        foreach (var f in baseFoes)
+            if (f.vulnerable()) then
+                var dx = f.x - this.x
+                var delante = this.facing == DIR.RIGHT ? dx >= -10 : dx <= 10
+                var d = abs(dx)
+                if (delante and d < dist and abs(f.drawY() - this.y) < FIGHT_BAND) then
+                    cerca = f
+                    dist = d
+                end
+            end
+        end
+        if (cerca == nil) then return false end
+
+        if (dist < FIGHT_RANGE) then
+            this.crouching = false
+            this.punch()
+            this.vx = 0
+            return true
+        end
+        // Far: if it isn't a Morador and there is charge, crouch and fire. Against
+        // a Morador nothing is done from afar: he walks up to it.
+        if (not cerca.laserProof() and this.charge >= LASER_COST and dist < 130) then
+            this.crouching = this.onGround
+            this.vx = 0
+            if (this.crouching) then this.fire() end
+            return true
+        end
+        return false
+    end
+
+    // --- lifts and chains -----------------------------------------
+    def startRide(dir, esCadena)
+        this.riding = esCadena ? 2 : 1
+        this.rideDir = dir
+        this.rideUntil = clock() + (esCadena ? CLIMB_MS : LIFT_MS)
+        this.vx = 0
+        this.vy = 0
+        SfxJump()
+    end
+
+    def rideStep()
+        if (clock() < this.rideUntil) then
+            // Goes up or down slowly inside the room while the ride lasts.
+            this.y -= this.rideDir * 0.9 * speedScale
+            return
+        end
+        var destino = this.rideDir < 0 ? ROOM_LINK[room][2] : ROOM_LINK[room][3]
+        this.riding = 0
+        if (destino >= 0) then
+            EnterRoom(destino, this.rideDir < 0 ? 3 : 2)
+        else
+            this.place(this.x, FLOOR_ROW * TILE - AG_HALF_H)
+        end
+    end
+
+    // --- hatches ---------------------------------------------------
+    def checkExits()
+        var c = this.x div TILE
+        var celda = this.cellHere()
+        if (celda == BCELL_EXIT_W and ROOM_LINK[room][0] >= 0 and c <= 1) then
+            EnterRoom(ROOM_LINK[room][0], 1)
+        elsif (celda == BCELL_EXIT_E and ROOM_LINK[room][1] >= 0 and c >= ROOM_COLS - 2) then
+            EnterRoom(ROOM_LINK[room][1], 0)
+        end
+        if (this.y > WORLD_H + 8) then this.kill() end
+    end
+
+    // --- drawing ----------------------------------------------------
+    def draw()
+        if (this.dying) then
+            DrawSprite(this.sprHit, this.x, this.y, this.facing == DIR.LEFT)
+            return
+        end
+        if (clock() < this.invulnUntil and (clock() div 60) % 2 == 0) then return end
+
+        var spr = nil
+        if (this.riding == 2) then
+            spr = this.sprClimb
+        elsif (clock() < this.kickUntil) then
+            spr = this.sprKick
+            var t = KICK_MS - (this.kickUntil - clock())
+            spr.frame = (t >= KICK_HIT_FROM and t <= KICK_HIT_TO) ? 1 : 0
+        elsif (clock() < this.punchUntil) then
+            spr = this.sprPunch
+            var tp = PUNCH_MS - (this.punchUntil - clock())
+            spr.frame = (tp >= PUNCH_HIT_FROM and tp <= PUNCH_HIT_TO) ? 1 : 0
+        elsif (this.blocking()) then
+            spr = this.sprBlock
+        elsif (this.crouching) then
+            spr = this.sprCrouch
+        elsif (this.riding == 1) then
+            spr = this.sprIdle
+        elsif (not this.onGround) then
+            spr = this.sprJump
+            spr.frame = this.vy < 0 ? 0 : 1
+        elsif (carrying) then
+            spr = this.sprCarry
+        elsif (this.moving) then
+            spr = this.sprWalk
+        else
+            spr = this.sprIdle
+        end
+        DrawSprite(spr, this.x, this.y, this.facing == DIR.LEFT)
+    end
+end
+
+// ----------------------------------------------------------------
+// THE INHABITANTS
+// ----------------------------------------------------------------
+class ObjBaseFoe
+    def init(kind, col)
+        this.kind = kind
+        if (kind == F_MORADOR) then
+            this.halfW = MOR_HALF_W
+            this.halfH = MOR_HALF_H
+            this.speed = MOR_SPEED * speedScale
+            this.points = PTS_MORADOR
+            this.spr = Sprite.new(morTpl)
+            this.spr.pivot = [10, 13]
+            this.spr.frameRate = 150
+            this.bodyH = 28
+        elsif (kind == F_GABARDA) then
+            this.halfW = GAB_HALF_W
+            this.halfH = GAB_HALF_H
+            this.speed = GAB_SPEED * speedScale
+            this.points = PTS_GABARDA
+            this.spr = Sprite.new(gabTpl)
+            this.spr.pivot = [11, 12]
+            this.spr.frameRate = 220
+            this.bodyH = 26
+        else
+            this.halfW = MIC_HALF_W
+            this.halfH = MIC_HALF_H
+            this.speed = MIC_SPEED * speedScale
+            this.points = PTS_MICROSONDA
+            this.spr = Sprite.new(micTpl)
+            this.spr.pivot = [9, 7]
+            this.spr.frameRate = 110
+            this.bodyH = 14
+        end
+        this.spr.loop = true
+
+        this.boom = Sprite.new(baseBoomTpl)
+        this.boom.pivot = [10, 10]
+        this.boom.frameRate = 100
+        this.boom.loop = true
+
+        this.spawnX = col * TILE + TILE / 2
+        if (kind == F_MICROSONDA) then
+            this.body = nil
+            this.spawnY = (FLOOR_ROW - 4) * TILE
+        else
+            this.body = MakeBody(this.spr, this.bodyH, this.halfW, this.halfH)
+            physScene.addSprite(this.body)
+            this.spawnY = FLOOR_ROW * TILE - this.halfH
+        end
+        this.reset()
+    end
+
+    def reset()
+        this.x = this.spawnX
+        this.y = this.spawnY
+        this.vx = 0
+        this.vy = 0
+        this.facing = DIR.LEFT
+        this.onGround = false
+        this.alive = true
+        this.dying = false
+        this.dyingUntil = 0
+        this.bobPhase = random(64)
+        if (this.body != nil) then
+            this.body.x = this.x
+            this.body.y = this.y
+        end
+    end
+
+    def vulnerable()
+        return this.alive and not this.dying
+    end
+
+    // THE BASE RULE: the Morador does not fall to the laser. That is what forces
+    // you to get close and hit, and what turns the whole first load on its head.
+    def laserProof()
+        return this.kind == F_MORADOR
+    end
+
+    def kill()
+        if (not this.vulnerable()) then return end
+        this.dying = true
+        this.dyingUntil = clock() + FOE_DEATH_MS
+        this.vx = 0
+        this.boom.frame = 0
+        score += this.points
+        SfxFoeDies()
+    end
+
+    def dispose()
+        if (this.body != nil) then
+            physScene.removeSprite(this.body)
+            this.body = nil
+        end
+    end
+
+    def update()
+        if (not this.alive) then return end
+        if (this.dying) then
+            if (clock() >= this.dyingUntil) then
+                this.alive = false
+                this.dispose()
+                this.spr = nil
+                this.boom = nil
+            end
+            return
+        end
+
+        if (this.kind == F_MICROSONDA) then
+            this.x += this.facing == DIR.RIGHT ? this.speed : -this.speed
+            if (this.x > this.spawnX + MIC_RANGE) then this.facing = DIR.LEFT end
+            if (this.x < this.spawnX - MIC_RANGE) then this.facing = DIR.RIGHT end
+            if (this.x < TILE) then this.facing = DIR.RIGHT end
+            if (this.x > worldW - TILE) then this.facing = DIR.LEFT end
+            this.bobPhase += 1
+            return
+        end
+
+        // In the base creatures do NOT go through the collision grid. On the surface
+        // it was needed --there were heights, steps and ravines--, but here every
+        // walkable surface is a whole row of the screen: the floor
+        // walkway, the upper one and the service ones. A creature walking along a row
+        // only needs to know two things, whether there is a wall ahead and whether
+        // there is still floor ahead, and both are read by looking at two cells.
+        //
+        // It's cheaper: it saves two sprite-vs-grid sweeps per
+        // creature per frame. (The odd ERR_TYPE_MISMATCH that crashed the game
+        // was a GC bug in hitsGrid, fixed in the VM in August.)
+        var fila = (this.y + this.halfH + 1) div TILE
+        var delante = this.x + (this.facing == DIR.RIGHT ? this.halfW + 2 : -this.halfW - 2)
+        var col = delante div TILE
+        var suelo = CellAt(col, fila)
+        if (col < 1 or col > ROOM_COLS - 2 or
+            CellAt(col, fila - 1) == BCELL_SOLID or
+            (suelo != BCELL_SOLID and suelo != BCELL_ONEWAY)) then
+            this.facing = Flip(this.facing)
+        end
+
+        this.vx = this.facing == DIR.RIGHT ? this.speed : -this.speed
+        this.x += this.vx
+        this.y = fila * TILE - this.halfH
+        this.vy = 0
+        this.onGround = true
+        this.body.x = this.x
+        this.body.y = this.y
+    end
+
+    def bobY()
+        var p = this.bobPhase % 64
+        var t = p < 32 ? p : 64 - p
+        return (t - 16) * MIC_BOB / 16
+    end
+
+    def drawY()
+        return this.kind == F_MICROSONDA ? this.y + this.bobY() : this.y
+    end
+
+    def draw()
+        if (not this.alive) then return end
+        if (this.dying) then
+            DrawSprite(this.boom, this.x, this.drawY(), false)
+            return
+        end
+        DrawSprite(this.spr, this.x, this.drawY(), this.facing == DIR.RIGHT)
+    end
+end
+
+// ----------------------------------------------------------------
+// THE SHOT
+// ----------------------------------------------------------------
+class ObjBaseShot
+    def init()
+        this.spr = Sprite.new(baseShotTpl)
+        this.spr.pivot = [7, 2]
+        this.spr.frameRate = 50
+        this.spr.loop = true
+        this.active = false
+        this.x = 0
+        this.y = 0
+        this.dir = 1
+    end
+
+    def launch(x, y, dir)
+        this.x = x
+        this.y = y
+        this.dir = dir
+        this.active = true
+    end
+
+    def update()
+        if (not this.active) then return end
+        this.x += this.dir * laserSpeed
+        var morro = this.x + this.dir * LASER_HALF_W
+        if (IsSolidPixel(morro, this.y)) then
+            this.active = false
+            return
+        end
+        if (this.x < -32 or this.x > worldW + 32) then this.active = false end
+    end
+
+    def draw()
+        if (not this.active) then return end
+        DrawSprite(this.spr, this.x, this.y, this.dir < 0)
+    end
+end
+
+// ----------------------------------------------------------------
+// Collisions
+// ----------------------------------------------------------------
+func UpdateBaseShotHits()
+    foreach (var l in baseShots)
+        if (l.active) then
+            foreach (var f in baseFoes)
+                // Against a Morador the shot still vanishes, but it does
+                // nothing to it: you see the impact and get the rule without any labels.
+                if (f.vulnerable()) then
+                    if (Overlap(l.x, l.y, LASER_HALF_W, LASER_HALF_H,
+                                f.x, f.drawY(), f.halfW, f.halfH)) then
+                        if (not f.laserProof()) then f.kill() end
+                        l.active = false
+                        break
+                    end
+                end
+            end
+        end
+    end
+end
+
+// Kick and punch share one check: only the reach, the band and the
+// window in which they hit change.
+func UpdateMeleeHits()
+    var activo = false
+    var t = 0
+    var alcance = 0
+    var arriba = 0
+    var abajo = 0
+
+    if (clock() < agent.kickUntil) then
+        t = KICK_MS - (agent.kickUntil - clock())
+        activo = t >= KICK_HIT_FROM and t <= KICK_HIT_TO
+        alcance = KICK_REACH
+        arriba = KICK_TOP
+        abajo = KICK_BOTTOM
+    elsif (clock() < agent.punchUntil) then
+        t = PUNCH_MS - (agent.punchUntil - clock())
+        activo = t >= PUNCH_HIT_FROM and t <= PUNCH_HIT_TO
+        alcance = PUNCH_REACH
+        arriba = PUNCH_TOP
+        abajo = PUNCH_BOTTOM
+    end
+    if (not activo or agent.hitDone) then return end
+
+    var dir = agent.facing == DIR.RIGHT ? 1 : -1
+    var bx = agent.x + dir * (AG_HALF_W + alcance / 2)
+    var bhw = alcance / 2
+    var by = agent.y + (arriba + abajo) / 2
+    var bhh = (abajo - arriba) / 2
+
+    foreach (var f in baseFoes)
+        if (f.vulnerable()) then
+            if (Overlap(bx, by, bhw, bhh, f.x, f.drawY(), f.halfW, f.halfH)) then
+                f.kill()
+                agent.hitDone = true
+                return
+            end
+        end
+    end
+end
+
+func UpdateAgentHits()
+    if (agent.dying or clock() < agent.invulnUntil) then return end
+    foreach (var f in baseFoes)
+        if (f.vulnerable()) then
+            if (Overlap(agent.x, agent.hitY(), AG_HALF_W, agent.hitH(),
+                        f.x, f.drawY(), f.halfW, f.halfH)) then
+                agent.hurt(f.x)
+                return
+            end
+        end
+    end
+end
+
+// ----------------------------------------------------------------
+// Base HUD
+//
+// Same as the surface one plus the laser charge, which here is a
+// resource: without it the player can't tell why he sometimes can't fire.
+// ----------------------------------------------------------------
+func DrawBaseHud()
+    draw.color = 0x203050
+    draw.rect(0, HUD_Y, VIEW_W, SCREEN_H - HUD_Y, true)
+    draw.color = 0xFFD820
+    draw.rect(0, HUD_Y, VIEW_W, 2, true)
+
+    var barW = 86
+    draw.color = 0x101820
+    draw.rect(6, HUD_Y + 6, barW, 8, true)
+    var fill = barW * energy / MAX_ENERGY
+    if (energy > 60) then
+        draw.color = 0x40D050
+    elsif (energy > 25) then
+        draw.color = 0xE0C020
+    else
+        draw.color = 0xE03020
+    end
+    if (fill > 0) then draw.rect(6, HUD_Y + 6, fill, 8, true) end
+    draw.color = 0x88A0C0
+    draw.rect(6, HUD_Y + 6, barW, 8, false)
+
+    // Laser charge, below the energy.
+    draw.color = 0x101820
+    draw.rect(6, HUD_Y + 18, barW, 6, true)
+    draw.color = 0x00C8D8
+    var cw = barW * agent.charge / LASER_MAX
+    if (cw > 0) then draw.rect(6, HUD_Y + 18, cw, 6, true) end
+    draw.color = 0x88A0C0
+    draw.rect(6, HUD_Y + 18, barW, 6, false)
+
+    var i = 0
+    while (i < lives)
+        baseIcon.flipX = false
+        baseIcon.x = 102 + i * 15
+        baseIcon.y = HUD_Y + 13
+        draw.sprite(baseIcon)
+        i++
+    end
+
+    // The three tasks, as three lights: lit = done. It is the mental map
+    // of the mission in twelve pixels, without spending a text label per frame.
+    var tx = 156
+    var etiquetas = [knowsCode, hyperOn, shipPowered]
+    var j = 0
+    while (j < 3)
+        draw.color = etiquetas[j] ? 0x40E060 : 0x304060
+        draw.rect(tx + j * 12, HUD_Y + 8, 8, 8, true)
+        draw.color = 0x88A0C0
+        draw.rect(tx + j * 12, HUD_Y + 8, 8, 8, false)
+        j++
+    end
+
+    draw.color = 0xE8ECF8
+    DrawNumber(VIEW_W - 6 * (SEG_W + 3) - 6, HUD_Y + 6, score, 6)
+
+    if (clock() < msgUntil) then
+        draw.text(8, HUD_Y + 22, msgText, 0xFFD820)
+    end
+end
+
+// ----------------------------------------------------------------
+// The base loop, called from the main one
+// ----------------------------------------------------------------
+func UpdateBase()
+    physScene.update()
+
+    agent.update()
+    if (agent.deadDone) then
+        agent.deadDone = false
+        if (lives > 0) then
+            energy = MAX_ENERGY
+            agent.reset()
+            EnterRoom(room, -1)
+        else
+            gameState = GS.OVER
+            stateUntil = clock() + 4000
+        end
+        return
+    end
+
+    foreach (var f in baseFoes)
+        f.update()
+    end
+    foreach (var l in baseShots)
+        l.update()
+    end
+
+    UpdateBaseShotHits()
+    UpdateMeleeHits()
+    UpdateAgentHits()
+
+    scene.setCamera(0, 0)
+    scene.update()
+end
+
+func DrawBase()
+    draw.scene(scene)
+    foreach (var f in baseFoes)
+        f.draw()
+    end
+    foreach (var l in baseShots)
+        l.draw()
+    end
+    // The battery, if it is lying on the floor of this room.
+    if (not carrying and batteryRoom == room) then
+        draw.color = 0x00C860
+        draw.rect(batteryCol * TILE + 3, (FLOOR_ROW - 1) * TILE + 3, 10, 12, true)
+        draw.color = 0xA8A8B8
+        draw.rect(batteryCol * TILE + 3, (FLOOR_ROW - 1) * TILE + 3, 10, 12, false)
+    end
+    agent.draw()
+    DrawBaseHud()
+end

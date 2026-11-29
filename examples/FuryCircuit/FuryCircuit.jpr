@@ -1,0 +1,507 @@
+{
+  "projectname": "FuryCircuit",
+  "description": "Original 2D arcade fighter with native JARU physics and sprite hitboxes.",
+  "mainfilename": "Code\\FuryCircuit.aru",
+  "mainfileid": 2,
+  "active_esp32_profile_id": "fury-circuit-ttgo",
+  "active_esp32_chip": "ESP32",
+  "target_id": "windows",
+  "nodes": [
+    {
+      "id": 1,
+      "name": "Code",
+      "filename": "",
+      "filepathrelative": "Code",
+      "filesize": 0,
+      "nodetype": 0,
+      "metadata": {},
+      "children": [
+        {
+          "id": 2,
+          "name": "FuryCircuit.aru",
+          "filename": "FuryCircuit.aru",
+          "filepathrelative": "Code\\FuryCircuit.aru",
+          "filesize": 14448,
+          "nodetype": 1,
+          "metadata": {
+            "IsASTDirty": true
+          }
+        },
+        {
+          "id": 3,
+          "name": "Hardware.aru",
+          "filename": "Hardware.aru",
+          "filepathrelative": "Code\\Hardware.aru",
+          "filesize": 712,
+          "nodetype": 1,
+          "metadata": {
+            "IsASTDirty": true
+          }
+        },
+        {
+          "id": 501,
+          "name": "Arena.gen.aru",
+          "filename": "Arena.gen.aru",
+          "filepathrelative": "Code\\Arena.gen.aru",
+          "filesize": 6350,
+          "nodetype": 1,
+          "metadata": {
+            "IsASTDirty": true
+          }
+        },
+        {
+          "id": 502,
+          "name": "SceneRuntime.gen.aru",
+          "filename": "SceneRuntime.gen.aru",
+          "filepathrelative": "Code\\SceneRuntime.gen.aru",
+          "filesize": 7421,
+          "nodetype": 1,
+          "metadata": {
+            "IsASTDirty": true
+          }
+        }
+      , { "id": 503, "name": "Drivers", "filename": "", "filepathrelative": "Code\\Drivers", "filesize": 0, "nodetype": 0, "metadata": {}, "children": [{ "id": 504, "name": "DRV_SEESAW_GAMEPAD.aru", "filename": "DRV_SEESAW_GAMEPAD.aru", "filepathrelative": "Code\\Drivers\\DRV_SEESAW_GAMEPAD.aru", "filesize": 15619, "nodetype": 1, "metadata": { "IsASTDirty": true } }] }]
+    },
+    {
+      "id": 10,
+      "name": "Images",
+      "filename": "",
+      "filepathrelative": "Images",
+      "filesize": 0,
+      "nodetype": 0,
+      "metadata": {},
+      "children": [
+        {
+          "id": 100,
+          "name": "Astra.bmp",
+          "filename": "Astra.bmp",
+          "filepathrelative": "Images\\Astra.bmp",
+          "filesize": 162054,
+          "nodetype": 2,
+          "metadata": {
+            "Width": 900,
+            "Height": 60,
+            "PaletteOption": 1,
+            "SaveToData": false
+          }
+        },
+        {
+          "id": 101,
+          "name": "Brim.bmp",
+          "filename": "Brim.bmp",
+          "filepathrelative": "Images\\Brim.bmp",
+          "filesize": 162054,
+          "nodetype": 2,
+          "metadata": {
+            "Width": 900,
+            "Height": 60,
+            "PaletteOption": 1,
+            "SaveToData": false
+          }
+        },
+        {
+          "id": 106,
+          "name": "AstraCompact.bmp",
+          "filename": "AstraCompact.bmp",
+          "filepathrelative": "Images\\AstraCompact.bmp",
+          "filesize": 112374,
+          "nodetype": 2,
+          "metadata": {
+            "Width": 780,
+            "Height": 48,
+            "PaletteOption": 1,
+            "SaveToData": false
+          }
+        },
+        {
+          "id": 107,
+          "name": "BrimCompact.bmp",
+          "filename": "BrimCompact.bmp",
+          "filepathrelative": "Images\\BrimCompact.bmp",
+          "filesize": 112374,
+          "nodetype": 2,
+          "metadata": {
+            "Width": 780,
+            "Height": 48,
+            "PaletteOption": 1,
+            "SaveToData": false
+          }
+        },
+        {
+          "id": 103,
+          "name": "CyanHit.bmp",
+          "filename": "CyanHit.bmp",
+          "filepathrelative": "Images\\CyanHit.bmp",
+          "filesize": 5238,
+          "nodetype": 2,
+          "metadata": {
+            "Width": 72,
+            "Height": 24,
+            "PaletteOption": 1,
+            "SaveToData": false
+          }
+        },
+        {
+          "id": 104,
+          "name": "PinkHit.bmp",
+          "filename": "PinkHit.bmp",
+          "filepathrelative": "Images\\PinkHit.bmp",
+          "filesize": 5238,
+          "nodetype": 2,
+          "metadata": {
+            "Width": 72,
+            "Height": 24,
+            "PaletteOption": 1,
+            "SaveToData": false
+          }
+        },
+        {
+          "id": 105,
+          "name": "Invisible.bmp",
+          "filename": "Invisible.bmp",
+          "filepathrelative": "Images\\Invisible.bmp",
+          "filesize": 70,
+          "nodetype": 2,
+          "metadata": {
+            "Width": 2,
+            "Height": 2,
+            "PaletteOption": 1,
+            "SaveToData": false
+          }
+        },
+        {
+          "id": 120,
+          "name": "ArenaSkyTiles.bmp",
+          "filename": "ArenaSkyTiles.bmp",
+          "filepathrelative": "Images\\ArenaSkyTiles.bmp",
+          "filesize": 24630,
+          "nodetype": 2,
+          "metadata": {
+            "Width": 128,
+            "Height": 64,
+            "PaletteOption": 1,
+            "SaveToData": true
+          }
+        },
+        {
+          "id": 121,
+          "name": "ArenaStreetTiles.bmp",
+          "filename": "ArenaStreetTiles.bmp",
+          "filepathrelative": "Images\\ArenaStreetTiles.bmp",
+          "filesize": 46134,
+          "nodetype": 2,
+          "metadata": {
+            "Width": 128,
+            "Height": 120,
+            "PaletteOption": 1,
+            "SaveToData": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "Sprites",
+      "filename": "",
+      "filepathrelative": "Sprites",
+      "filesize": 0,
+      "nodetype": 0,
+      "metadata": {},
+      "children": [
+        {
+          "id": 200,
+          "name": "Astra.spr",
+          "filename": "Astra.spr",
+          "filepathrelative": "Sprites\\Astra.spr",
+          "filesize": 1707,
+          "nodetype": 3,
+          "metadata": {
+            "SpriteAlignment": 0,
+            "ZoomFactor": 5.0,
+            "BackgroundColor": 16711935,
+            "GridWidth": 60,
+            "GridHeight": 60,
+            "PanX": 0,
+            "PanY": 0,
+            "IsTransparent": true,
+            "FPS": 0,
+            "CellSize": 16,
+            "EditMode": 0,
+            "AnimationStatic": true,
+            "AnimationPosition": 1,
+            "ImageNodeID": 100
+          }
+        },
+        {
+          "id": 201,
+          "name": "Brim.spr",
+          "filename": "Brim.spr",
+          "filepathrelative": "Sprites\\Brim.spr",
+          "filesize": 1706,
+          "nodetype": 3,
+          "metadata": {
+            "SpriteAlignment": 0,
+            "ZoomFactor": 5.0,
+            "BackgroundColor": 16711935,
+            "GridWidth": 60,
+            "GridHeight": 60,
+            "PanX": 0,
+            "PanY": 0,
+            "IsTransparent": true,
+            "FPS": 0,
+            "CellSize": 16,
+            "EditMode": 0,
+            "AnimationStatic": true,
+            "AnimationPosition": 1,
+            "ImageNodeID": 101
+          }
+        },
+        {
+          "id": 206,
+          "name": "AstraCompact.spr",
+          "filename": "AstraCompact.spr",
+          "filepathrelative": "Sprites\\AstraCompact.spr",
+          "filesize": 1714,
+          "nodetype": 3,
+          "metadata": {
+            "SpriteAlignment": 0,
+            "ZoomFactor": 5.0,
+            "BackgroundColor": 16711935,
+            "GridWidth": 52,
+            "GridHeight": 48,
+            "PanX": 0,
+            "PanY": 0,
+            "IsTransparent": true,
+            "FPS": 0,
+            "CellSize": 16,
+            "EditMode": 0,
+            "AnimationStatic": true,
+            "AnimationPosition": 1,
+            "ImageNodeID": 106
+          }
+        },
+        {
+          "id": 207,
+          "name": "BrimCompact.spr",
+          "filename": "BrimCompact.spr",
+          "filepathrelative": "Sprites\\BrimCompact.spr",
+          "filesize": 1713,
+          "nodetype": 3,
+          "metadata": {
+            "SpriteAlignment": 0,
+            "ZoomFactor": 5.0,
+            "BackgroundColor": 16711935,
+            "GridWidth": 52,
+            "GridHeight": 48,
+            "PanX": 0,
+            "PanY": 0,
+            "IsTransparent": true,
+            "FPS": 0,
+            "CellSize": 16,
+            "EditMode": 0,
+            "AnimationStatic": true,
+            "AnimationPosition": 1,
+            "ImageNodeID": 107
+          }
+        },
+        {
+          "id": 203,
+          "name": "CyanHit.spr",
+          "filename": "CyanHit.spr",
+          "filepathrelative": "Sprites\\CyanHit.spr",
+          "filesize": 554,
+          "nodetype": 3,
+          "metadata": {
+            "SpriteAlignment": 0,
+            "ZoomFactor": 1.0,
+            "BackgroundColor": 0,
+            "GridWidth": 24,
+            "GridHeight": 24,
+            "PanX": 0,
+            "PanY": 0,
+            "IsTransparent": true,
+            "FPS": 0,
+            "CellSize": 16,
+            "EditMode": 0,
+            "AnimationStatic": true,
+            "AnimationPosition": 1,
+            "ImageNodeID": 103
+          }
+        },
+        {
+          "id": 204,
+          "name": "PinkHit.spr",
+          "filename": "PinkHit.spr",
+          "filepathrelative": "Sprites\\PinkHit.spr",
+          "filesize": 554,
+          "nodetype": 3,
+          "metadata": {
+            "SpriteAlignment": 0,
+            "ZoomFactor": 1.0,
+            "BackgroundColor": 0,
+            "GridWidth": 24,
+            "GridHeight": 24,
+            "PanX": 0,
+            "PanY": 0,
+            "IsTransparent": true,
+            "FPS": 0,
+            "CellSize": 16,
+            "EditMode": 0,
+            "AnimationStatic": true,
+            "AnimationPosition": 1,
+            "ImageNodeID": 104
+          }
+        },
+        {
+          "id": 205,
+          "name": "Invisible.spr",
+          "filename": "Invisible.spr",
+          "filepathrelative": "Sprites\\Invisible.spr",
+          "filesize": 379,
+          "nodetype": 3,
+          "metadata": {
+            "SpriteAlignment": 0,
+            "ZoomFactor": 1.0,
+            "BackgroundColor": 0,
+            "GridWidth": 16,
+            "GridHeight": 16,
+            "PanX": 0,
+            "PanY": 0,
+            "IsTransparent": true,
+            "FPS": 15,
+            "CellSize": 16,
+            "EditMode": 0,
+            "AnimationStatic": true,
+            "AnimationPosition": 1,
+            "ImageNodeID": 105
+          }
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "name": "Maps",
+      "filename": "",
+      "filepathrelative": "Maps",
+      "filesize": 0,
+      "nodetype": 0,
+      "metadata": {},
+      "children": [
+        {
+          "id": 300,
+          "name": "ArenaSky.map",
+          "filename": "ArenaSky.map",
+          "filepathrelative": "Maps\\ArenaSky.map",
+          "filesize": 22088,
+          "nodetype": 4,
+          "metadata": {
+            "TilemapMode": 0,
+            "TilesetNodeID": 120,
+            "MapWidth": 40,
+            "MapHeight": 30,
+            "TileWidth": 8,
+            "TileHeight": 8,
+            "BackgroundColor": 0,
+            "ZoomFactor": 3.0,
+            "ShowGrid": true
+          }
+        },
+        {
+          "id": 301,
+          "name": "ArenaStreet.map",
+          "filename": "ArenaStreet.map",
+          "filepathrelative": "Maps\\ArenaStreet.map",
+          "filesize": 22902,
+          "nodetype": 4,
+          "metadata": {
+            "TilemapMode": 0,
+            "TilesetNodeID": 121,
+            "MapWidth": 40,
+            "MapHeight": 30,
+            "TileWidth": 8,
+            "TileHeight": 8,
+            "BackgroundColor": 0,
+            "ZoomFactor": 3.0,
+            "ShowGrid": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "name": "Music",
+      "filename": "",
+      "filepathrelative": "Music",
+      "filesize": 0,
+      "nodetype": 0,
+      "metadata": {},
+      "children": [
+        {
+          "id": 400,
+          "name": "Challenge.jms",
+          "filename": "Challenge.jms",
+          "filepathrelative": "Music\\Challenge.jms",
+          "filesize": 15978,
+          "nodetype": 5,
+          "metadata": {
+            "TickMs": 105,
+            "Volume": 108,
+            "LoopEnabled": true,
+            "LoopStartEvent": 0,
+            "ZoomFactor": 1.0
+          }
+        },
+        {
+          "id": 401,
+          "name": "Fight.jms",
+          "filename": "Fight.jms",
+          "filepathrelative": "Music\\Fight.jms",
+          "filesize": 15977,
+          "nodetype": 5,
+          "metadata": {
+            "TickMs": 75,
+            "Volume": 108,
+            "LoopEnabled": true,
+            "LoopStartEvent": 0,
+            "ZoomFactor": 1.0
+          }
+        },
+        {
+          "id": 402,
+          "name": "Victory.jms",
+          "filename": "Victory.jms",
+          "filepathrelative": "Music\\Victory.jms",
+          "filesize": 15977,
+          "nodetype": 5,
+          "metadata": {
+            "TickMs": 94,
+            "Volume": 108,
+            "LoopEnabled": true,
+            "LoopStartEvent": 0,
+            "ZoomFactor": 1.0
+          }
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "name": "Scenes",
+      "filename": "",
+      "filepathrelative": "Scenes",
+      "filesize": 0,
+      "nodetype": 0,
+      "metadata": {},
+      "children": [
+        {
+          "id": 500,
+          "name": "Arena.scn",
+          "filename": "Arena.scn",
+          "filepathrelative": "Scenes\\Arena.scn",
+          "filesize": 1404,
+          "nodetype": 7,
+          "metadata": {}
+        }
+      ]
+    }
+  ]
+}

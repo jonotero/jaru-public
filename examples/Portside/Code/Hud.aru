@@ -1,0 +1,450 @@
+// What is drawn over the street: the big pieces above the cars, the markers
+// of the job, the HUD, the radio, the dialogs and the city map.
+use Sprite, Draw, Math, Sound
+
+const ICON_STAR = 0
+const ICON_STAR_OFF = 1
+const ICON_BRIDGE = 2          // open, warning, shut: 2, 3, 4
+const ICON_TAPE = 5
+const ICON_BOX = 6
+const ICON_PHONE = 7
+const ICON_KEY = 8
+const ICON_BANG = 9
+const ICON_GUN = 11
+const ICON_HEART = 12
+const ICON_ARROW = 16
+
+var sprIcons = Sprite.load("Sprites/Icons.spr")
+var sprTower = Sprite.load("Sprites/WaterTower.spr")
+var sprCrane = Sprite.load("Sprites/Crane.spr")
+var sprMast = Sprite.load("Sprites/Mast.spr")
+var sprCanopy = Sprite.load("Sprites/Canopy.spr")
+var sprFerry = Sprite.load("Sprites/Ferry.spr")
+var sprRamp = Sprite.load("Sprites/Ramp.spr")
+var sprMap = Sprite.load("Sprites/PauseMap.spr")
+sprIcons.frameRate = 0
+
+var ferryOff = 0.0          // how far the ferry has sailed
+var ferryGone = false
+
+func DrawAt(spr, wx, wy, margin)
+    if (not OnScreen(wx, wy, margin)) then return end
+    spr.x = int(wx) - camX
+    spr.y = int(wy) - camY
+    Draw.sprite(spr)
+end
+
+func DrawIcon(sx, sy, icon)
+    sprIcons.frame = icon
+    sprIcons.x = sx
+    sprIcons.y = sy
+    Draw.sprite(sprIcons)
+end
+
+// Under the cars: the ferry on the water and its ramp on the quay.
+func DrawUnder()
+    if (not ferryGone) then
+        if (ferryOff < 4) then DrawAt(sprRamp, P_RAMP_X, P_RAMP_Y, 40) end
+        DrawAt(sprFerry, P_FERRY_X + ferryOff, P_FERRY_Y, 130)
+    end
+end
+
+// Over the cars: what stands above the street.
+func DrawOver()
+    DrawAt(sprTower, P_TOWER_X, P_TOWER_Y, 40)
+    DrawAt(sprCrane, P_CRANE1_X + 34, P_CRANE1_Y, 90)
+    DrawAt(sprCrane, P_CRANE2_X + 34, P_CRANE2_Y, 90)
+    DrawAt(sprMast, P_MAST_X, P_MAST_Y, 40)
+    DrawAt(sprCanopy, P_CANOPY_X, P_CANOPY_Y, 60)
+end
+
+// The pistols lying around town, waiting for someone to walk over them.
+func DrawPickups()
+    for (var i = 0; i < PICKUP_COUNT; i++)
+        if (pickWait[i] > 0) then continue end
+        if (not OnScreen(PICK_X[i], PICK_Y[i], 16)) then continue end
+        var sx = int(PICK_X[i]) - camX
+        var sy = int(PICK_Y[i]) - camY
+        var bob = (frameCount div 6) mod 4
+        if (bob == 3) then bob = 1 end
+        FillRect(sx - 5, sy + 5, 10, 1, 0x0E1018)
+        DrawIcon(sx, sy - 2 - bob, ICON_GUN)
+        // a glint, so that it is seen from far
+        if (((frameCount div 10) mod 3) == 0) then
+            FillRect(sx + 5, sy - 9 - bob, 1, 5, 0xFFF0A0)
+            FillRect(sx + 3, sy - 7 - bob, 5, 1, 0xFFF0A0)
+        end
+    end
+end
+
+// ---- markers of the job ----------------------------------------------------------
+var mkX = [0.0, 0.0, 0.0, 0.0]
+var mkY = [0.0, 0.0, 0.0, 0.0]
+var mkR = [0.0, 0.0, 0.0, 0.0]
+var mkIcon = [0, 0, 0, 0]
+var mkN = 0
+
+func ClearMarkers()
+    mkN = 0
+end
+
+func AddMarker(x, y, r, icon)
+    if (mkN >= 4) then return end
+    mkX[mkN] = x
+    mkY[mkN] = y
+    mkR[mkN] = r
+    mkIcon[mkN] = icon
+    mkN++
+end
+
+// The outline on the ground where something has to stop.
+func DrawMarkersGround()
+    for (var i = 0; i < mkN; i++)
+        if (not OnScreen(mkX[i], mkY[i], 40)) then continue end
+        var s = int(mkR[i]) + ((frameCount div 8) mod 3)
+        var x0 = int(mkX[i]) - camX - s
+        var y0 = int(mkY[i]) - camY - s
+        var x1 = x0 + s * 2
+        var y1 = y0 + s * 2
+        var col = 0xFFD040
+        if (((frameCount div 8) mod 2) == 0) then col = 0xFFF0A0 end
+        FillRect(x0, y0, 7, 2, col)
+        FillRect(x0, y0, 2, 7, col)
+        FillRect(x1 - 7, y0, 7, 2, col)
+        FillRect(x1 - 2, y0, 2, 7, col)
+        FillRect(x0, y1 - 2, 7, 2, col)
+        FillRect(x0, y1 - 7, 2, 7, col)
+        FillRect(x1 - 7, y1 - 2, 7, 2, col)
+        FillRect(x1 - 2, y1 - 7, 2, 7, col)
+    end
+end
+
+func DrawMarkersIcons()
+    for (var i = 0; i < mkN; i++)
+        if (mkIcon[i] < 0) then continue end
+        if (not OnScreen(mkX[i], mkY[i], 30)) then continue end
+        var bob = (frameCount div 6) mod 4
+        if (bob == 3) then bob = 1 end
+        DrawIcon(int(mkX[i]) - camX, int(mkY[i]) - camY - int(mkR[i]) - 10 - bob, mkIcon[i])
+    end
+end
+
+// The nearest marker: its index, or -1.
+func NearestMarker()
+    var best = -1
+    var bestD = 999999.0
+    for (var i = 0; i < mkN; i++)
+        var d = Dist(PlayerX(), PlayerY(), mkX[i], mkY[i])
+        if (d < bestD) then
+            bestD = d
+            best = i
+        end
+    end
+    return best
+end
+
+// ---- HUD ---------------------------------------------------------------------------
+var hudObjective = ""
+var hudInfo = ""
+var hudInfoCol = 0
+var hudPrompt = ""
+var hudMoney = 0
+var hudLabelN = 0
+var hudLabelX = [0.0, 0.0]
+var hudLabelY = [0.0, 0.0]
+var hudLabelText = ["", ""]
+var hudLabelCol = [0, 0]
+
+// What the HUD writes at every step is kept until it changes: neither the
+// text nor its frames are worked out again for a picture that says the same.
+var hudTopA = ""           // the objective, as it was last written
+var hudTopInfo = ""
+var hudTopDist = -2        // the distance written under it, or -1 with no marker
+var hudTopB = ""           // the line under the objective
+var hudTopFrA = []
+var hudTopFrB = []
+var hudTopW = 0
+var hudSecs = -1           // the seconds of the bridge
+var hudSecsFr = []
+var hudNameFr = [nil, nil, nil, nil]     // the name of each kind of vehicle
+var hudCashOf = -999999    // the money
+var hudCashFr = []
+var hudCashW = 0
+
+func DrawHud()
+    var px = PlayerX()
+    var py = PlayerY()
+    // labels over things of the street (the plates of a job)
+    for (var q = 0; q < hudLabelN; q++)
+        var lt = hudLabelText[q]
+        var lw = lt.size() * 6
+        var lx = int(hudLabelX[q]) - camX - lw div 2
+        var ly = int(hudLabelY[q]) - camY - 24
+        Panel(lx - 3, ly - 2, lw + 6, 12)
+        DrawText(lx, ly, lt, hudLabelCol[q])
+    end
+    // the arrow to the objective
+    var m = NearestMarker()
+    var dist = 0
+    if (m >= 0) then
+        var dx = mkX[m] - px
+        var dy = mkY[m] - py
+        var d = sqrt(dx * dx + dy * dy)
+        dist = int(d / 4)
+        if (d > 64) then
+            var ax = int(px) - camX + int(dx / d * 46)
+            var ay = int(py) - camY + int(dy / d * 46)
+            ax = Clamp(ax, 12, SCREEN_W - 12)
+            ay = Clamp(ay, 34, SCREEN_H - 30)
+            DrawIcon(ax, ay, ICON_ARROW + Frame16(HeadingOf(dx, dy)))
+        end
+    end
+    // top left: the objective and how far it is
+    if (hudObjective != "") then
+        var shownDist = -1
+        if (m >= 0) then shownDist = dist end
+        if (hudObjective != hudTopA or hudInfo != hudTopInfo or shownDist != hudTopDist) then
+            hudTopA = hudObjective
+            hudTopInfo = hudInfo
+            hudTopDist = shownDist
+            var line = hudInfo
+            if (m >= 0) then
+                var far = dist.toString() + " m"
+                if (line == "") then
+                    line = far
+                else
+                    line = far + "   " + line
+                end
+            end
+            hudTopB = line
+            hudTopFrA = TextFrames(hudObjective)
+            hudTopFrB = TextFrames(line)
+            hudTopW = hudObjective.size()
+            if (line.size() > hudTopW) then hudTopW = line.size() end
+        end
+        Panel(0, 0, hudTopW * 6 + 8, 24)
+        DrawFrames(4, 3, hudTopFrA, COL_AMBER)
+        if (hudTopB != "") then DrawFrames(4, 13, hudTopFrB, hudInfoCol) end
+    end
+    // top right: the search and the bridge
+    if (stars > 0) then
+        var show = true
+        if (unseen > 8 and ((frameCount div 6) mod 2) == 0) then show = false end
+        Panel(SCREEN_W - 42, 0, 42, 20)
+        if (show) then
+            DrawIcon(SCREEN_W - 28, 10, ICON_STAR)
+            if (stars > 1) then
+                DrawIcon(SCREEN_W - 12, 10, ICON_STAR)
+            else
+                DrawIcon(SCREEN_W - 12, 10, ICON_STAR_OFF)
+            end
+        end
+    end
+    var by = 30
+    var bIcon = ICON_BRIDGE
+    var bCol = COL_MINT
+    if (bridgeState == BR_WARN) then
+        bIcon = ICON_BRIDGE + 1
+        bCol = COL_AMBER
+    elsif (bridgeState >= BR_SHUT) then
+        bIcon = ICON_BRIDGE + 2
+        bCol = COL_RED
+    end
+    Panel(SCREEN_W - 42, 20, 42, 20)
+    var blink = (bridgeState == BR_WARN and ((frameCount div 5) mod 2) == 0)
+    if (not blink) then DrawIcon(SCREEN_W - 12, by, bIcon) end
+    var secs = BridgeSeconds()
+    if (secs != hudSecs) then
+        hudSecs = secs
+        hudSecsFr = TextFrames(secs.toString())
+    end
+    DrawFrames(SCREEN_W - 22 - hudSecsFr.size() * 6, by - 4, hudSecsFr, bCol)
+    // bottom: the vehicle and the money
+    if (inCar >= 0) then
+        var c = cars[inCar]
+        var full = K_HP[c.kind]
+        var w = int(c.hp / full * 48)
+        Panel(0, 225, 64 + K_NAME[c.kind].size() * 6, 15)
+        FillRect(4, 229, 52, 7, 0x05080C)
+        var col = 0x48E080
+        if (c.hp < full * 0.6) then col = 0xFFC030 end
+        if (c.hp < full * 0.3) then col = 0xFF4838 end
+        if (w > 0) then FillRect(6, 231, w, 3, col) end
+        if (hudNameFr[c.kind] == nil) then hudNameFr[c.kind] = TextFrames(K_NAME[c.kind]) end
+        DrawFrames(60, 228, hudNameFr[c.kind], COL_GREY)
+    else
+        // on foot: Dani's health and, with a pistol, the rounds left
+        Panel(0, 225, 62, 15)
+        DrawIcon(8, 232, ICON_HEART)
+        FillRect(18, 229, 40, 7, 0x05080C)
+        var hw = int(daniHealth / HEALTH_MAX * 36)
+        var hcol = 0x48E080
+        if (daniHealth < HEALTH_MAX * 0.6) then hcol = 0xFFC030 end
+        if (daniHealth < HEALTH_MAX * 0.3) then hcol = 0xFF4838 end
+        if (hw > 0) then FillRect(20, 231, hw, 3, hcol) end
+        if (gunOwned) then
+            var rounds = gunAmmo.toString()
+            Panel(62, 225, 24 + rounds.size() * 6, 15)
+            DrawIcon(72, 232, ICON_GUN)
+            if (gunAmmo > 0) then
+                DrawText(83, 228, rounds, COL_WHITE)
+            else
+                DrawText(83, 228, rounds, COL_RED)
+            end
+        end
+    end
+    // a red frame around the screen when a bullet finds Dani
+    if (hurtFlash > 0) then
+        FillRect(0, 0, SCREEN_W, 3, 0xFF4838)
+        FillRect(0, SCREEN_H - 3, SCREEN_W, 3, 0xFF4838)
+        FillRect(0, 0, 3, SCREEN_H, 0xFF4838)
+        FillRect(SCREEN_W - 3, 0, 3, SCREEN_H, 0xFF4838)
+    end
+    if (hudMoney != hudCashOf) then
+        hudCashOf = hudMoney
+        var cash = "$" + hudMoney.toString()
+        hudCashFr = TextFrames(cash)
+        hudCashW = cash.size() * 6
+    end
+    Panel(SCREEN_W - hudCashW - 8, 225, hudCashW + 8, 15)
+    DrawFrames(SCREEN_W - 4 - hudCashFr.size() * 6, 228, hudCashFr, COL_AMBER)
+    // the circle that fills while a patrol holds Dani
+    if (bustT > 0.05) then
+        var lit = int(bustT / 3.0 * 12) + 1
+        for (var k = 0; k < 12; k++)
+            var ang = k * PI2 / 12.0
+            var rx = int(px) - camX + int(Math.sin(ang) * 17)
+            var ry = int(py) - camY - int(Math.cos(ang) * 17)
+            if (k < lit) then
+                FillRect(rx - 1, ry - 1, 3, 3, 0xFF4838)
+            else
+                FillRect(rx, ry, 1, 1, 0x8E98A8)
+            end
+        end
+    end
+    // the radio: its last two lines
+    var quiet = (inCar >= 0 and PlayerSpeed() < 3) or (inCar < 0 and (not daniMoving))
+    if (radioTime > 0 or (quiet and radioText[1] != "" and hudObjective != "")) then
+        Panel(0, 202, SCREEN_W, 24)
+        if (radioText[0] != "") then DrawText(4, 204, radioWho[0] + ": " + radioText[0], COL_GREY) end
+        DrawText(4, 214, radioWho[1] + ": " + radioText[1], COL_WHITE)
+    end
+    // what the E key does here
+    if (hudPrompt != "") then
+        var tw = hudPrompt.size() * 6 + 20
+        var tx = 160 - tw div 2
+        Panel(tx - 4, 180, tw + 8, 18)
+        DrawIcon(tx + 8, 189, ICON_KEY)
+        DrawText(tx + 20, 185, hudPrompt, COL_WHITE)
+    end
+    if (toastTime > 0) then
+        var ww = toastText.size() * 6
+        Panel(160 - ww div 2 - 6, 46, ww + 12, 15)
+        DrawTextCentered(50, toastText, toastCol)
+    end
+    // the horn of the bridge, for who plays without sound
+    if (bridgeState == BR_WARN and bridgeClock < BR_T_WARN + 4) then
+        if (((frameCount div 6) mod 2) == 0) then DrawTextRight(SCREEN_W - 4, 42, "BRIDGE HORN", COL_AMBER) end
+    end
+end
+
+// ---- dialogs -----------------------------------------------------------------------
+var dlgWho = []
+var dlgText = []
+var dlgIdx = 0
+var dlgActive = false
+var dlgCode = 0
+var dlgLines = []
+
+func Say(who, s)
+    dlgWho.append(who)
+    dlgText.append(s)
+end
+
+func StartDialog(code)
+    dlgIdx = 0
+    dlgCode = code
+    dlgActive = true
+    dlgLines = WrapText(dlgText[0], 48)
+end
+
+// Returns the code of the dialog on the step it ends, and -1 otherwise.
+func UpdateDialog()
+    if (Tapped(K_USE) or Tapped(K_ENTER) or Tapped(K_SPACE)) then
+        dlgIdx++
+        Sfx(880, 30, Sound.TRIANGLE, 0.25)
+        if (dlgIdx >= dlgWho.size()) then
+            dlgActive = false
+            dlgWho.clear()
+            dlgText.clear()
+            return dlgCode
+        end
+        dlgLines = WrapText(dlgText[dlgIdx], 48)
+    end
+    return -1
+end
+
+func DrawDialog()
+    Panel(8, 170, 304, 62)
+    FillRect(8, 170, 3, 62, 0x68DBC1)
+    DrawText(18, 175, dlgWho[dlgIdx], COL_MINT)
+    for (var i = 0; i < dlgLines.size(); i++)
+        DrawText(18, 188 + i * 10, dlgLines[i], COL_WHITE)
+    end
+    if (((frameCount div 10) mod 2) == 0) then DrawIcon(298, 220, ICON_KEY) end
+end
+
+// ---- the city map (pause) --------------------------------------------------------------
+func MapDot(wx, wy, color)
+    FillRect(32 + int(wx / 8) - 1, 30 + int(wy / 8) - 1, 3, 3, color)
+end
+
+func DrawCityMap()
+    FillRect(0, 0, SCREEN_W, SCREEN_H, 0x0A0E16)
+    sprMap.x = 160
+    sprMap.y = 126
+    Draw.sprite(sprMap)
+    var bcol = 0x48E080
+    var bword = "open: shuts in "
+    if (bridgeState == BR_WARN) then
+        bcol = 0xFFC030
+    elsif (bridgeState >= BR_SHUT) then
+        bcol = 0xFF4838
+        bword = "raised: opens in "
+    end
+    FillRect(32 + 120, 30 + 75, 16, 10, 0x0A0E16)
+    FillRect(32 + 122, 30 + 77, 12, 6, bcol)
+    DrawText(36, 34, "RADIO", COL_WHITE)
+    DrawText(36, 80, "WORKSHOP", COL_WHITE)
+    DrawText(102, 58, "OLD TOWN", COL_WHITE)
+    DrawText(46, 176, "MARKET", COL_WHITE)
+    DrawText(180, 90, "FISH MARKET", COL_WHITE)
+    DrawText(176, 44, "DOCKS", COL_WHITE)
+    DrawText(230, 34, "TERMINAL", COL_WHITE)
+    DrawText(182, 130, "SOUTH BASIN", COL_WHITE)
+    DrawText(124, 208, "RING ROAD", COL_WHITE)
+    for (var i = 0; i < mkN; i++)
+        MapDot(mkX[i], mkY[i], 0xFFD040)
+        FillRect(32 + int(mkX[i] / 8) - 2, 30 + int(mkY[i] / 8) - 2, 5, 1, 0xFFD040)
+        FillRect(32 + int(mkX[i] / 8) - 2, 30 + int(mkY[i] / 8) + 2, 5, 1, 0xFFD040)
+    end
+    // where a pistol lies
+    for (var g = 0; g < PICKUP_COUNT; g++)
+        if (pickWait[g] <= 0) then MapDot(PICK_X[g], PICK_Y[g], 0xFF6050) end
+    end
+    if (((frameCount div 8) mod 2) == 0) then MapDot(PlayerX(), PlayerY(), 0xFFFFFF) end
+    if (hudObjective == "") then
+        DrawText(32, 6, "PORTSIDE", COL_AMBER)
+    else
+        DrawText(32, 6, hudObjective, COL_AMBER)
+    end
+    var secs = BridgeSeconds()
+    var bc = COL_MINT
+    if (bridgeState == BR_WARN) then bc = COL_AMBER end
+    if (bridgeState >= BR_SHUT) then bc = COL_RED end
+    DrawText(32, 17, "Bridge " + bword + secs.toString() + " s", bc)
+    DrawText(32, 228, "TAB street", COL_WHITE)
+    FillRect(118, 230, 3, 3, 0xFF6050)
+    DrawText(124, 228, "pistol", COL_GREY)
+    DrawTextRight(288, 228, "ESC quit to title", COL_GREY)
+end

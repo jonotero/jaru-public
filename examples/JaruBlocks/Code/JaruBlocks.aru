@@ -1,0 +1,1252 @@
+// =================================================================
+// JaruBlocks - Classic falling-blocks puzzle for JARU
+// Created: 2026-06-13
+// Author : Jon Otero (with Claude)
+// Version: 1.0.0
+//
+// Controls (Windows): LEFT/RIGHT = move, UP = rotate,
+//                     DOWN = soft drop, SPACE = hard drop,
+//                     P = pause, M = music on/off, R = restart,
+//                     D = demo mode on/off
+// Controls (ESP32)  : buttons on GPIO 38/39 = move, 37 = rotate,
+//                     36 = soft drop (same wiring as SuperJaru)
+// Controls (JaruCade gamepad): joystick left/right move, down soft drop,
+//                     A rotate, B hard drop, Start start/pause,
+//                     Select demo on/off, X music on/off.
+// Waveshare ESP32-S3-LCD-2.8 (ST7789 + PCM5101 I2S DAC): GPIO 38/39/37
+// are taken by the audio WS, the TFT reset and the S3 octal PSRAM, so no
+// buttons are wired. Without the JaruCade gamepad that board just never
+// leaves the demo (see SetupInput) and plays with sound over the PCM5101.
+//
+// Demo mode: like the rest of the JARU sample games, it BOOTS PLAYING BY
+// ITSELF. Touching any control hands the game back to the player, and after
+// ATTRACT_MS with nobody playing the demo takes over again. The demo is a
+// real placement AI (see AiPlan), not random flailing: it scores every
+// rotation x column and then presses the same keys a player would.
+// Everything is drawn with primitives - no bitmap assets needed.
+// All timing is clock() based, so the game runs at the same real
+// speed on Windows (30 FPS) and ESP32 (~20 FPS).
+// =================================================================
+
+use Display, Input, GridMap, Sound
+use I2C
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+
+var draw = Display.draw
+
+enum ACTION
+    LEFT, RIGHT, ROTATE, DOWN, DROP, RESTART, MUSIC, PAUSE, DEMO
+end
+
+enum GAME_STATE
+    START, PLAYING, CLEARING, PAUSED, GAME_OVER
+end
+
+const SCREEN_W = 320
+const SCREEN_H = 240
+const VIEW_W = 320
+const VIEW_H = 240
+const FRAME_RATE = 30   // frames per second, kept by Display.fps
+
+// Board geometry (pixels)
+const COLS = 10
+const ROWS = 20
+const CELL = 11
+const BOARD_X = 105
+const BOARD_Y = 10
+
+// Piece kinds (index into shape/color tables)
+const P_I = 0
+const P_O = 1
+const P_T = 2
+const P_S = 3
+const P_Z = 4
+const P_J = 5
+const P_L = 6
+
+// Timing (milliseconds, real time on every platform)
+const SOFT_DROP_MS = 45
+const DAS_MS = 170          // delay before horizontal auto-repeat
+const ARR_MS = 55           // horizontal auto-repeat rate
+const CLEAR_FLASH_MS = 320  // line clear animation time
+const LOCK_BLINK_MS = 80
+// ESP32 has only 3 buttons, so the ROTATE button is overloaded:
+// a short tap rotates, holding it longer than this engages soft drop.
+const SOFT_DROP_HOLD_MS = 220
+
+// Colors
+const COL_BG = 0x101828
+const COL_PANEL = 0x182238
+const COL_BOARD_BG = 0x000000
+const COL_GRID = 0x1A2434
+const COL_FRAME = 0x8090B0
+const COL_TEXT = 0xFFFFFF
+const COL_TEXT_DIM = 0x90A0C0
+const COL_GHOST = 0x405068
+
+// Sound
+const SND_PRIORITY_SFX = 30
+// An effect takes its channel away from the music while it sounds, and a held
+// melody note it cuts does not come back. The music uses channels 0-2 (melody,
+// bass, arpeggio), so the constant move/rotate effects go on the free channel 3
+// and the occasional ones share channel 2, where a lost arpeggio note goes unnoticed.
+const SND_CH_FX1 = 3
+const SND_CH_FX2 = 2
+// Background music is the tracker file Music/GamePlay.jms (needs the I2S
+// backend - it is silent on buzzer-only boards). MUSIC_VOLUME is 0..255 and
+// overrides the file's own (loud) header volume; lower it if it is too loud.
+const MUSIC_FILE = "Music/GamePlay.jmu"
+const MUSIC_VOLUME = 110
+
+// AUTO_TEST is the CLI smoke test: the same AI, but acting every frame and
+// hard-dropping, so a whole game fits in AUTO_TEST_FRAMES and the run ends
+// by itself. It is off in normal builds; the watchable demo below is what
+// ships.
+const AUTO_TEST_FORCE = false
+const AUTO_TEST_FRAMES = 900
+var AUTO_TEST = false
+
+// Watchable self-playing demo. It falls at the normal per-level speed and
+// makes one move every AI_MOVE_MS, so the board looks like a real game.
+var demoMode = true
+var nextAiMove = 0
+const AI_MOVE_MS = 150
+const ATTRACT_MS = 10000    // idle time before the demo takes over again
+const DEMO_TITLE_MS = 3200  // how long the title is shown before it starts
+const DEMO_OVER_MS = 2600   // and how long GAME OVER stays up
+
+// Placement weights. Classic four-term evaluation: keep the stack low, take
+// lines, and above all do not bury holes - a hole costs about as much as
+// three quarters of a row of extra height.
+const AI_W_HEIGHT = -0.51
+const AI_W_LINES = 0.76
+const AI_W_HOLES = -0.36
+const AI_W_BUMP = -0.18
+const AI_REJECT = -1000000.0
+
+var lastHumanAt = 0
+var prevInputMask = -1   // -1 = no previous frame to compare against yet
+var titleAt = 0
+var gameOverAt = 0
+
+// Plan for the piece in play: where the AI wants to leave it.
+var aiPlanned = false
+var aiGoalRot = 0
+var aiGoalX = 0
+var aiHeights = []   // row of the first block in each column, ROWS if empty
+var aiRowFill = []   // filled cells per row
+
+// ----------------------------------------------------------------
+// Globals
+// ----------------------------------------------------------------
+var soundOk = false
+var musicOn = true
+var musicLoaded = false
+var hasDropKey = true // SPACE hard drop only exists on Windows
+
+var gameState = GAME_STATE.START
+var board = nil       // GridMap COLS x ROWS, 0 = empty, kind+1 = block
+var score = 0
+var lines = 0
+var level = 1
+var hiScore = 0
+
+var curKind = 0
+var curRot = 0
+var curX = 3
+var curY = 0
+var nextKind = 0
+var bag = []
+
+var nextFallTime = 0
+var dasDir = 0
+var dasTime = 0
+var clearRows = []    // full row indices being flashed
+var clearEndTime = 0
+var running = true
+var autoFrames = 0
+
+// ROTATE-button overload state (ESP32 tap-vs-hold, see SetupInput)
+var rotPressTime = 0     // clock() when ROTATE was last pressed
+var rotPending = false   // a rotation is queued, fires on release if still a tap
+var softDropHeld = false // soft drop currently engaged this frame
+
+// Piece data, built at startup:
+// pieceBlocks[kind][rot] = list of [x, y] cells inside the box
+var pieceBlocks = []
+// pieceProfile[kind][rot] = list of [dx, topRow, bottomRow], one entry per
+// column the piece occupies. It is what the AI drops down the board, and it
+// is built once at startup because it never changes.
+var pieceProfile = []
+// Block colors per kind: main / light bevel / dark bevel
+var colMain = [0x30C8C8, 0xE0D040, 0xB048D8, 0x50C840, 0xD84848, 0x5060D8, 0xE09030]
+var colLight = [0x88E8E8, 0xF0E898, 0xD898E8, 0x98E090, 0xE89898, 0x98A0E8, 0xF0C088]
+var colDark = [0x186868, 0x787018, 0x582870, 0x286820, 0x702020, 0x283070, 0x784E18]
+// Score per number of lines cleared at once (1..4), times level
+var lineScores = [0, 100, 300, 500, 800]
+
+func Clamp(value, minValue, maxValue)
+    if (value < minValue) then return minValue end
+    if (value > maxValue) then return maxValue end
+    return value
+end
+
+// ----------------------------------------------------------------
+// Piece shapes
+// Base rotation of each piece inside an N x N box (N = 4 for I,
+// 2 for O, 3 for the rest). The other 3 rotations are computed by
+// rotating the box clockwise: (x, y) -> (N-1-y, x).
+// ----------------------------------------------------------------
+func BuildPieces()
+    var bases = []
+    bases.append([[0, 1], [1, 1], [2, 1], [3, 1]]) // I
+    bases.append([[0, 0], [1, 0], [0, 1], [1, 1]]) // O
+    bases.append([[1, 0], [0, 1], [1, 1], [2, 1]]) // T
+    bases.append([[1, 0], [2, 0], [0, 1], [1, 1]]) // S
+    bases.append([[0, 0], [1, 0], [1, 1], [2, 1]]) // Z
+    bases.append([[0, 0], [0, 1], [1, 1], [2, 1]]) // J
+    bases.append([[2, 0], [0, 1], [1, 1], [2, 1]]) // L
+    var boxes = [4, 2, 3, 3, 3, 3, 3]
+
+    pieceBlocks = []
+    for (var k = 0;k < 7;k++)
+        var n = boxes[k]
+        var rots = []
+        var blocks = bases[k]
+        for (var r = 0;r < 4;r++)
+            rots.append(blocks)
+            var rotated = []
+            foreach (var b in blocks)
+                rotated.append([n - 1 - b[1], b[0]])
+            end
+            blocks = rotated
+        end
+        pieceBlocks.append(rots)
+    end
+
+    // Column profile of every shape. In a tetromino the cells of one column
+    // are always contiguous, so [top, bottom] describes the column exactly:
+    // top is what lands on the stack and bottom is what leaves holes under
+    // it.
+    pieceProfile = []
+    for (var k = 0;k < 7;k++)
+        var profRots = []
+        for (var r = 0;r < 4;r++)
+            var cols = []
+            for (var dx = 0;dx < 4;dx++)
+                var top = -1
+                var bottom = -1
+                foreach (var b in pieceBlocks[k][r])
+                    if (b[0] == dx) then
+                        if (top < 0 or b[1] < top) then top = b[1] end
+                        if (b[1] > bottom) then bottom = b[1] end
+                    end
+                end
+                if (top >= 0) then cols.append([dx, top, bottom]) end
+            end
+            profRots.append(cols)
+        end
+        pieceProfile.append(profRots)
+    end
+end
+
+// ----------------------------------------------------------------
+// System init
+// ----------------------------------------------------------------
+func SetupInput()
+    if (platform() == HW_WIN32) then
+        Input.map(ACTION.LEFT, "LEFT")
+        Input.map(ACTION.RIGHT, "RIGHT")
+        Input.map(ACTION.ROTATE, "UP")
+        Input.map(ACTION.DOWN, "DOWN")
+        Input.map(ACTION.DROP, "SPACE")
+        Input.map(ACTION.RESTART, "R")
+        Input.map(ACTION.MUSIC, "M")
+        Input.map(ACTION.PAUSE, "P")
+        Input.map(ACTION.DEMO, "D")
+    elsif (platform() == HW_ESP32S3) then
+        // Waveshare ESP32-S3-LCD-2.8: GPIO 38/39/37 are not free here -
+        // 38 is the PCM5101 I2S WS, 39 is the ST7789 reset and 37 is an
+        // octal-PSRAM line. Driving them as inputs would break audio and
+        // display, so no buttons are wired and the game runs as a
+        // self-playing demo (AUTO_TEST is forced on in main).
+        // The JaruCade gamepad (GamepadStart) makes it playable.
+        hasDropKey = false
+    else
+        // Other ESP32 boards have only 3 buttons (GPIO 38/39/37). There is
+        // no button on GPIO 36, and 34-39 are input-only pins with no
+        // internal pull-up, so mapping DOWN to a floating 36 would read
+        // as permanently pressed (runaway soft drop). Instead the ROTATE
+        // button is overloaded: tap = rotate, hold = soft drop.
+        Input.map(ACTION.LEFT, 38)
+        Input.map(ACTION.RIGHT, 39)
+        Input.map(ACTION.ROTATE, 37)
+        hasDropKey = false
+    end
+end
+
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// there and binds it to the game's actions; on any other board, or with no gamepad
+// plugged in, it returns nil and the game keeps its keys, GPIO buttons or demo.
+// Called once, AFTER the Input.map calls (Input.map clears what the gamepad pushed).
+// With the gamepad the S3 plays like Windows: rotate and soft drop are separate
+// (HandleRotateSoftDrop), B hard-drops, Start starts (IsStartPressed) and
+// pauses, Select toggles the demo and X the music (UpdateGame).
+var gamepad = nil
+
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(ACTION.LEFT, ACTION.RIGHT, -1, ACTION.DOWN, 200)   // up unused
+    gp.bind(ACTION.ROTATE, gp.BTN_A)
+    gp.bind(ACTION.DROP, gp.BTN_B)
+    gp.bind(ACTION.PAUSE, gp.BTN_START)
+    gp.bind(ACTION.DEMO, gp.BTN_SELECT)
+    gp.bind(ACTION.MUSIC, gp.BTN_X)
+    println("Gamepad ready")
+    return gp
+end
+
+// Once per frame, before reading Input.
+func GamepadUpdate()
+    if (gamepad != nil) then gamepad.update() end
+end
+
+func InitScreen()
+    Display.viewWidth = VIEW_W
+    Display.viewHeight = VIEW_H
+    Display.open(SCREEN_W, SCREEN_H)
+    Display.autoClear = false
+    Display.showBG = false
+    Display.mode(2)
+    draw.colorBG = COL_BG
+    Display.update()
+end
+
+func InitSound()
+    soundOk = Sound.init()
+    println(">>> Sound init: ", soundOk)
+    if (soundOk) then
+        // Volume is 0..255 and scales every channel. Buzzer boards want it
+        // loud; the Waveshare S3 drives a PCM5101 line-level DAC into an
+        // amplifier, so a much lower master keeps it from clipping. Bump
+        // SND_MASTER_S3 if your output is too quiet.
+        if (platform() == HW_ESP32S3) then
+            Sound.setMasterVolume(24)
+        else
+            Sound.setMasterVolume(120)
+        end
+        Sound.stopAll()
+
+        // Background music from file (I2S backends only).
+        musicLoaded = Sound.loadMusic(MUSIC_FILE)
+        if (musicLoaded) then
+            Sound.setMusicVolume(MUSIC_VOLUME)
+        end
+        println(">>> Music loaded: ", musicLoaded)
+    end
+end
+
+func Tone(ch, freq, vol, wave, ms)
+    if (not soundOk) then return end
+    Sound.tone(ch, freq, vol, wave, ms, SND_PRIORITY_SFX)
+end
+
+func PlayMoveSound()
+    Tone(SND_CH_FX1, 220, 50, Sound.PULSE, 25)
+end
+
+func PlayRotateSound()
+    Tone(SND_CH_FX1, 440, 60, Sound.PULSE, 35)
+end
+
+func PlayLockSound()
+    Tone(SND_CH_FX2, 160, 80, Sound.SQUARE, 50)
+end
+
+func PlayDropSound()
+    if (not soundOk) then return end
+    Tone(SND_CH_FX2, 120, 90, Sound.SQUARE, 40)
+    Sound.noise(70, 8, Sound.NOISE_SHORT, 40, SND_PRIORITY_SFX)
+end
+
+func PlayClearSound(count)
+    if (count >= 4) then
+        // Four lines at once!
+        Tone(SND_CH_FX1, 784, 100, Sound.SQUARE, 100)
+        Tone(SND_CH_FX2, 988, 100, Sound.SQUARE, 160)
+        Tone(SND_CH_FX1, 1318, 110, Sound.TRIANGLE, 280)
+    else
+        Tone(SND_CH_FX1, 660, 90, Sound.SQUARE, 70)
+        Tone(SND_CH_FX2, 880, 90, Sound.TRIANGLE, 130)
+    end
+end
+
+func PlayLevelUpSound()
+    Tone(SND_CH_FX1, 523, 100, Sound.TRIANGLE, 90)
+    Tone(SND_CH_FX2, 784, 100, Sound.TRIANGLE, 160)
+end
+
+func PlayGameOverSound()
+    if (not soundOk) then return end
+    Tone(SND_CH_FX1, 220, 110, Sound.SAW, 250)
+    Tone(SND_CH_FX2, 110, 120, Sound.TRIANGLE, 500)
+end
+
+// ----------------------------------------------------------------
+// Background music: the tracker file Music/GamePlay.jms, looped by the
+// audio mixer. Loaded once in InitSound; here we just start/stop it.
+// ----------------------------------------------------------------
+func StartGameplayMusic()
+    if (not soundOk or not musicLoaded or not musicOn) then return end
+    Sound.playMusic(true)   // restart from the top, looped
+end
+
+func StopGameplayMusic()
+    if (not soundOk or not musicLoaded) then return end
+    Sound.stopMusic()
+end
+
+// ----------------------------------------------------------------
+// Bag randomizer: deals all 7 pieces in random order, then refills.
+// ----------------------------------------------------------------
+func BagNext()
+    if (bag.size() == 0) then
+        var pool = [0, 1, 2, 3, 4, 5, 6]
+        while (pool.size() > 0)
+            var k = pool[random(0, pool.size() - 1)]
+            pool.remove(k)
+            bag.append(k)
+        end
+    end
+    var v = bag[0]
+    bag.remove(v)
+    return v
+end
+
+// ----------------------------------------------------------------
+// Board / piece logic
+// ----------------------------------------------------------------
+func ClearBoard()
+    for (var r = 0;r < ROWS;r++)
+        for (var c = 0;c < COLS;c++)
+            board.set(c, r, 0)
+        end
+    end
+end
+
+// True if the piece fits at (px, py) with the given rotation.
+// Cells above the board (y < 0) are allowed.
+func Fits(kind, rot, px, py)
+    foreach (var b in pieceBlocks[kind][rot])
+        var x = px + b[0]
+        var y = py + b[1]
+        if (x < 0 or x >= COLS or y >= ROWS) then return false end
+        if (y >= 0 and board.get(x, y) != 0) then return false end
+    end
+    return true
+end
+
+func FallInterval()
+    var ms = 850 - (level - 1) * 75
+    if (ms < 80) then ms = 80 end
+    return ms
+end
+
+func SpawnPiece()
+    curKind = nextKind
+    nextKind = BagNext()
+    curRot = 0
+    curX = curKind == P_O ? 4 : 3
+    curY = curKind == P_I ? -1 : 0
+    nextFallTime = clock() + FallInterval()
+    aiPlanned = false   // a new piece needs a new plan
+
+    if (!Fits(curKind, curRot, curX, curY)) then
+        GameOver()
+    end
+end
+
+func TryMove(dx)
+    if (Fits(curKind, curRot, curX + dx, curY)) then
+        curX += dx
+        PlayMoveSound()
+        return true
+    end
+    return false
+end
+
+// Rotate clockwise with simple wall kicks
+func TryRotate()
+    var newRot = (curRot + 1) mod 4
+    var kicks = [0, -1, 1, -2, 2]
+    foreach (var k in kicks)
+        if (Fits(curKind, newRot, curX + k, curY)) then
+            curRot = newRot
+            curX += k
+            PlayRotateSound()
+            return true
+        end
+    end
+    return false
+end
+
+func GhostY()
+    var y = curY
+    while (Fits(curKind, curRot, curX, y + 1))
+        y++
+    end
+    return y
+end
+
+func RowFull(r)
+    for (var c = 0;c < COLS;c++)
+        if (board.get(c, r) == 0) then return false end
+    end
+    return true
+end
+
+func CollapseRows()
+    var w = ROWS - 1
+    for (var r = ROWS - 1;r >= 0;r--)
+        if (!RowFull(r)) then
+            if (w != r) then
+                for (var c = 0;c < COLS;c++)
+                    board.set(c, w, board.get(c, r))
+                end
+            end
+            w--
+        end
+    end
+    while (w >= 0)
+        for (var c = 0;c < COLS;c++)
+            board.set(c, w, 0)
+        end
+        w--
+    end
+end
+
+func LockPiece()
+    var aboveTop = false
+    foreach (var b in pieceBlocks[curKind][curRot])
+        var x = curX + b[0]
+        var y = curY + b[1]
+        if (y < 0) then
+            aboveTop = true
+        else
+            board.set(x, y, curKind + 1)
+        end
+    end
+
+    if (aboveTop) then
+        GameOver()
+        return
+    end
+
+    // Any full rows?
+    clearRows = []
+    for (var r = 0;r < ROWS;r++)
+        if (RowFull(r)) then clearRows.append(r) end
+    end
+
+    if (clearRows.size() > 0) then
+        var count = clearRows.size()
+        score += lineScores[count] * level
+        lines += count
+        var newLevel = lines div 10 + 1
+        if (newLevel > level) then
+            level = newLevel
+            PlayLevelUpSound()
+        else
+            PlayClearSound(count)
+        end
+        gameState = GAME_STATE.CLEARING
+        clearEndTime = clock() + CLEAR_FLASH_MS
+    else
+        PlayLockSound()
+        SpawnPiece()
+    end
+end
+
+func HardDrop()
+    var ghost = GhostY()
+    score += (ghost - curY) * 2
+    curY = ghost
+    PlayDropSound()
+    LockPiece()
+end
+
+func GameOver()
+    gameState = GAME_STATE.GAME_OVER
+    gameOverAt = clock()
+    if (score > hiScore) then hiScore = score end
+    StopGameplayMusic()
+    PlayGameOverSound()
+end
+
+func StartGame()
+    ClearBoard()
+    score = 0
+    lines = 0
+    level = 1
+    bag = []
+    dasDir = 0
+    rotPending = false
+    softDropHeld = false
+    nextKind = BagNext()
+    SpawnPiece()
+    StartGameplayMusic()
+    gameState = GAME_STATE.PLAYING
+end
+
+// ----------------------------------------------------------------
+// Per-frame update
+// ----------------------------------------------------------------
+
+// ----------------------------------------------------------------
+// Demo pilot. It replaces the keyboard, not the game: it decides where the
+// piece should end up and then presses the very same keys a player would,
+// so there is no second path into the board that could drift from the
+// real one.
+// ----------------------------------------------------------------
+
+// Surface height of every column and how full every row is. Read once per
+// piece: from here on the search is arithmetic, no board lookups.
+func AiScanBoard()
+    aiHeights = []
+    for (var c = 0;c < COLS;c++)
+        var r = 0
+        while (r < ROWS and board.get(c, r) == 0)
+            r++
+        end
+        aiHeights.append(r)
+    end
+
+    aiRowFill = []
+    for (var r = 0;r < ROWS;r++)
+        var filled = 0
+        for (var c = 0;c < COLS;c++)
+            if (board.get(c, r) != 0) then filled += 1 end
+        end
+        aiRowFill.append(filled)
+    end
+end
+
+// Score of leaving this piece at (rot, px). A piece dropped straight down
+// only ever sees the surface of each column - it cannot slide under an
+// overhang - so the landing row is exact, not an estimate.
+func AiScore(kind, rot, px)
+    var profile = pieceProfile[kind][rot]
+
+    var landing = ROWS
+    foreach (var p in profile)
+        var x = px + p[0]
+        if (x < 0 or x >= COLS) then return AI_REJECT end
+        var limit = aiHeights[x] - p[2] - 1
+        if (limit < landing) then landing = limit end
+    end
+
+    // Sticking out of the top of the board is a loss, never a placement.
+    foreach (var p in profile)
+        if (landing + p[1] < 0) then return AI_REJECT end
+    end
+
+    var holes = 0
+    var aggregate = 0
+    var bumpiness = 0
+    var previous = 0
+    for (var c = 0;c < COLS;c++)
+        var height = aiHeights[c]
+        foreach (var p in profile)
+            if (px + p[0] == c) then
+                var top = landing + p[1]
+                if (top < height) then height = top end
+                // Whatever is left between the piece and the old surface is
+                // buried for good: that is what the AI is really avoiding.
+                var gap = aiHeights[c] - (landing + p[2] + 1)
+                if (gap > 0) then holes += gap end
+            end
+        end
+        aggregate += ROWS - height
+        if (c > 0) then bumpiness += abs(height - previous) end
+        previous = height
+    end
+
+    // Rows the piece completes. Cells of the piece per row plus what the
+    // row already had.
+    var cleared = 0
+    for (var dy = 0;dy < 4;dy++)
+        var cells = 0
+        foreach (var b in pieceBlocks[kind][rot])
+            if (b[1] == dy) then cells += 1 end
+        end
+        if (cells > 0) then
+            var r = landing + dy
+            if (r >= 0 and r < ROWS and aiRowFill[r] + cells == COLS) then
+                cleared += 1
+            end
+        end
+    end
+
+    return AI_W_HEIGHT * aggregate + AI_W_LINES * cleared +
+        AI_W_HOLES * holes + AI_W_BUMP * bumpiness
+end
+
+// Every rotation by every column, 40 placements. Ties keep the first one
+// found, which is the least rotated and leftmost: fewer keys to press.
+func AiPlan()
+    AiScanBoard()
+
+    aiGoalRot = curRot
+    aiGoalX = curX
+    var best = AI_REJECT
+
+    for (var rot = 0;rot < 4;rot++)
+        for (var px = -2;px < COLS;px++)
+            var value = AiScore(curKind, rot, px)
+            if (value > best) then
+                best = value
+                aiGoalRot = rot
+                aiGoalX = px
+            end
+        end
+    end
+
+    aiPlanned = true
+end
+
+// One key per call: first the rotations, then the sideways walk. If the
+// move is refused the piece is boxed in, so the plan settles for where it
+// already is instead of pushing against a wall forever.
+func AiStep()
+    if (curRot != aiGoalRot) then
+        if (!TryRotate()) then aiGoalRot = curRot end
+        return
+    end
+    if (curX < aiGoalX) then
+        if (!TryMove(1)) then aiGoalX = curX end
+        return
+    end
+    if (curX > aiGoalX) then
+        if (!TryMove(-1)) then aiGoalX = curX end
+    end
+end
+
+// At high levels the piece falls faster than the pilot moves it, so the
+// pace is tied to gravity and never slower than a third of a row.
+func AiMoveDelay()
+    var ms = FallInterval() div 3
+    if (ms > AI_MOVE_MS) then ms = AI_MOVE_MS end
+    if (ms < 20) then ms = 20 end
+    return ms
+end
+
+func AutoPlay()
+    if (!aiPlanned) then AiPlan() end
+
+    // Once the piece is over its column, the pilot holds soft drop, exactly
+    // like a player who has decided. Gravity is never touched.
+    softDropHeld = curRot == aiGoalRot and curX == aiGoalX
+
+    if (AUTO_TEST) then
+        // CLI smoke test: no waiting and a hard drop to finish, so a whole
+        // game fits in AUTO_TEST_FRAMES.
+        AiStep()
+        if (softDropHeld) then HardDrop() end
+        return
+    end
+
+    if (clock() < nextAiMove) then return end
+    nextAiMove = clock() + AiMoveDelay()
+    AiStep()
+end
+
+// Who is holding the controls. The demo key is left out of the mask on
+// purpose: releasing it would count as a change and switch off the demo
+// that pressing it had just switched on.
+func UpdateDemoControl()
+    var now = clock()
+
+    var mask = 0
+    if (Input.pressed(ACTION.LEFT)) then mask += 1 end
+    if (Input.pressed(ACTION.RIGHT)) then mask += 2 end
+    if (Input.pressed(ACTION.ROTATE)) then mask += 4 end
+    if (Input.pressed(ACTION.DOWN)) then mask += 8 end
+    if (Input.pressed(ACTION.DROP)) then mask += 16 end
+    if (Input.pressed(ACTION.RESTART)) then mask += 32 end
+    if (Input.pressed(ACTION.PAUSE)) then mask += 64 end
+
+    if (Input.justPressed(ACTION.DEMO)) then
+        demoMode = !demoMode
+        lastHumanAt = now
+    elsif (prevInputMask >= 0 and mask != prevInputMask) then
+        // The CHANGE is what counts, not the level: on a board with no
+        // buttons wired the input-only GPIOs float and read as pressed for
+        // ever, and by level the demo would die on the first frame.
+        demoMode = false
+        lastHumanAt = now
+    end
+    prevInputMask = mask
+
+    if (!demoMode and now - lastHumanAt > ATTRACT_MS) then
+        demoMode = true
+    end
+end
+
+// Reads the ROTATE / soft-drop controls and sets softDropHeld for this
+// frame. On Windows they are separate keys (UP rotates, DOWN soft-drops),
+// and so they are with the JaruCade gamepad (A rotates, joystick down).
+// On ESP32 the single ROTATE button is overloaded: a short tap rotates,
+// holding it past SOFT_DROP_HOLD_MS soft-drops without rotating.
+func HandleRotateSoftDrop()
+    softDropHeld = false
+
+    if (platform() == HW_WIN32 or gamepad != nil) then
+        if (Input.justPressed(ACTION.ROTATE)) then
+            TryRotate()
+        end
+        if (Input.pressed(ACTION.DOWN)) then
+            softDropHeld = true
+        end
+        return
+    end
+
+    if (Input.justPressed(ACTION.ROTATE)) then
+        // Press: queue a rotation, decide tap vs hold on the way out
+        rotPressTime = clock()
+        rotPending = true
+    elsif (Input.pressed(ACTION.ROTATE)) then
+        if (rotPending and clock() - rotPressTime >= SOFT_DROP_HOLD_MS) then
+            rotPending = false   // long hold: cancel the queued rotation
+        end
+        if (!rotPending) then
+            softDropHeld = true  // soft drop engaged while held
+        end
+    elsif (Input.released(ACTION.ROTATE)) then
+        if (rotPending) then
+            TryRotate()          // it was a short tap
+            rotPending = false
+        end
+    end
+end
+
+func UpdatePlaying()
+    if (demoMode) then
+        AutoPlay()
+        if (gameState != GAME_STATE.PLAYING) then return end
+    else
+        // Horizontal movement with auto-repeat (DAS/ARR)
+        if (Input.justPressed(ACTION.LEFT)) then
+            TryMove(-1)
+            dasDir = -1
+            dasTime = clock() + DAS_MS
+        elsif (Input.justPressed(ACTION.RIGHT)) then
+            TryMove(1)
+            dasDir = 1
+            dasTime = clock() + DAS_MS
+        elsif (dasDir == -1 and Input.pressed(ACTION.LEFT)) then
+            if (clock() >= dasTime) then
+                TryMove(-1)
+                dasTime = clock() + ARR_MS
+            end
+        elsif (dasDir == 1 and Input.pressed(ACTION.RIGHT)) then
+            if (clock() >= dasTime) then
+                TryMove(1)
+                dasTime = clock() + ARR_MS
+            end
+        else
+            dasDir = 0
+        end
+
+        HandleRotateSoftDrop()
+
+        if ((hasDropKey or gamepad != nil) and Input.justPressed(ACTION.DROP)) then
+            HardDrop()
+            return
+        end
+    end
+
+    // Gravity (clock based, soft drop accelerates it)
+    var interval = FallInterval()
+    var softDrop = false
+    if (AUTO_TEST) then
+        softDrop = true   // fast smoke test: drop quickly
+    elsif (softDropHeld) then
+        softDrop = true
+    end
+    if (softDrop and interval > SOFT_DROP_MS) then
+        interval = SOFT_DROP_MS
+    end
+
+    if (clock() >= nextFallTime) then
+        if (Fits(curKind, curRot, curX, curY + 1)) then
+            curY++
+            if (softDrop) then score++ end
+        else
+            LockPiece()
+        end
+        nextFallTime = clock() + interval
+    end
+end
+
+func UpdateClearing()
+    if (clock() >= clearEndTime) then
+        CollapseRows()
+        clearRows = []
+        SpawnPiece()
+        if (gameState == GAME_STATE.CLEARING) then
+            gameState = GAME_STATE.PLAYING
+        end
+    end
+end
+
+// The demo starts on its own, but not instantly: the title and the GAME
+// OVER panel stay up long enough to be read, like an arcade in attract.
+func IsStartPressed()
+    if (demoMode) then
+        if (AUTO_TEST) then return true end
+        if (gameState == GAME_STATE.GAME_OVER) then
+            return clock() - gameOverAt > DEMO_OVER_MS
+        end
+        return clock() - titleAt > DEMO_TITLE_MS
+    end
+    // The gamepad Start feeds PAUSE: here it starts, in play it pauses.
+    return Input.justPressed(ACTION.ROTATE) or Input.justPressed(ACTION.DROP) or
+        Input.justPressed(ACTION.RESTART) or
+        (gamepad != nil and Input.justPressed(ACTION.PAUSE))
+end
+
+func UpdateGame()
+    GamepadUpdate()
+    Input.update()
+    UpdateDemoControl()
+
+    // With the gamepad only MUSIC (X) reaches this block: RESTART has no button.
+    if (platform() == HW_WIN32 or gamepad != nil) then
+        if (Input.justPressed(ACTION.MUSIC)) then
+            musicOn = !musicOn
+            if (musicOn) then
+                StartGameplayMusic()
+            else
+                StopGameplayMusic()
+            end
+        end
+        if (Input.justPressed(ACTION.RESTART) and gameState == GAME_STATE.PLAYING) then
+            StartGame()
+            return
+        end
+    end
+
+    switch (gameState)
+        case GAME_STATE.START :
+            if (IsStartPressed()) then
+                StartGame()
+            end
+
+        case GAME_STATE.PLAYING :
+            if (!demoMode and Input.justPressed(ACTION.PAUSE)) then
+                gameState = GAME_STATE.PAUSED
+                Sound.pauseMusic()
+            else
+                UpdatePlaying()
+            end
+
+        case GAME_STATE.CLEARING :
+            UpdateClearing()
+
+        case GAME_STATE.PAUSED :
+            if (Input.justPressed(ACTION.PAUSE) or Input.justPressed(ACTION.ROTATE)) then
+                gameState = GAME_STATE.PLAYING
+                nextFallTime = clock() + FallInterval()
+                if (musicOn) then Sound.resumeMusic() end
+            end
+
+        case GAME_STATE.GAME_OVER :
+            if (IsStartPressed()) then
+                StartGame()
+            end
+    end
+end
+
+// ----------------------------------------------------------------
+// Drawing
+// ----------------------------------------------------------------
+func DrawBlock(px, py, k)
+    draw.color = colDark[k]
+    draw.rect(px, py, CELL - 1, CELL - 1, true)
+    draw.color = colMain[k]
+    draw.rect(px, py, CELL - 2, CELL - 2, true)
+    draw.color = colLight[k]
+    draw.rect(px, py, CELL - 2, 2, true)
+    draw.rect(px, py, 2, CELL - 2, true)
+end
+
+func DrawBoardFrame()
+    draw.color = COL_FRAME
+    draw.rect(BOARD_X - 3, BOARD_Y - 3, COLS * CELL + 6, ROWS * CELL + 6, false)
+    draw.rect(BOARD_X - 2, BOARD_Y - 2, COLS * CELL + 4, ROWS * CELL + 4, false)
+    draw.color = COL_BOARD_BG
+    draw.rect(BOARD_X, BOARD_Y, COLS * CELL, ROWS * CELL, true)
+
+    // Faint grid
+    draw.color = COL_GRID
+    for (var c = 1;c < COLS;c++)
+        draw.rect(BOARD_X + c * CELL - 1, BOARD_Y, 1, ROWS * CELL, true)
+    end
+    for (var r = 1;r < ROWS;r++)
+        draw.rect(BOARD_X, BOARD_Y + r * CELL - 1, COLS * CELL, 1, true)
+    end
+end
+
+func DrawBoard()
+    var flashOn = ((clock() div LOCK_BLINK_MS) mod 2) == 0
+
+    for (var r = 0;r < ROWS;r++)
+        var flashing = false
+        if (gameState == GAME_STATE.CLEARING) then
+            foreach (var fr in clearRows)
+                if (fr == r) then flashing = true end
+            end
+        end
+
+        for (var c = 0;c < COLS;c++)
+            var v = board.get(c, r)
+            if (flashing) then
+                if (flashOn) then
+                    draw.color = 0xFFFFFF
+                    draw.rect(BOARD_X + c * CELL, BOARD_Y + r * CELL,
+                        CELL - 1, CELL - 1, true)
+                end
+            elsif (v != 0) then
+                DrawBlock(BOARD_X + c * CELL, BOARD_Y + r * CELL, v - 1)
+            end
+        end
+    end
+end
+
+func DrawPiece()
+    if (gameState != GAME_STATE.PLAYING) then return end
+
+    // Ghost (landing preview)
+    var gy = GhostY()
+    if (gy != curY) then
+        draw.color = COL_GHOST
+        foreach (var b in pieceBlocks[curKind][curRot])
+            var y = gy + b[1]
+            if (y >= 0) then
+                draw.rect(BOARD_X + (curX + b[0]) * CELL,
+                    BOARD_Y + y * CELL, CELL - 1, CELL - 1, false)
+            end
+        end
+    end
+
+    foreach (var b in pieceBlocks[curKind][curRot])
+        var y = curY + b[1]
+        if (y >= 0) then
+            DrawBlock(BOARD_X + (curX + b[0]) * CELL, BOARD_Y + y * CELL, curKind)
+        end
+    end
+end
+
+func DrawNextBox()
+    draw.text(248, 12, "NEXT", COL_TEXT_DIM)
+    draw.color = COL_FRAME
+    draw.rect(240, 24, 56, 40, false)
+    draw.color = COL_BOARD_BG
+    draw.rect(241, 25, 54, 38, true)
+
+    // Center the preview inside the box (rotation 0)
+    var offX = nextKind == P_I ? 246 : (nextKind == P_O ? 257 : 252)
+    var offY = nextKind == P_I ? 33 : 33
+    foreach (var b in pieceBlocks[nextKind][0])
+        DrawBlock(offX + b[0] * CELL, offY + b[1] * CELL, nextKind)
+    end
+end
+
+func DrawSidePanels()
+    // Left panel: title + stats
+    draw.text(22, 14, "JARU", 0x40D0FF)
+    draw.text(52, 14, "BLOCKS", 0xFFD040)
+
+    draw.text(10, 48, "SCORE", COL_TEXT_DIM)
+    draw.text(10, 60, score.toString(), COL_TEXT)
+    draw.text(10, 84, "HI", COL_TEXT_DIM)
+    draw.text(10, 96, hiScore.toString(), COL_TEXT)
+    draw.text(10, 120, "LINES", COL_TEXT_DIM)
+    draw.text(10, 132, lines.toString(), COL_TEXT)
+    draw.text(10, 156, "LEVEL", COL_TEXT_DIM)
+    draw.text(10, 168, level.toString(), COL_TEXT)
+
+    // Blinking like an arcade in attract: it says the machine is playing
+    // itself, not that somebody is playing badly.
+    if (demoMode and (clock() mod 1200) < 800) then
+        draw.text(10, 184, "DEMO", 0xFFD040)
+    end
+
+    if (platform() == HW_WIN32) then
+        draw.text(10, 200, "ARROWS MOVE", 0x506888)
+        draw.text(10, 212, "SPACE DROP", 0x506888)
+        draw.text(10, 224, "P PAUSE D DEMO", 0x506888)
+    end
+
+    DrawNextBox()
+
+    // Decorative mini blocks bottom right
+    DrawBlock(248, 200, (lines mod 7))
+    DrawBlock(262, 200, (lines + 2) mod 7)
+    DrawBlock(276, 200, (lines + 4) mod 7)
+end
+
+func DrawCenteredText(text, y, color)
+    var x = (VIEW_W / 2) - (text.size() * 3)
+    draw.text(x, y, text, color)
+end
+
+func DrawTitle()
+    draw.color = COL_BG
+    draw.rect(0, 0, VIEW_W, VIEW_H, true)
+
+    // Decorative falling pieces
+    DrawBlock(40, 50, P_T)
+    DrawBlock(51, 50, P_T)
+    DrawBlock(62, 50, P_T)
+    DrawBlock(51, 39, P_T)
+    DrawBlock(250, 70, P_I)
+    DrawBlock(250, 81, P_I)
+    DrawBlock(250, 92, P_I)
+    DrawBlock(250, 103, P_I)
+    DrawBlock(60, 160, P_O)
+    DrawBlock(71, 160, P_O)
+    DrawBlock(60, 171, P_O)
+    DrawBlock(71, 171, P_O)
+    DrawBlock(240, 170, P_L)
+    DrawBlock(240, 181, P_L)
+    DrawBlock(251, 181, P_L)
+
+    // Logo panel
+    draw.color = COL_PANEL
+    draw.rect(92, 70, 136, 44, true)
+    draw.color = COL_FRAME
+    draw.rect(92, 70, 136, 44, false)
+    DrawCenteredText("JARU BLOCKS", 82, 0xFFD040)
+    DrawCenteredText("CLASSIC PUZZLE", 98, 0x40D0FF)
+
+    if (platform() == HW_WIN32) then
+        DrawCenteredText("PRESS SPACE TO START", 150, 0xFFFF80)
+        DrawCenteredText("ARROWS MOVE - UP ROTATES", 166, 0xC0C8E0)
+        DrawCenteredText("SPACE HARD DROP - D DEMO", 178, 0xC0C8E0)
+    else
+        DrawCenteredText("PRESS ROTATE TO START", 150, 0xFFFF80)
+    end
+
+    if (demoMode and (clock() mod 1200) < 800) then
+        DrawCenteredText("DEMO", 130, 0xFFD040)
+    end
+
+    if (hiScore > 0) then
+        DrawCenteredText("HI SCORE " + hiScore.toString(), 204, COL_TEXT_DIM)
+    end
+end
+
+func DrawGame()
+    if (gameState == GAME_STATE.START) then
+        DrawTitle()
+        Display.update()
+        return
+    end
+
+    draw.color = COL_BG
+    draw.rect(0, 0, VIEW_W, VIEW_H, true)
+
+    DrawBoardFrame()
+    DrawBoard()
+    DrawPiece()
+    DrawSidePanels()
+
+    if (gameState == GAME_STATE.PAUSED) then
+        draw.color = COL_PANEL
+        draw.rect(BOARD_X + 5, 104, COLS * CELL - 10, 32, true)
+        draw.color = COL_FRAME
+        draw.rect(BOARD_X + 5, 104, COLS * CELL - 10, 32, false)
+        DrawCenteredText("PAUSED", 116, 0xFFFF80)
+    elsif (gameState == GAME_STATE.GAME_OVER) then
+        draw.color = COL_PANEL
+        draw.rect(BOARD_X + 5, 92, COLS * CELL - 10, 56, true)
+        draw.color = COL_FRAME
+        draw.rect(BOARD_X + 5, 92, COLS * CELL - 10, 56, false)
+        DrawCenteredText("GAME OVER", 104, 0xFF5050)
+        if (platform() == HW_WIN32) then
+            DrawCenteredText("PRESS SPACE", 124, COL_TEXT)
+        else
+            DrawCenteredText("PRESS ROTATE", 124, COL_TEXT)
+        end
+    end
+
+    Display.update()
+end
+
+// ================================================================
+// Main
+// ================================================================
+println("JaruBlocks - mem use: ", memUse(), " free: ", memFree())
+
+// The game boots playing by itself on every platform; the player takes over
+// by touching anything (see UpdateDemoControl). AUTO_TEST_FORCE only turns
+// the demo into the fast CLI smoke test that ends by itself.
+AUTO_TEST = AUTO_TEST_FORCE and platform() == HW_WIN32
+demoMode = true
+
+// Without a seed random() deals the same bag every run and the demo would
+// play the identical game each time it boots.
+randomize(clock())
+
+BuildPieces()
+SetupInput()
+gamepad = GamepadStart()
+InitScreen()
+InitSound()
+
+board = GridMap.new(COLS, ROWS)
+ClearBoard()
+nextKind = BagNext()
+
+// The VM keeps the pace: Display.update() does not return until the next
+// frame is due (1/FRAME_RATE s after the previous one).
+Display.fps = FRAME_RATE
+
+var frameCount = 0
+var lastFpsTime = clock()
+titleAt = clock()
+lastHumanAt = clock()
+
+while (running)
+    frameCount++
+    UpdateGame()
+    DrawGame()
+
+    if (clock() - lastFpsTime >= 1000) then
+        println("FPS: ", frameCount, " Score: ", score, " Lines: ", lines,
+            " Mem: ", memUse())
+        frameCount = 0
+        lastFpsTime = clock()
+    end
+
+    // The demo runs forever (restarts on game over). The frame limit only
+    // ends the Windows CLI smoke test (AUTO_TEST_FORCE).
+    if (AUTO_TEST) then
+        autoFrames++
+        if (autoFrames >= AUTO_TEST_FRAMES) then
+            println("AUTO_TEST done. Score: ", score, " Lines: ", lines,
+                " State: ", gameState)
+            running = false
+        end
+    end
+end

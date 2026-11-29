@@ -1,0 +1,366 @@
+// APEX SPRINT: original pseudo-3D arcade racer for JARU and 320x240 ESP32.
+// The road is a fixed number of horizontal strips; sprites use discrete LODs.
+// Controls (JaruCade gamepad): joystick steer, A accelerate, B brake, Start start/pause.
+use Display,Draw,Bitmap,Sprite,Input,Sound,Math,GC
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+
+enum MODE
+    TITLE,QUALIFY,GRID,RACE,RESULT
+end
+struct Rival
+    var world=0.0,lane=0.0,pace=0.0,color=0,phase=0.0,passed=false
+end
+const SKY=0x5895BA
+const INK=0x10172B
+const CREAM=0xFFF1C8
+const GOLD=0xFBC569
+const RED=0xEF5550
+const CYAN=0x63D6D0
+const LAP_DISTANCE=2400.0
+var draw=Display.draw,sky=nil,playerSprite=nil,carSprites=[],roadside=[]
+var rivals=[],state=MODE.TITLE,quit=false,paused=false,autoDrive=false
+var distance=0.0,speed=0.0,lateral=0.0,timer=0.0,elapsed=0.0
+var score=0,best=0,lap=1,gridPos=6,passes=0,crashTime=0.0,scoreCarry=0.0
+var stateTime=0.0,flash=0.0,frames=0,fpsTick=0
+
+func Clamp(v,lo,hi)
+    if (v<lo) then return lo end
+    if (v>hi) then return hi end
+    return v
+end
+func Str(v) return v.toString() end
+func CurveAt(w)
+    return 46*Math.sin(w/360.0)+24*Math.sin(w/166.0)
+end
+func RoadCenter(z)
+    return 160+int((CurveAt(distance+z)-CurveAt(distance))*.75)
+end
+func HalfRoad(y)
+    return 9+int((y-79)*.78)
+end
+func Paint(s,x,y)
+    s.x=int(x) s.y=int(y) draw.sprite(s)
+end
+func Label(x,y,msg,color)
+    draw.color=color draw.text(x,y,msg)
+end
+func Panel(x,y,w,h)
+    draw.color=INK draw.rect(x,y,w,h,true)
+    draw.color=0x617985 draw.rect(x,y,w,h,false)
+    draw.color=GOLD draw.line(x+2,y,x+33,y)
+end
+func Music(path)
+    if (not audioReady) then return end
+    Sound.stopMusic() Sound.unloadMusic()
+    if (Sound.loadMusic(path)) then Sound.playMusic(true) end
+end
+func Beep(hz,ms)
+    if (audioReady) then Sound.tone(3,hz,ms,Sound.PULSE,60,25) end
+end
+func LoadSprite(name,w,h)
+    var s=Sprite.load("Sprites/"+name+".spr")
+    s.frameRate=0 s.bodyType=Sprite.VISUAL
+    s.pivot=[int(w/2),h]
+    return s
+end
+func Initialize()
+    Display.viewWidth=320 Display.viewHeight=240
+    Display.open(320,240) Display.mode(2)
+    Display.autoClear=false Display.showBG=false draw.font(0)
+    SetupHardware()
+    sky=Bitmap.load("Images/Sky.bmp")
+    playerSprite=LoadSprite("Player",58,46)
+    var names=["Blue","Gold","Teal"]
+    var widths=[14,24,36,48],heights=[12,19,29,38]
+    for (var c=0;c<3;c++)
+        var row=[]
+        for (var i=0;i<4;i++)
+            var suffix="Far"
+            if (i==1) then suffix="Mid"
+            elsif (i==2) then suffix="Near"
+            elsif (i==3) then suffix="Close" end
+            row.append(LoadSprite(names[c]+suffix,widths[i],heights[i]))
+        end
+        carSprites.append(row)
+    end
+    for (var k=0;k<6;k++)
+        var prop="Palm"
+        if (k>=2 and k<4) then prop="Sign" end
+        if (k>=4) then prop="Stand" end
+        var near=k%2==1
+        var w=13,h=20
+        if (k==1) then w=34 h=53 end
+        if (k==2) then w=18 h=20 end
+        if (k==3) then w=42 h=50 end
+        if (k==4) then w=40 h=23 end
+        if (k==5) then w=93 h=54 end
+        if (near) then prop+="Near" else prop+="Far" end
+        roadside.append(LoadSprite(prop,w,h))
+    end
+    for (var i=0;i<7;i++) rivals.append(Rival()) end
+    Music("Music/GridPulse.jmu")
+    println("APEX SPRINT READY memory=",memUse())
+end
+func ResetTraffic()
+    for (var i=0;i<7;i++)
+        var r=rivals[i]
+        r.world=distance+80+i*37
+        r.lane=(i%3-1)*.62
+        r.pace=42+(i*7)%24
+        r.color=i%3
+        r.phase=i*1.7
+        r.passed=false
+    end
+end
+func StartQualify()
+    distance=0 speed=0 lateral=0 timer=60 elapsed=0
+    score=0 scoreCarry=0 passes=0 lap=1 crashTime=0 flash=0
+    ResetTraffic()
+    state=MODE.QUALIFY stateTime=0
+    Music("Music/RaceDrive.jmu")
+end
+func StartRace()
+    distance=0 speed=0 lateral=0 timer=120 elapsed=0
+    passes=0 lap=1 crashTime=0 flash=0
+    ResetTraffic()
+    state=MODE.RACE stateTime=0
+    Music("Music/RaceDrive.jmu")
+end
+func FinishRace()
+    state=MODE.RESULT stateTime=0 speed=0
+    if (score>best) then best=score end
+    Music("Music/GridPulse.jmu")
+    println("APEX RESULT score=",score," passes=",passes)
+end
+func UpdateTraffic(dt)
+    for (var i=0;i<7;i++)
+        var r=rivals[i]
+        r.phase+=dt*(.7+i*.13)
+        r.world+=r.pace*dt
+        r.lane=(i%3-1)*.59+Math.sin(r.phase)*(.11+(i%2)*.08)
+        var z=r.world-distance
+        if (z< -22) then
+            if (not r.passed) then score+=150 passes++ Beep(760,35) end
+            r.world=distance+210+(i*29)%140
+            r.passed=false
+        end
+        if (z<24 and z>1 and crashTime<=0 and abs(lateral-r.lane*80)<24) then
+            speed*=.48 crashTime=1.4 flash=.25
+            if (lateral<r.lane*80) then lateral-=24 else lateral+=24 end
+            Beep(125,180)
+        end
+    end
+end
+func UpdateRace(dt)
+    if (paused) then return end
+    stateTime+=dt elapsed+=dt timer-=dt
+    if (crashTime>0) then crashTime-=dt end
+    if (flash>0) then flash-=dt end
+    var steer=0.0
+    if (Input.pressed(KEY.LEFT)) then steer=-1 end
+    if (Input.pressed(KEY.RIGHT)) then steer=1 end
+    if (autoDrive) then
+        steer=0
+        if (lateral>13) then steer=-1 end
+        if (lateral< -13) then steer=1 end
+    end
+    var accelerating=Input.pressed(KEY.ACCEL) or autoDrive
+    if (accelerating) then speed+=118*dt else speed-=42*dt end
+    if ((windows or gamepad!=nil) and Input.pressed(KEY.BRAKE)) then speed-=180*dt end
+    speed=Clamp(speed,0,280)
+    lateral+=steer*(100+speed*.31)*dt
+    lateral-=((CurveAt(distance+90)-CurveAt(distance))*.005)*speed*dt
+    lateral=Clamp(lateral,-150,150)
+    if (abs(lateral)>102) then speed=Clamp(speed-160*dt,0,125) end
+    distance+=speed*dt/3.0
+    scoreCarry+=speed*dt*.07
+    var earned=int(scoreCarry)
+    score+=earned scoreCarry-=earned
+    UpdateTraffic(dt)
+    lap=1+int(distance/LAP_DISTANCE)
+    if (state==MODE.QUALIFY and distance>=LAP_DISTANCE) then
+        gridPos=Clamp(1+int(elapsed/7.0),1,8)
+        score+=int(timer)*50
+        state=MODE.GRID stateTime=0 speed=0
+        Music("Music/GridPulse.jmu")
+        println("QUALIFIED time=",elapsed," grid=",gridPos)
+    elsif (state==MODE.RACE and distance>=LAP_DISTANCE*3) then
+        score+=int(timer)*100
+        FinishRace()
+    elsif (timer<=0) then FinishRace() end
+end
+func Projection(z)
+    return 80+int(2600.0/z)
+end
+func DrawRoad()
+    draw.cls(SKY)
+    draw.bitmap(0,18,sky)
+    for (var y=80;y<223;y+=3)
+        var z=2600.0/(y-75)
+        var stripe=int((distance+z)/38)%2
+        draw.color=0x377A50
+        if (stripe==1) then draw.color=0x428C55 end
+        draw.rect(0,y,320,3,true)
+        var x=RoadCenter(z),half=HalfRoad(y)
+        draw.color=CREAM
+        if (stripe==1) then draw.color=RED end
+        draw.rect(x-half-6,y,half*2+12,3,true)
+        draw.color=0x414551
+        if (stripe==1) then draw.color=0x484C57 end
+        draw.rect(x-half,y,half*2,3,true)
+        draw.color=0xEBDDC4
+        draw.rect(x-half+2,y,1,3,true) draw.rect(x+half-3,y,1,3,true)
+        if (int((distance+z)/27)%2==0) then
+            var lane=int(half*.34)
+            draw.color=0xF7E7C5
+            draw.rect(x-lane,y,1,3,true)
+            draw.rect(x+lane,y,1,3,true)
+        end
+    end
+end
+func DrawRoadside()
+    for (var i=0;i<10;i++)
+        var slot=int(distance/64)+i
+        var z=slot*64-distance+32
+        if (z>19 and z<305) then
+            var y=Projection(z)
+            if (y<221) then
+                var x=RoadCenter(z),half=HalfRoad(y)
+                var near=z<112
+                var kind=slot%5
+                var id=0
+                if (kind==2) then id=2 end
+                if (kind==4) then id=4 end
+                if (near) then id++ end
+                var offset=half+16
+                if (near) then offset=half+25 end
+                var side=-1
+                if (slot%2==1) then side=1 end
+                Paint(roadside[id],x+side*offset,y+5)
+            end
+        end
+    end
+end
+func DrawTraffic()
+    // Four LOD passes keep distant cars behind nearer ones without sorting.
+    for (var lod=0;lod<4;lod++)
+        for (var i=0;i<7;i++)
+            var r=rivals[i]
+            var z=r.world-distance
+            if (z>14 and z<300) then
+                var y=Projection(z)
+                if (y<225) then
+                    var which=0
+                    if (y>=105) then which=1 end
+                    if (y>=140) then which=2 end
+                    if (y>=184) then which=3 end
+                    if (which==lod) then
+                        var x=RoadCenter(z)+int(r.lane*HalfRoad(y)*.68)
+                        Paint(carSprites[r.color][which],x,y+2)
+                    end
+                end
+            end
+        end
+    end
+end
+func HUD()
+    draw.color=INK draw.rect(0,0,320,18,true)
+    draw.color=0x72AAA6 draw.line(0,17,319,17)
+    var shown=Clamp(int(timer),0,999)
+    Label(6,5,"TIME "+Str(shown),GOLD)
+    Label(94,5,"SCORE "+Str(score),CREAM)
+    Label(246,5,"LAP "+Str(lap),CYAN)
+    draw.color=INK draw.rect(0,223,320,17,true)
+    draw.color=0x72AAA6 draw.line(0,223,319,223)
+    Label(7,229,Str(int(speed))+" KM/H",GOLD)
+    draw.color=0x354556 draw.rect(96,230,135,5,true)
+    draw.color=RED draw.rect(97,231,int(speed*133/280),3,true)
+    Label(244,229,"POS "+Str(gridPos),CREAM)
+end
+func DrawPlayer()
+    var py=219
+    if (crashTime>0 and int(crashTime*13)%2==0) then py=216 end
+    Paint(playerSprite,160+int(lateral),py)
+    if (abs(lateral)>102 and speed>75 and int(distance/12)%2==0) then
+        draw.color=0xDEC491
+        draw.rect(160+int(lateral)-21,220,5,2,true)
+        draw.rect(160+int(lateral)+15,220,5,2,true)
+    end
+end
+func RenderWorld()
+    DrawRoad() DrawRoadside() DrawTraffic() DrawPlayer() HUD()
+    if (flash>0) then draw.color=RED draw.rect(0,18,319,205,false) end
+end
+func Render()
+    RenderWorld()
+    if (state==MODE.TITLE) then
+        Panel(31,38,258,96)
+        Label(62,49,"JARU ARCADE RACING",CYAN)
+        Label(58,71,"A P E X  S P R I N T",GOLD)
+        Label(57,95,"QUALIFY  /  GRAND PRIX",CREAM)
+        Label(69,116,"ORIGINAL PIXEL EDITION",RED)
+        if (int(stateTime*2)%2==0) then
+            Panel(69,187,182,19)
+            if (windows) then Label(101,193,"ENTER TO START",CREAM)
+            else Label(104,193,"ACCEL TO START",CREAM) end
+        end
+    elsif (state==MODE.GRID) then
+        Panel(45,70,230,96)
+        Label(104,82,"QUALIFIED!",GOLD)
+        Label(85,105,"GRID POSITION "+Str(gridPos),CREAM)
+        Label(92,127,"BONUS "+Str(int(timer)*50),CYAN)
+        Label(85,148,"ACCEL TO RACE",RED)
+    elsif (state==MODE.RESULT) then
+        Panel(49,65,222,107)
+        if (distance>=LAP_DISTANCE*3) then Label(91,78,"RACE FINISHED",GOLD)
+        else Label(104,78,"TIME OVER",RED) end
+        Label(92,102,"SCORE  "+Str(score),CREAM)
+        Label(92,121,"BEST   "+Str(best),CYAN)
+        Label(75,148,"ACCEL TO RETRY",GOLD)
+    elsif (paused) then
+        Panel(94,96,132,44)
+        Label(128,110,"PAUSED",GOLD)
+    elsif (state==MODE.QUALIFY and elapsed<2.4) then
+        Panel(93,53,134,34)
+        Label(111,66,"QUALIFY",GOLD)
+    elsif (state==MODE.RACE and elapsed<2.4) then
+        Panel(101,53,118,34)
+        Label(121,66,"GO!",GOLD)
+    end
+end
+func HandleInput()
+    GamepadUpdate()
+    Input.update()
+    if (windows or gamepad!=nil) then
+        if (Input.justPressed(KEY.QUIT)) then quit=true end
+        if (Input.justPressed(KEY.PAUSE) and (state==MODE.QUALIFY or state==MODE.RACE)) then paused=not paused end
+    end
+    var action=Input.justPressed(KEY.ACCEL)
+    if ((windows or gamepad!=nil) and Input.justPressed(KEY.START)) then action=true end
+    if (action and state==MODE.TITLE) then StartQualify()
+    elsif (action and state==MODE.GRID) then StartRace()
+    elsif (action and state==MODE.RESULT) then StartQualify() end
+end
+
+// ENTRY POINT. The verification harness imports only declarations above.
+Initialize()
+// The VM keeps the pace: Display.update() waits until the next 1/30 s frame is
+// due, and Display.dt is the length of the previous frame, in microseconds.
+Display.fps=30
+fpsTick=clock()
+while (not quit)
+    var start=clock()
+    var dt=Clamp(Display.dt,.001,.06)
+    HandleInput()
+    if (state==MODE.QUALIFY or state==MODE.RACE) then UpdateRace(dt)
+    else stateTime+=dt end
+    Render() Display.update()
+    frames++
+    if (start-fpsTick>=5000) then
+        println("APEX PERF fps=",frames*1000.0/(start-fpsTick)," heap=",memUse()," free=",memFree())
+        frames=0 fpsTick=start
+    end
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

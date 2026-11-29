@@ -1,0 +1,1534 @@
+// =================================================================
+// JaruType II - R-Type style horizontal shoot'em up for JARU
+// Classic pixel-art edition: all entities are .spr sprites drawn
+// from Images/spritesheet.bmp.
+// Created: 2026-06-12
+// Author : Jon Otero (with Claude)
+// Version: 1.0.0
+//
+// Controls (Windows): ARROWS = move, Z = fire (hold to charge the
+//                     beam, release to unleash it)
+//                     N = skip level (debug), R = restart
+// ESP32 (generic)   : GPIO 39 up, 38 down, 37 fire
+// ESP32S3 FNK0104A  : no buttons -> auto demo mode, sound through
+//                     the on-board ES8311 codec (PA pin 1, active
+//                     LOW: the amplifier turns ON with the pin LOW)
+// Controls (JaruCade gamepad): joystick move, A fire (hold to charge the beam), Start start.
+//
+// Terrain, stars and HUD stay as primitives; ships, bullets,
+// power-ups, explosions and the boss are bitmap sprites.
+// =================================================================
+
+use Display, Sprite, Input, Sound, Math, I2C
+
+var draw = Display.draw
+
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "JaruTypeII_Levels.aru"
+import "Drivers/DRV_ES8311.aru"
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+
+enum ACTION
+    UP, DOWN, LEFT, RIGHT, FIRE, NEXT_MAP, RESTART
+end
+
+enum GAME_STATE
+    START, PLAYING, LEVEL_CLEAR, GAME_OVER, WIN
+end
+
+const SCREEN_W = 320
+const SCREEN_H = 240
+const VIEW_W = 320
+const VIEW_H = 240
+
+const PLAYER_HALF = 5
+
+// Base physics values, per logic step at TUNED_FPS steps per second
+// (tuned for ~40 FPS on Windows). Every platform runs GAME_FPS steps
+// per second and SetupSpeed() rescales them by speedScale =
+// TUNED_FPS / GAME_FPS, so the game keeps its speed in real time.
+const SCROLL_SPEED = 1.3
+const PLAYER_SPEED = 2.6
+const PBULLET_SPEED = 6.0
+const EBULLET_SPEED = 2.2
+const DRONE_SPEED = 1.8
+const SHOOTER_SPEED = 1.1
+const DASHER_SPEED = 3.4
+const POWERUP_SPEED = 0.7
+
+// The pace of the game on every platform: GAME_FPS logic steps per
+// second. The VM keeps it with Display.fps: Display.update() waits
+// until the next step is due and returns how many steps are due; if
+// a frame comes late, the main loop runs the missing steps without
+// drawing. Before, only Windows was held back (pause(16), ~40 FPS)
+// and the boards ran at whatever they managed (~21 FPS, speedScale).
+const GAME_FPS = 30
+
+// Pace the base values were tuned at. Decimal on purpose: in JARU
+// dividing two integers gives a single precision result, and then
+// int(80 / speedScale) comes out as 59 instead of 60.
+const TUNED_FPS = 40.0
+
+// Frame-based timers, in steps at TUNED_FPS (rescaled in SetupSpeed)
+const FIRE_COOLDOWN = 9
+const CHARGE_BEAM = 26      // frames held to get a beam
+const CHARGE_MAX = 55
+const SHOOTER_PERIOD = 80
+const TURRET_PERIOD = 95
+const INVULN_FRAMES = 100
+const STATE_FRAMES = 170
+
+// Entity caps (keeps the ESP32 frame time stable)
+const MAX_PBULLETS = 14
+const MAX_EBULLETS = 22
+const MAX_ENEMIES = 18
+const MAX_EXPLOSIONS = 14
+const MAX_POWERUPS = 4
+
+// Effective per-frame values (set in SetupSpeed)
+var speedScale = 1.0
+var scrollSpeed = SCROLL_SPEED
+var playerSpeed = PLAYER_SPEED
+var pBulletSpeed = PBULLET_SPEED
+var eBulletSpeed = EBULLET_SPEED
+var droneSpeed = DRONE_SPEED
+var shooterSpeed = SHOOTER_SPEED
+var dasherSpeed = DASHER_SPEED
+var powerupSpeed = POWERUP_SPEED
+var fireCooldown = FIRE_COOLDOWN
+var chargeBeam = CHARGE_BEAM
+var chargeMax = CHARGE_MAX
+var shooterPeriod = SHOOTER_PERIOD
+var turretPeriod = TURRET_PERIOD
+var invulnFrames = INVULN_FRAMES
+var stateFrames = STATE_FRAMES
+
+// Colors (background / HUD primitives)
+const COL_SPACE = 0x000008
+const COL_HUD = 0x101018
+const COL_BEAM = 0xFFF080
+
+// Sound channels
+const SND_PRIORITY_SFX = 30
+const SND_CH_PLAYER = 0
+const SND_CH_ENEMY = 1
+const SND_CH_EVENT = 2
+
+// FNK0104A (ESP32S3): audio goes through the on-board ES8311 codec.
+// Init sequence and values mirror the verified SuperJaru example
+// (canonical DRV_ES8311 driver). The PA pin must be driven LOW to
+// enable the amplifier on this board: configurePA(pin, false).
+const FNK_I2C_PORT = 0
+const FNK_I2C_SDA = 16
+const FNK_I2C_SCL = 15
+const FNK_I2C_FREQ = 400000
+const FNK_ES8311_ADDR = 0x18
+const FNK_ES8311_PA = 1
+const FNK_CODEC_VOLUME = 60
+const FNK_MASTER_VOLUME = 10
+
+// Background music played in a loop during gameplay.
+const MUSIC_PATH = "Music/JaruGame.jmu"
+const MUSIC_VOLUME_WIN32 = 20
+const MUSIC_VOLUME_ESP = 35
+
+var es8311 = nil
+var soundOk = false
+var musicOk = false
+
+// false on boards with no buttons (FNK0104A / ESP32S3): no key
+// mapping or reading, the game runs in auto-demo mode instead.
+var hasInput = true
+var forceDemo = false   // set true to test the autopilot on Windows
+
+// Keys, read once per drawn frame by ReadInput(), before the logic
+// steps: a late frame runs several steps in a row, and querying Input
+// in each one would lose a press or see it twice (justPressed). The
+// taps only count in the first step after the read.
+var keyUp = false
+var keyDown = false
+var keyLeft = false
+var keyRight = false
+var keyFire = false
+var tapStart = false
+var tapNext = false
+
+var gameState = GAME_STATE.START
+var currentLevelNum = 1
+var score = 0
+var hiScore = 0
+var lives = 3
+var stateTimer = 0
+var scrollX = 0.0
+var waveIndex = 0
+var bossActive = false
+var killCount = 0
+
+var player = nil
+var boss = nil
+var enemies = []
+var pBullets = []
+var eBullets = []
+var powerups = []
+var explosions = []
+
+// Sprite templates (loaded in LoadSprites)
+var sprPlayer = nil
+var sprPlayerShot = nil
+var sprBeam = nil
+var sprDrone = nil
+var sprShooter = nil
+var sprTurret = nil
+var sprDasher = nil
+var sprEnemyShot = nil
+var sprPowerP = nil
+var sprPowerS = nil
+var sprExplosion = nil
+var sprBoss = nil
+
+// Background starfield
+const NUM_STARS = 36
+var starsX[NUM_STARS]
+var starsY[NUM_STARS]
+var starsSpeed[NUM_STARS]
+var starsColor[NUM_STARS]
+
+func Clamp(value, minValue, maxValue)
+    if (value < minValue) then return minValue end
+    if (value > maxValue) then return maxValue end
+    return value
+end
+
+// ----------------------------------------------------------------
+// System init
+// ----------------------------------------------------------------
+
+func SetupInput()
+    if (platform() == HW_ESP32S3 or forceDemo) then
+        // FNK0104A: no buttons -> auto-demo mode
+        hasInput = false
+        return
+    end
+
+    if (platform() == HW_WIN32) then
+        Input.map(ACTION.UP, "UP")
+        Input.map(ACTION.DOWN, "DOWN")
+        Input.map(ACTION.LEFT, "LEFT")
+        Input.map(ACTION.RIGHT, "RIGHT")
+        Input.map(ACTION.FIRE, "Z")
+        Input.map(ACTION.NEXT_MAP, "N")
+        Input.map(ACTION.RESTART, "R")
+    elsif (platform() == HW_ESP32) then
+        Input.map(ACTION.UP, 39)
+        Input.map(ACTION.DOWN, 38)
+        Input.map(ACTION.FIRE, 37)
+    end
+end
+
+// Once per drawn frame, before the logic steps (see the main loop)
+func ReadInput()
+    if (not hasInput) then return end
+    Input.update()
+    keyUp = Input.pressed(ACTION.UP)
+    keyDown = Input.pressed(ACTION.DOWN)
+    keyLeft = Input.pressed(ACTION.LEFT)
+    keyRight = Input.pressed(ACTION.RIGHT)
+    keyFire = Input.pressed(ACTION.FIRE)
+    tapStart = Input.justPressed(ACTION.FIRE) or Input.justPressed(ACTION.RESTART)
+    tapNext = Input.justPressed(ACTION.NEXT_MAP)
+end
+
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on SDA 11, SCL 10. But on the S3 this game already
+// opens I2C port 0 on SDA 16, SCL 15 for the FNK0104A's ES8311 codec (InitCodec),
+// and on the FNK0104A GPIO 10 and 11 drive the LCD. So the gamepad is only looked
+// for when that codec did not answer (the board is not a FNK0104A), and on I2C
+// port 1, so that port 0 is never opened twice with different pins. On any other
+// board, or with no gamepad plugged in, GamepadStart returns nil and the game
+// keeps its keys, GPIO buttons or auto demo. Called once, AFTER SetupInput
+// (Input.map clears what the gamepad pushed) and InitSound (the codec).
+const PAD_I2C_PORT = 1
+const PAD_I2C_SDA = 11
+const PAD_I2C_SCL = 10
+var gamepad = nil
+
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    if (es8311 != nil and es8311.isOk()) then return nil end
+    I2C.init(PAD_I2C_PORT, PAD_I2C_SDA, PAD_I2C_SCL, 400000)
+    var gp = SeesawGamepad(PAD_I2C_PORT)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(ACTION.LEFT, ACTION.RIGHT, ACTION.UP, ACTION.DOWN, 200)
+    gp.bind(ACTION.FIRE, gp.BTN_A)
+    gp.bind(ACTION.RESTART, gp.BTN_START)   // R on Windows: starts like Z
+    println("Gamepad ready")
+    return gp
+end
+
+// Once per drawn frame, before ReadInput.
+func GamepadUpdate()
+    if (gamepad != nil) then gamepad.update() end
+end
+
+func SetupSpeed()
+    // The same on every platform: with Display.fps all of them run
+    // GAME_FPS steps per second (it was 1.9 on ESP32/S3 only, for
+    // ~21 FPS against ~40 on Windows).
+    speedScale = TUNED_FPS / GAME_FPS
+
+    scrollSpeed = SCROLL_SPEED * speedScale
+    playerSpeed = PLAYER_SPEED * speedScale
+    pBulletSpeed = PBULLET_SPEED * speedScale
+    eBulletSpeed = EBULLET_SPEED * speedScale
+    droneSpeed = DRONE_SPEED * speedScale
+    shooterSpeed = SHOOTER_SPEED * speedScale
+    dasherSpeed = DASHER_SPEED * speedScale
+    powerupSpeed = POWERUP_SPEED * speedScale
+
+    // Fewer frames at lower FPS = same duration in seconds
+    fireCooldown = int(FIRE_COOLDOWN / speedScale)
+    chargeBeam = int(CHARGE_BEAM / speedScale)
+    chargeMax = int(CHARGE_MAX / speedScale)
+    shooterPeriod = int(SHOOTER_PERIOD / speedScale)
+    turretPeriod = int(TURRET_PERIOD / speedScale)
+    invulnFrames = int(INVULN_FRAMES / speedScale)
+    stateFrames = int(STATE_FRAMES / speedScale)
+end
+
+func InitScreen()
+    Display.viewWidth = VIEW_W
+    Display.viewHeight = VIEW_H
+    Display.open(SCREEN_W, SCREEN_H)
+    Display.autoClear = false
+    Display.showBG = false
+    Display.mode(2)
+    draw.colorBG = COL_SPACE
+    Display.update()
+end
+
+// Load all sprite templates. Entity instances are created with
+// Sprite.new(template): frames are shared, no pixel copies.
+// frameRate is ms per frame; 0 = the code drives the frame by hand.
+func LoadSprites()
+    println(">>> Loading sprites...")
+
+    sprPlayer = Sprite.load("Sprites/Player.spr")
+    sprPlayer.frameRate = 0      // 0 level, 1 down, 2 up (manual)
+    sprPlayer.loop = false
+
+    sprPlayerShot = Sprite.load("Sprites/PlayerShot.spr")
+    sprPlayerShot.frameRate = 70
+    sprPlayerShot.loop = true
+
+    sprBeam = Sprite.load("Sprites/Beam.spr")
+    sprBeam.frameRate = 50
+    sprBeam.loop = true
+
+    sprDrone = Sprite.load("Sprites/Drone.spr")
+    sprDrone.frameRate = 130
+    sprDrone.loop = true
+
+    sprShooter = Sprite.load("Sprites/Shooter.spr")
+    sprShooter.frameRate = 180
+    sprShooter.loop = true
+
+    sprTurret = Sprite.load("Sprites/Turret.spr")
+    sprTurret.frameRate = 260
+    sprTurret.loop = true
+
+    sprDasher = Sprite.load("Sprites/Dasher.spr")
+    sprDasher.frameRate = 80
+    sprDasher.loop = true
+
+    sprEnemyShot = Sprite.load("Sprites/EnemyShot.spr")
+    sprEnemyShot.frameRate = 90
+    sprEnemyShot.loop = true
+
+    sprPowerP = Sprite.load("Sprites/PowerP.spr")
+    sprPowerP.frameRate = 200
+    sprPowerP.loop = true
+
+    sprPowerS = Sprite.load("Sprites/PowerS.spr")
+    sprPowerS.frameRate = 200
+    sprPowerS.loop = true
+
+    sprExplosion = Sprite.load("Sprites/Explosion.spr")
+    sprExplosion.frameRate = 0   // frame driven by the explosion age
+    sprExplosion.loop = false
+
+    sprBoss = Sprite.load("Sprites/Boss.spr")
+    sprBoss.frameRate = 0        // frame 1 = hit flash (manual)
+    sprBoss.loop = false
+
+    println(">>> Sprites loaded. Mem: ", memUse(), " free: ", memFree())
+end
+
+// FNK0104A: bring up I2C and the ES8311 codec, otherwise the board
+// has no audio output at all. Mirrors the verified SuperJaru init.
+func InitCodec()
+    if (not I2C.init(FNK_I2C_PORT, FNK_I2C_SDA, FNK_I2C_SCL, FNK_I2C_FREQ)) then
+        println(">>> FNK0104A I2C init failed")
+        return false
+    end
+
+    es8311 = ES8311(FNK_I2C_PORT)
+    es8311.configureAddress(FNK_ES8311_ADDR)
+    // PA pin is active LOW on this board: false here means the
+    // driver pulls the pin LOW to switch the amplifier ON.
+    es8311.configurePA(FNK_ES8311_PA, false)
+    if (not es8311.begin(FNK_CODEC_VOLUME)) then
+        println(">>> ES8311 init error: ", es8311.getLastError())
+        return false
+    end
+
+    println(">>> ES8311 codec init: OK")
+    return true
+end
+
+func InitSound()
+    soundOk = Sound.init()
+    println(">>> Sound init: ", soundOk)
+
+    if (soundOk and platform() == HW_ESP32S3) then
+        soundOk = InitCodec()
+    end
+
+    if (soundOk) then
+        if (platform() == HW_ESP32S3) then
+            Sound.setMasterVolume(FNK_MASTER_VOLUME)
+            Sound.setMusicVolume(MUSIC_VOLUME_ESP)
+        else
+            Sound.setMasterVolume(120)
+            Sound.setMusicVolume(MUSIC_VOLUME_WIN32)
+        end
+        Sound.stopAll()
+    end
+end
+
+func StartMusic()
+    if (not soundOk) then return false end
+
+    Sound.stopMusic()
+    Sound.unloadMusic()
+
+    if (not Sound.loadMusic(MUSIC_PATH)) then
+        println(">>> Music load failed: ", MUSIC_PATH)
+        return false
+    end
+
+    if (not Sound.playMusic(true)) then
+        println(">>> Music play failed: ", MUSIC_PATH)
+        Sound.unloadMusic()
+        return false
+    end
+
+    return true
+end
+
+func StopMusic()
+    if (not soundOk) then return end
+    Sound.stopMusic()
+    musicOk = false
+end
+
+func InitStars()
+    for (var i = 0;i < NUM_STARS;i++)
+        starsX[i] = random(0, VIEW_W)
+        starsY[i] = random(PLAY_TOP + 2, PLAY_BOT - 2)
+        starsSpeed[i] = random(1, 3)
+        if (starsSpeed[i] == 1) then
+            starsColor[i] = 0x404048
+        elsif (starsSpeed[i] == 2) then
+            starsColor[i] = 0x8080A0
+        else
+            starsColor[i] = 0xD0D0E0
+        end
+    end
+end
+
+// ----------------------------------------------------------------
+// Sound effects
+// ----------------------------------------------------------------
+
+func Tone(ch, freq, vol, wave, ms)
+    if (not soundOk) then return end
+    Sound.tone(ch, freq, vol, wave, ms, SND_PRIORITY_SFX)
+end
+
+func PlayShootSound()
+    Tone(SND_CH_PLAYER, 1100, 70, Sound.PULSE, 40)
+end
+
+func PlayBeamSound()
+    Tone(SND_CH_PLAYER, 220, 120, Sound.SAW, 250)
+    Tone(SND_CH_EVENT, 440, 100, Sound.SAW, 180)
+end
+
+func PlayExplosionSound()
+    if (not soundOk) then return end
+    Sound.noise(100, 12, Sound.NOISE_WHITE, 110, SND_PRIORITY_SFX)
+end
+
+func PlayHitSound()
+    Tone(SND_CH_ENEMY, 260, 80, Sound.SQUARE, 40)
+end
+
+func PlayPowerupSound()
+    Tone(SND_CH_EVENT, 880, 100, Sound.PULSE, 70)
+    Tone(SND_CH_EVENT, 1320, 100, Sound.PULSE, 140)
+end
+
+func PlayDeathSound()
+    if (not soundOk) then return end
+    Tone(SND_CH_EVENT, 180, 120, Sound.SAW, 350)
+    Sound.noise(130, 20, Sound.NOISE_WHITE, 250, SND_PRIORITY_SFX)
+end
+
+func PlayBossHitSound()
+    Tone(SND_CH_ENEMY, 160, 90, Sound.SQUARE, 50)
+end
+
+func PlayClearSound()
+    Tone(SND_CH_EVENT, 784, 110, Sound.SQUARE, 120)
+    Tone(SND_CH_ENEMY, 988, 110, Sound.SQUARE, 180)
+    Tone(SND_CH_PLAYER, 1318, 110, Sound.TRIANGLE, 320)
+end
+
+func PlayGameOverSound()
+    Tone(SND_CH_EVENT, 110, 150, Sound.TRIANGLE, 500)
+end
+
+// ----------------------------------------------------------------
+// Simple entities (each one owns a sprite instance; frames are
+// shared with the template, only the position is per-instance)
+// ----------------------------------------------------------------
+
+class PBullet
+    def init(x, y, vx, vy, dmg, beam)
+        this.x = x
+        this.y = y
+        this.vx = vx
+        this.vy = vy
+        this.dmg = dmg
+        this.beam = beam
+        this.spr = Sprite.new(beam ? sprBeam : sprPlayerShot)
+    end
+end
+
+class EBullet
+    def init(x, y, vx, vy)
+        this.x = x
+        this.y = y
+        this.vx = vx
+        this.vy = vy
+        this.spr = Sprite.new(sprEnemyShot)
+    end
+end
+
+class PowerUp
+    def init(x, y, kind)
+        this.x = x
+        this.y = y
+        this.kind = kind    // 0 = weapon, 1 = speed
+        this.phase = 0.0
+        this.spr = Sprite.new(kind == 0 ? sprPowerP : sprPowerS)
+    end
+end
+
+class Explosion
+    def init(x, y)
+        this.x = x
+        this.y = y
+        this.age = 0
+        this.maxAge = int(20 / speedScale)
+        this.spr = Sprite.new(sprExplosion)
+    end
+end
+
+// big = cluster of three staggered blasts (boss / player death)
+func SpawnExplosion(x, y, big)
+    if (explosions.size() >= MAX_EXPLOSIONS) then return end
+    explosions.append(Explosion(x, y))
+    if (big and explosions.size() <= MAX_EXPLOSIONS - 2) then
+        explosions.append(Explosion(x + random(-12, 12), y + random(-10, 10)))
+        explosions.append(Explosion(x + random(-12, 12), y + random(-10, 10)))
+    end
+end
+
+func SpawnPowerUp(x, y, kind)
+    if (powerups.size() >= MAX_POWERUPS) then return end
+    powerups.append(PowerUp(x, y, kind))
+end
+
+// Aimed enemy bullet (cheap normalization, no sqrt needed)
+func SpawnAimed(x, y, speed)
+    if (eBullets.size() >= MAX_EBULLETS) then return end
+    var dx = player.x - x
+    var dy = player.y - y
+    var mag = abs(dx) + abs(dy)
+    if (mag < 1) then mag = 1 end
+    eBullets.append(EBullet(x, y, speed * dx / mag, speed * dy / mag))
+end
+
+func SpawnEBullet(x, y, vx, vy)
+    if (eBullets.size() >= MAX_EBULLETS) then return end
+    eBullets.append(EBullet(x, y, vx, vy))
+end
+
+// ----------------------------------------------------------------
+// Terrain collision (point vs the two height strips)
+// ----------------------------------------------------------------
+func TerrainHit(px, py)
+    var c = int(scrollX + px) div TCOL
+    if (py < PLAY_TOP + TerrainTop(c)) then return true end
+    if (py > PLAY_BOT - TerrainBot(c)) then return true end
+    return false
+end
+
+// ----------------------------------------------------------------
+// PLAYER
+// ----------------------------------------------------------------
+class ObjPlayer
+    def init()
+        this.weaponLvl = 1
+        this.speedLvl = 0
+        this.spr = Sprite.new(sprPlayer)
+        this.reset()
+    end
+
+    def reset()
+        this.x = 40
+        this.y = PLAY_TOP + PLAY_H / 2
+        this.cooldown = 0
+        this.charge = 0
+        this.fireHeld = false
+        this.invulnerable = invulnFrames
+        this.autoTimer = 0
+        this.tilt = 0
+    end
+
+    def moveSpeed()
+        return playerSpeed + this.speedLvl * 0.5 * speedScale
+    end
+
+    def update()
+        var wantUp = false
+        var wantDown = false
+        var wantLeft = false
+        var wantRight = false
+        var firePressed = false
+
+        if (hasInput) then
+            wantUp = keyUp
+            wantDown = keyDown
+            wantLeft = keyLeft
+            wantRight = keyRight
+            firePressed = keyFire
+        else
+            // Auto-demo: returns the directions in a list
+            var act = this.autoPilot()
+            wantUp = act[0]
+            wantDown = act[1]
+            firePressed = act[2]
+        end
+
+        var spd = this.moveSpeed()
+        if (wantUp) then this.y -= spd end
+        if (wantDown) then this.y += spd end
+        if (wantLeft) then this.x -= spd end
+        if (wantRight) then this.x += spd end
+
+        // Sprite frame: 0 level, 1 diving, 2 climbing
+        if (wantDown) then
+            this.tilt = 1
+        elsif (wantUp) then
+            this.tilt = 2
+        else
+            this.tilt = 0
+        end
+
+        this.x = Clamp(this.x, 14, VIEW_W - 60)
+        this.y = Clamp(this.y, PLAY_TOP + 8, PLAY_BOT - 8)
+
+        // Fire / charge beam: shot on press, hold to charge,
+        // release a full charge to fire the beam.
+        if (firePressed) then
+            if (not this.fireHeld) then
+                this.fire()
+            end
+            if (this.charge < chargeMax) then this.charge++ end
+        else
+            if (this.fireHeld and this.charge >= chargeBeam) then
+                this.fireBeam()
+            end
+            this.charge = 0
+        end
+        this.fireHeld = firePressed
+
+        if (this.cooldown > 0) then this.cooldown-- end
+        if (this.invulnerable > 0) then this.invulnerable-- end
+
+        // Terrain is lethal (nose, tail, belly and top checks)
+        if (this.invulnerable == 0) then
+            if (TerrainHit(this.x + 11, this.y) or
+                TerrainHit(this.x - 10, this.y) or
+                TerrainHit(this.x, this.y - 5) or
+                TerrainHit(this.x, this.y + 5)) then
+                LoseLife()
+            end
+        end
+    end
+
+    // Auto-demo mode (boards without buttons): dodge bullets and
+    // terrain, line up with enemies, fire all the time and charge
+    // the beam periodically. Returns [up, down, fire].
+    def autoPilot()
+        var targetY = PLAY_TOP + PLAY_H / 2
+        var dodging = false
+
+        // Dodge the nearest incoming bullet
+        foreach (var b in eBullets)
+            if (b.x > this.x - 6 and b.x < this.x + 95 and
+                abs(b.y - this.y) < 26) then
+                targetY = b.y > this.y ? this.y - 44 : this.y + 44
+                dodging = true
+                break
+            end
+        end
+
+        // Otherwise line up with the closest target ahead
+        if (!dodging) then
+            var bestDist = 9999
+            if (bossActive and boss != nil) then
+                targetY = boss.y
+            else
+                foreach (var e in enemies)
+                    var dx = e.x - this.x
+                    if (dx > 30 and dx < bestDist) then
+                        bestDist = dx
+                        targetY = e.y
+                    end
+                end
+            end
+        end
+
+        // Never aim into the terrain just ahead
+        var cA = int(scrollX + this.x + 28) div TCOL
+        var safeTop = PLAY_TOP + TerrainTop(cA) + 18
+        var safeBot = PLAY_BOT - TerrainBot(cA) - 18
+        var cB = int(scrollX + this.x) div TCOL
+        var hereTop = PLAY_TOP + TerrainTop(cB) + 14
+        var hereBot = PLAY_BOT - TerrainBot(cB) - 14
+        if (hereTop > safeTop) then safeTop = hereTop end
+        if (hereBot < safeBot) then safeBot = hereBot end
+        targetY = Clamp(targetY, safeTop, safeBot)
+
+        var up = this.y > targetY + 4
+        var down = this.y < targetY - 4
+
+        // Fire rhythm: hold to charge every few seconds, tap otherwise
+        this.autoTimer++
+        var fire = false
+        var cycle = int(240 / speedScale)
+        var holdLen = int(40 / speedScale)
+        if (this.autoTimer mod cycle > cycle - holdLen) then
+            fire = true                       // charging stretch
+        else
+            fire = (this.autoTimer mod 3) != 0   // rapid tapping
+        end
+
+        return [up, down, fire]
+    end
+
+    def fire()
+        if (this.cooldown > 0) then return end
+        this.cooldown = fireCooldown
+        if (pBullets.size() >= MAX_PBULLETS) then return end
+        PlayShootSound()
+
+        var bx = this.x + 14
+        if (this.weaponLvl == 1) then
+            pBullets.append(PBullet(bx, this.y, pBulletSpeed, 0, 1, false))
+        elsif (this.weaponLvl == 2) then
+            pBullets.append(PBullet(bx, this.y - 4, pBulletSpeed, 0, 1, false))
+            pBullets.append(PBullet(bx, this.y + 4, pBulletSpeed, 0, 1, false))
+        else
+            pBullets.append(PBullet(bx, this.y, pBulletSpeed, 0, 1, false))
+            pBullets.append(PBullet(bx, this.y - 4, pBulletSpeed, -1.1 * speedScale, 1, false))
+            pBullets.append(PBullet(bx, this.y + 4, pBulletSpeed, 1.1 * speedScale, 1, false))
+        end
+    end
+
+    def fireBeam()
+        PlayBeamSound()
+        pBullets.append(PBullet(this.x + 18, this.y, pBulletSpeed * 1.3, 0, 6, true))
+    end
+
+    def draw()
+        // Blink while invulnerable
+        if (this.invulnerable > 0 and (int(this.invulnerable * speedScale) mod 6) < 3) then
+            return
+        end
+
+        this.spr.frame = this.tilt
+        this.spr.x = this.x
+        this.spr.y = this.y
+        draw.sprite(this.spr)
+
+        // Charging glow at the nose (primitive: it is an energy ball)
+        if (this.charge >= chargeBeam) then
+            draw.color = COL_BEAM
+            var r = 3 + ((int(this.charge * speedScale) div 3) mod 3)
+            draw.ellipse(this.x + 17, this.y, r, r, true)
+        end
+    end
+end
+
+// ----------------------------------------------------------------
+// ENEMIES (one class, behaviour switched by type)
+// ----------------------------------------------------------------
+class ObjEnemy
+    def init(etype, x, y)
+        this.etype = etype
+        this.x = x
+        this.y = y
+        this.baseY = y
+        this.phase = random(0, 100) / 16.0
+        this.timer = int(random(20, 60) / speedScale)
+        this.worldX = scrollX + x
+        this.vy = 0.0
+
+        if (etype == ET_DRONE) then
+            this.hp = 1
+            this.points = 100
+            this.spr = Sprite.new(sprDrone)
+        elsif (etype == ET_SHOOTER) then
+            this.hp = 2
+            this.points = 200
+            this.spr = Sprite.new(sprShooter)
+        elsif (etype == ET_TURRET) then
+            this.hp = 3
+            this.points = 300
+            this.spr = Sprite.new(sprTurret)
+            // Sit on the bottom terrain at the spawn column
+            var c = int(this.worldX) div TCOL
+            this.y = PLAY_BOT - TerrainBot(c) - 6
+        else // ET_DASHER
+            this.hp = 1
+            this.points = 150
+            this.spr = Sprite.new(sprDasher)
+        end
+    end
+
+    def update()
+        if (this.etype == ET_DRONE) then
+            this.x -= droneSpeed
+            this.phase += 0.09 * speedScale
+            this.y = this.baseY + Math.sin(this.phase) * 26
+
+        elsif (this.etype == ET_SHOOTER) then
+            this.x -= shooterSpeed
+            this.phase += 0.04 * speedScale
+            this.y = this.baseY + Math.sin(this.phase) * 10
+            this.timer--
+            if (this.timer <= 0) then
+                this.timer = shooterPeriod
+                SpawnAimed(this.x - 6, this.y, eBulletSpeed)
+                PlayHitSound()
+            end
+
+        elsif (this.etype == ET_TURRET) then
+            // Anchored to the terrain: moves only with the scroll
+            this.x = this.worldX - scrollX
+            this.timer--
+            if (this.timer <= 0 and this.x < VIEW_W - 10 and this.x > 30) then
+                this.timer = turretPeriod
+                SpawnAimed(this.x, this.y - 6, eBulletSpeed)
+            end
+
+        else // ET_DASHER: fast, homes vertically onto the player
+            this.x -= dasherSpeed
+            // An acceleration: k * k, like a gravity
+            if (player.y > this.y + 4) then
+                this.vy += 0.06 * speedScale * speedScale
+            elsif (player.y < this.y - 4) then
+                this.vy -= 0.06 * speedScale * speedScale
+            end
+            this.vy = Clamp(this.vy, -1.4 * speedScale, 1.4 * speedScale)
+            this.y += this.vy
+        end
+    end
+
+    def radius()
+        if (this.etype == ET_TURRET) then return 8 end
+        if (this.etype == ET_SHOOTER) then return 9 end
+        return 7
+    end
+
+    def draw()
+        this.spr.x = this.x
+        this.spr.y = this.y
+        draw.sprite(this.spr)
+    end
+end
+
+// ----------------------------------------------------------------
+// BOSS
+// ----------------------------------------------------------------
+class ObjBoss
+    def init(level)
+        this.maxHp = 30 + level * 15
+        this.hp = this.maxHp
+        this.x = VIEW_W + 50
+        this.y = PLAY_TOP + PLAY_H / 2
+        this.phase = 0.0
+        this.entered = false
+        this.t1 = int(70 / speedScale)
+        this.t2 = int(150 / speedScale)
+        this.flash = 0
+        this.spr = Sprite.new(sprBoss)
+    end
+
+    def update()
+        if (!this.entered) then
+            this.x -= 0.9 * speedScale
+            if (this.x <= 258) then this.entered = true end
+            return
+        end
+
+        this.phase += 0.022 * speedScale
+        this.y = PLAY_TOP + PLAY_H / 2 + Math.sin(this.phase) * 54
+
+        if (this.flash > 0) then this.flash-- end
+
+        // Pattern 1: 3-shot aimed spread from the core
+        this.t1--
+        if (this.t1 <= 0) then
+            this.t1 = int(70 / speedScale)
+            SpawnAimed(this.x - 22, this.y, eBulletSpeed)
+            SpawnAimed(this.x - 22, this.y - 10, eBulletSpeed * 0.9)
+            SpawnAimed(this.x - 22, this.y + 10, eBulletSpeed * 0.9)
+            PlayHitSound()
+        end
+
+        // Pattern 2: straight volley from the wing cannons
+        this.t2--
+        if (this.t2 <= 0) then
+            this.t2 = int(150 / speedScale)
+            SpawnEBullet(this.x - 24, this.y - 18, -eBulletSpeed * 1.4, 0)
+            SpawnEBullet(this.x - 24, this.y + 18, -eBulletSpeed * 1.4, 0)
+        end
+    end
+
+    def hit(dmg)
+        this.hp -= dmg
+        this.flash = int(4 / speedScale)
+        PlayBossHitSound()
+        if (this.hp <= 0) then
+            BossDefeated()
+        end
+    end
+
+    def draw()
+        this.spr.frame = this.flash > 0 ? 1 : 0
+        this.spr.x = this.x
+        this.spr.y = this.y
+        draw.sprite(this.spr)
+
+        // Health bar
+        draw.color = 0x402040
+        draw.rect(60, PLAY_TOP + 4, 200, 5, true)
+        draw.color = 0xFF3030
+        var w = 200 * this.hp / this.maxHp
+        if (w > 0) then
+            draw.rect(60, PLAY_TOP + 4, w, 5, true)
+        end
+    end
+end
+
+// ----------------------------------------------------------------
+// Game flow
+// ----------------------------------------------------------------
+
+func StartLevel(n)
+    currentLevelNum = n
+    BuildLevel(n)
+    scrollX = 0.0
+    waveIndex = 0
+    bossActive = false
+    boss = nil
+    enemies = []
+    pBullets = []
+    eBullets = []
+    powerups = []
+    explosions = []
+    player.reset()
+    gameState = GAME_STATE.PLAYING
+
+    if (soundOk and not Sound.isMusicPlaying()) then
+        musicOk = StartMusic()
+    end
+end
+
+func LoseLife()
+    lives--
+    SpawnExplosion(player.x, player.y, true)
+    PlayDeathSound()
+
+    if (lives <= 0) then
+        gameState = GAME_STATE.GAME_OVER
+        stateTimer = stateFrames
+        if (score > hiScore) then hiScore = score end
+        StopMusic()
+        PlayGameOverSound()
+    else
+        // Respawn: lose the upgrades, clear the bullets (mercy)
+        player.weaponLvl = 1
+        player.speedLvl = 0
+        player.reset()
+        eBullets = []
+    end
+end
+
+func BossDefeated()
+    score += 5000
+    SpawnExplosion(boss.x, boss.y, true)
+    SpawnExplosion(boss.x - 16, boss.y - 18, true)
+    SpawnExplosion(boss.x + 10, boss.y + 16, true)
+    PlayExplosionSound()
+    PlayClearSound()
+    boss = nil
+    bossActive = false
+    eBullets = []
+    gameState = GAME_STATE.LEVEL_CLEAR
+    stateTimer = stateFrames
+end
+
+func KillEnemy(e)
+    score += e.points
+    killCount++
+    SpawnExplosion(e.x, e.y, false)
+    PlayExplosionSound()
+
+    // Every 6th kill drops a power-up (weapon / speed alternating)
+    if (killCount mod 6 == 0) then
+        SpawnPowerUp(e.x, e.y, (killCount div 6) mod 2)
+    end
+    enemies.remove(e)
+end
+
+// ----------------------------------------------------------------
+// Updates
+// ----------------------------------------------------------------
+
+func SpawnWaves()
+    while (waveIndex < waves.size() and scrollX >= waves[waveIndex][0])
+        var w = waves[waveIndex]
+        waveIndex++
+        if (enemies.size() < MAX_ENEMIES) then
+            enemies.append(ObjEnemy(w[1], VIEW_W + 16, w[2] + PLAY_TOP))
+        end
+    end
+end
+
+func UpdateEnemies()
+    for (var i = enemies.size() - 1;i >= 0;i--)
+        var e = enemies[i]
+        e.update()
+        if (e.x < -24 or e.y < PLAY_TOP - 30 or e.y > PLAY_BOT + 30) then
+            enemies.remove(e)
+        end
+    end
+end
+
+func UpdatePBullets()
+    for (var i = pBullets.size() - 1;i >= 0;i--)
+        var b = pBullets[i]
+        b.x += b.vx
+        b.y += b.vy
+        if (b.x > VIEW_W + 16 or b.y < PLAY_TOP or b.y > PLAY_BOT) then
+            pBullets.remove(b)
+        elsif (!b.beam and TerrainHit(b.x, b.y)) then
+            pBullets.remove(b)
+        end
+    end
+end
+
+func UpdateEBullets()
+    for (var i = eBullets.size() - 1;i >= 0;i--)
+        var b = eBullets[i]
+        b.x += b.vx
+        b.y += b.vy
+        if (b.x < -10 or b.x > VIEW_W + 20 or
+            b.y < PLAY_TOP or b.y > PLAY_BOT or TerrainHit(b.x, b.y)) then
+            eBullets.remove(b)
+        end
+    end
+end
+
+func UpdatePowerups()
+    for (var i = powerups.size() - 1;i >= 0;i--)
+        var p = powerups[i]
+        p.x -= powerupSpeed
+        p.phase += 0.08 * speedScale
+        p.y += Math.sin(p.phase) * 0.6 * speedScale
+        if (p.x < -12) then
+            powerups.remove(p)
+        end
+    end
+end
+
+func UpdateExplosions()
+    for (var i = explosions.size() - 1;i >= 0;i--)
+        explosions[i].age++
+        if (explosions[i].age > explosions[i].maxAge) then
+            explosions.remove(explosions[i])
+        end
+    end
+end
+
+func CheckCollisions()
+    // Player bullets vs enemies / boss
+    for (var i = pBullets.size() - 1;i >= 0;i--)
+        var b = pBullets[i]
+        var used = false
+
+        for (var j = enemies.size() - 1;j >= 0;j--)
+            var e = enemies[j]
+            var r = e.radius() + (b.beam ? 6 : 3)
+            if (abs(b.x - e.x) < r and abs(b.y - e.y) < r) then
+                var dealt = e.hp < b.dmg ? e.hp : b.dmg
+                e.hp -= dealt
+                b.dmg -= dealt
+                if (e.hp <= 0) then
+                    KillEnemy(e)
+                else
+                    PlayHitSound()
+                end
+                if (b.dmg <= 0) then
+                    used = true
+                    break
+                end
+            end
+        end
+
+        if (!used and bossActive and boss != nil and boss.entered) then
+            var rb = b.beam ? 28 : 24
+            if (abs(b.x - boss.x) < rb and abs(b.y - boss.y) < rb) then
+                boss.hit(b.dmg)
+                used = true
+            end
+        end
+
+        if (used) then
+            pBullets.remove(b)
+        end
+    end
+
+    if (gameState != GAME_STATE.PLAYING) then return end
+    if (player.invulnerable > 0) then return end
+
+    // Enemy bullets vs player
+    foreach (var b in eBullets)
+        if (abs(b.x - player.x) < PLAYER_HALF + 3 and
+            abs(b.y - player.y) < PLAYER_HALF + 2) then
+            eBullets.remove(b)
+            LoseLife()
+            return
+        end
+    end
+
+    // Enemies vs player
+    foreach (var e in enemies)
+        var r = e.radius() + PLAYER_HALF
+        if (abs(e.x - player.x) < r and abs(e.y - player.y) < r) then
+            SpawnExplosion(e.x, e.y, false)
+            enemies.remove(e)
+            LoseLife()
+            return
+        end
+    end
+
+    // Boss body vs player
+    if (bossActive and boss != nil) then
+        if (abs(boss.x - player.x) < 30 and abs(boss.y - player.y) < 26) then
+            LoseLife()
+            return
+        end
+    end
+
+    // Power-ups vs player
+    foreach (var p in powerups)
+        if (abs(p.x - player.x) < 12 and abs(p.y - player.y) < 12) then
+            if (p.kind == 0) then
+                if (player.weaponLvl < 3) then player.weaponLvl++ end
+            else
+                if (player.speedLvl < 2) then player.speedLvl++ end
+            end
+            score += 500
+            PlayPowerupSound()
+            powerups.remove(p)
+            break
+        end
+    end
+end
+
+func UpdatePlaying()
+    if (platform() == HW_WIN32 and hasInput and tapNext) then
+        var nextLevel = currentLevelNum + 1
+        if (nextLevel > TOTAL_LEVELS) then nextLevel = 1 end
+        StartLevel(nextLevel)
+        return
+    end
+
+    // Safety: if the music loop ever drops out, bring it back
+    if (musicOk and not Sound.isMusicPlaying()) then
+        musicOk = StartMusic()
+    end
+
+    // Scroll until the boss arena, then hold the camera
+    if (!bossActive) then
+        scrollX += scrollSpeed
+        if (scrollX >= bossTriggerX) then
+            scrollX = bossTriggerX
+            bossActive = true
+            boss = ObjBoss(currentLevelNum)
+            PlayGameOverSound()   // low rumble as a warning
+        end
+        SpawnWaves()
+    end
+
+    player.update()
+    if (gameState != GAME_STATE.PLAYING) then return end
+
+    UpdateEnemies()
+    if (bossActive and boss != nil) then boss.update() end
+    UpdatePBullets()
+    UpdateEBullets()
+    UpdatePowerups()
+    UpdateExplosions()
+
+    CheckCollisions()
+end
+
+// ----------------------------------------------------------------
+// Drawing
+// ----------------------------------------------------------------
+
+// The stars move in the logic step (UpdateGame), not when drawn: the
+// catch-up steps of a late frame do not draw.
+func MoveStars()
+    for (var i = 0;i < NUM_STARS;i++)
+        starsX[i] -= starsSpeed[i] * speedScale
+        if (starsX[i] < 0) then
+            starsX[i] = VIEW_W
+            starsY[i] = random(PLAY_TOP + 2, PLAY_BOT - 2)
+        end
+    end
+end
+
+func DrawStars()
+    for (var i = 0;i < NUM_STARS;i++)
+        draw.color = starsColor[i]
+        draw.setPixel(starsX[i], starsY[i])
+    end
+end
+
+func DrawNebula()
+    // Two big slow blobs, parallax 1/4 of the scroll
+    var nx = int(scrollX) div 4
+    draw.color = colNebula
+    draw.ellipse(260 - (nx mod 500), 70, 60, 30, true)
+    draw.ellipse(520 - (nx mod 500), 180, 48, 26, true)
+end
+
+func DrawTerrain()
+    var sc = int(scrollX)
+    var firstCol = sc div TCOL
+    var xOff = sc mod TCOL
+    var cols = VIEW_W div TCOL + 1
+
+    for (var i = 0;i <= cols;i++)
+        var c = firstCol + i
+        var sx = i * TCOL - xOff
+        var th = TerrainTop(c)
+        var bh = TerrainBot(c)
+
+        draw.color = colTerrain
+        draw.rect(sx, PLAY_TOP, TCOL, th, true)
+        draw.rect(sx, PLAY_BOT - bh, TCOL, bh, true)
+        draw.color = colTerrainEdge
+        draw.rect(sx, PLAY_TOP + th - 2, TCOL, 2, true)
+        draw.rect(sx, PLAY_BOT - bh, TCOL, 2, true)
+    end
+end
+
+func DrawPBullets()
+    foreach (var b in pBullets)
+        b.spr.x = b.x
+        b.spr.y = b.y
+        draw.sprite(b.spr)
+    end
+end
+
+func DrawEBullets()
+    foreach (var b in eBullets)
+        b.spr.x = b.x
+        b.spr.y = b.y
+        draw.sprite(b.spr)
+    end
+end
+
+func DrawPowerups()
+    foreach (var p in powerups)
+        p.spr.x = p.x
+        p.spr.y = p.y
+        draw.sprite(p.spr)
+    end
+end
+
+func DrawExplosions()
+    foreach (var ex in explosions)
+        var f = (ex.age * 5) div (ex.maxAge + 1)
+        if (f > 4) then f = 4 end
+        ex.spr.frame = f
+        ex.spr.x = ex.x
+        ex.spr.y = ex.y
+        draw.sprite(ex.spr)
+    end
+end
+
+func DrawHUD()
+    draw.color = COL_HUD
+    draw.rect(0, 0, VIEW_W, PLAY_TOP, true)
+    draw.text(4, 2, "SCORE " + score.toString(), 0xFFFFFF)
+    draw.text(110, 2, "HI " + hiScore.toString(), 0xFFE020)
+    draw.text(186, 2, "L" + currentLevelNum.toString(), 0x80FF80)
+    draw.text(210, 2, "LIVES " + lives.toString(), 0xFFFFFF)
+
+    // Beam charge bar
+    draw.color = 0x303040
+    draw.rect(276, 4, 40, 6, true)
+    if (player.charge > 0) then
+        draw.color = player.charge >= chargeBeam ? COL_BEAM : 0x6080A0
+        var w = 40 * player.charge / chargeMax
+        draw.rect(276, 4, w, 6, true)
+    end
+end
+
+func DrawCenteredText(text, y, color)
+    var x = (VIEW_W / 2) - (text.size() * 3)
+    draw.text(x, y, text, color)
+end
+
+// Title showcase sprites (created once in main)
+var titleShip = nil
+var titleBoss = nil
+var titleDrone = nil
+
+func DrawTitle()
+    draw.color = COL_SPACE
+    draw.rect(0, 0, VIEW_W, VIEW_H, true)
+    DrawStars()
+
+    // Hero ship chased by a drone, boss looming on the right
+    titleShip.x = 100
+    titleShip.y = 124
+    draw.sprite(titleShip)
+    titleDrone.x = 48
+    titleDrone.y = 128
+    draw.sprite(titleDrone)
+    titleBoss.x = 252
+    titleBoss.y = 126
+    draw.sprite(titleBoss)
+
+    draw.color = 0x202060
+    draw.rect(60, 40, 200, 36, true)
+    draw.color = 0x6060C0
+    draw.rect(60, 40, 200, 36, false)
+    DrawCenteredText("J A R U - T Y P E  II", 50, 0xFFFFFF)
+    DrawCenteredText("PIXEL ASSAULT", 64, 0x80C0FF)
+
+    if (hasInput) then
+        DrawCenteredText("PRESS Z TO START", 170, 0xFFFF80)
+        DrawCenteredText("ARROWS MOVE - Z FIRE", 186, 0xE0E0FF)
+        DrawCenteredText("HOLD Z TO CHARGE THE BEAM", 200, 0xE0E0FF)
+    else
+        DrawCenteredText("AUTO DEMO MODE", 178, 0xFFFF80)
+    end
+
+    if (hiScore > 0) then
+        DrawCenteredText("HI SCORE " + hiScore.toString(), 220, 0xFFE020)
+    end
+end
+
+// Logic steps due, as returned by Display.update() (see the main loop)
+var steps = 1
+
+func DrawGame()
+    if (gameState == GAME_STATE.START) then
+        DrawTitle()
+        steps = Display.update()
+        return
+    end
+
+    // Playfield background
+    draw.color = COL_SPACE
+    draw.rect(0, 0, VIEW_W, VIEW_H, true)
+    DrawNebula()
+    DrawStars()
+    DrawTerrain()
+
+    DrawPowerups()
+    foreach (var e in enemies)
+        e.draw()
+    end
+    if (bossActive and boss != nil) then boss.draw() end
+    DrawPBullets()
+    DrawEBullets()
+    player.draw()
+    DrawExplosions()
+    DrawHUD()
+
+    if (gameState == GAME_STATE.LEVEL_CLEAR) then
+        DrawCenteredText("SECTOR " + currentLevelNum.toString() + " CLEAR!", 104, 0xFFFF00)
+    elsif (gameState == GAME_STATE.GAME_OVER) then
+        DrawCenteredText("GAME OVER", 96, 0xFF4040)
+        if (hasInput) then
+            DrawCenteredText("PRESS Z", 112, 0xFFFFFF)
+        end
+    elsif (gameState == GAME_STATE.WIN) then
+        DrawCenteredText("MISSION COMPLETE!", 88, 0xFFE020)
+        DrawCenteredText("THE GALAXY IS SAFE", 104, 0xFFFFFF)
+        if (hasInput) then
+            DrawCenteredText("PRESS Z", 128, 0xE0E0FF)
+        end
+    end
+
+    steps = Display.update()
+end
+
+// ----------------------------------------------------------------
+// State machine
+// ----------------------------------------------------------------
+
+func IsStartPressed()
+    if (!hasInput) then
+        // Auto-demo mode: act as if start were pressed when the
+        // state timer runs out (set on entering each state).
+        stateTimer--
+        return stateTimer <= 0
+    end
+    return tapStart
+end
+
+func StartTitle()
+    if (score > hiScore) then hiScore = score end
+    score = 0
+    lives = 3
+    killCount = 0
+    currentLevelNum = 1
+    stateTimer = stateFrames
+    gameState = GAME_STATE.START
+end
+
+// One logic step (the keys come from ReadInput)
+func UpdateGame()
+    switch (gameState)
+        case GAME_STATE.START :
+            if (IsStartPressed()) then
+                score = 0
+                lives = 3
+                killCount = 0
+                player.weaponLvl = 1
+                player.speedLvl = 0
+                StartLevel(1)
+            end
+
+        case GAME_STATE.PLAYING :
+            UpdatePlaying()
+
+        case GAME_STATE.LEVEL_CLEAR :
+            UpdateExplosions()
+            stateTimer--
+            if (stateTimer <= 0) then
+                if (currentLevelNum >= TOTAL_LEVELS) then
+                    gameState = GAME_STATE.WIN
+                    stateTimer = stateFrames
+                    StopMusic()
+                else
+                    StartLevel(currentLevelNum + 1)
+                end
+            end
+
+        case GAME_STATE.GAME_OVER :
+            if (IsStartPressed()) then
+                StartTitle()
+            end
+
+        case GAME_STATE.WIN :
+            if (IsStartPressed()) then
+                StartTitle()
+            end
+    end
+
+    MoveStars()
+
+    // A tap counts once: not again in the catch-up steps
+    tapStart = false
+    tapNext = false
+end
+
+// ================================================================
+// Main
+// ================================================================
+println("JaruTypeII - mem use: ", memUse(), " free: ", memFree())
+SetupSpeed()
+SetupInput()
+InitScreen()
+LoadSprites()
+InitSound()
+// With the gamepad the S3 has controls: it plays like the boards with buttons.
+gamepad = GamepadStart()
+if (gamepad != nil) then hasInput = true end
+InitStars()
+
+player = ObjPlayer()
+titleShip = Sprite.new(sprPlayer)
+titleBoss = Sprite.new(sprBoss)
+titleDrone = Sprite.new(sprDrone)
+titleDrone.frameRate = 130
+titleDrone.loop = true
+
+BuildLevel(1)
+StartTitle()
+
+var frameCount = 0
+var lastFpsTime = clock()
+
+Display.fps = GAME_FPS
+
+while (true)
+    GamepadUpdate()
+    ReadInput()
+
+    // If the last frame came late, first the steps it missed (no drawing)
+    while (steps > 1)
+        UpdateGame()
+        steps = steps - 1
+    end
+
+    frameCount++
+    UpdateGame()
+    DrawGame()
+
+    if (clock() - lastFpsTime >= 1000) then
+        println("FPS: ", frameCount, " Score: ", score, " ScrollX: ", int(scrollX), " Mem: ", memUse())
+        frameCount = 0
+        lastFpsTime = clock()
+    end
+end

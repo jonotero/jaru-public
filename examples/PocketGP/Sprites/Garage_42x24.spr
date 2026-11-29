@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "imageNodeID": 108,
+  "imageRelativePath": "Images\\Garage_42x24.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 42,
+    "gridHeight": 24,
+    "colliderType": 1,
+    "colliderX": 7,
+    "colliderY": 1,
+    "colliderW": 27,
+    "colliderH": 22
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 42,
+      "height": 24
+    }
+  ]
+}

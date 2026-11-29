@@ -3,31 +3,31 @@
 // Author: Jon Otero
 // Version: 1.0.0
 
-// Comprobador de si un número es primo
+// Checks whether a number is prime
 
-println("Introduce un número para comprobar si es primo:")
+println("Enter a number to check whether it is prime:")
 var entrada = readLine()
-var numero = entrada.toInt() // Convierte la entrada a un número entero
+var numero = entrada.toInt() // Convert the input to an integer
 var esPrimo = true
 
-// Los números menores o iguales a 1 no son primos
+// Numbers less than or equal to 1 are not prime
 if (numero <= 1) then
     esPrimo = false
 else
-    // Se comprueba la divisibilidad desde 2 hasta la mitad del número.
-    // No es necesario comprobar más allá de la mitad.
+    // Check divisibility from 2 up to half of the number.
+    // There is no need to check beyond half.
     for (var i = 2; i <= numero / 2; i++)
-        // Si el número es divisible por cualquier otro número, no es primo
+        // If the number is divisible by any other number, it is not prime
         if (numero mod i == 0) then
             esPrimo = false
-            break // Si se encuentra un divisor, se puede salir del bucle
+            break // Once a divisor is found, we can leave the loop
         end
     end
 end
 
-// Muestra el resultado final
+// Show the final result
 if (esPrimo) then
-    println(numero, " es un número primo.")
+    println(numero, " is a prime number.")
 else
-    println(numero, " no es un número primo.")
+    println(numero, " is not a prime number.")
 end

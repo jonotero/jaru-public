@@ -1,0 +1,248 @@
+use Sound
+import "MusicBuilders.aru"
+
+// 0 runs all tests. 1..9 run one test block.
+var SOUNDLAB_TEST_MODE = 0
+
+func SL_Section(name)
+    println("")
+    println("== ", name)
+end
+
+func SL_Rest(ms)
+    pause(ms)
+end
+
+func SL_StopQuiet()
+    Sound.stopAll()
+    Sound.stopMusic()
+    SL_Rest(160)
+end
+
+func SL_Coin()
+    Sound.noise(35, 3, Sound.NOISE_SHORT, 25, 9)
+    Sound.pulse(0, 1976, 190, 10, 70, 10)
+    Sound.pulse(1, 3136, 75, 18, 55, 10)
+    SL_Rest(18)
+    Sound.slideFreq(0, 2637, 45)
+    Sound.slideDuty(0, 28, 45)
+    Sound.fade(0, 0, 95)
+    Sound.fade(1, 0, 70)
+    SL_Rest(95)
+end
+
+func SL_Laser()
+    Sound.pulse(0, 1760, 160, 12, 260, 30)
+    Sound.slideFreq(0, 220, 230)
+    Sound.slideDuty(0, 75, 230)
+    Sound.fade(0, 0, 260)
+    Sound.noise(50, 6, Sound.NOISE_SHORT, 70, 25)
+end
+
+func SL_Explosion()
+    Sound.noise(120, 5, Sound.NOISE_WHITE, 700, 30)
+    Sound.slideNoise(62, 650)
+    Sound.tone(2, 86, 80, Sound.TRIANGLE, 500, 25)
+    Sound.fade(2, 0, 500)
+end
+
+func Test_Waveforms()
+    SL_Section("Waveforms and pulse colors")
+    Sound.tone(0, 440, 135, Sound.SQUARE, 280, 1)
+    SL_Rest(350)
+    Sound.tone(0, 554, 125, Sound.TRIANGLE, 280, 1)
+    SL_Rest(350)
+    Sound.tone(0, 660, 115, Sound.SAW, 280, 1)
+    SL_Rest(430)
+
+    Sound.pulse(0, 330, 150, 10, 260, 1)
+    SL_Rest(310)
+    Sound.pulse(0, 330, 150, 25, 260, 1)
+    SL_Rest(310)
+    Sound.pulse(0, 330, 150, 50, 260, 1)
+    SL_Rest(310)
+    Sound.pulse(0, 330, 150, 80, 260, 1)
+    SL_Rest(430)
+    SL_StopQuiet()
+end
+
+func Test_Envelopes()
+    SL_Section("Slides and fades")
+    Sound.pulse(0, 220, 160, 18)
+    SL_Rest(120)
+    Sound.slideFreq(0, 880, 900)
+    Sound.slideDuty(0, 75, 900)
+    SL_Rest(1020)
+    Sound.fade(0, 0, 260)
+    SL_Rest(360)
+
+    Sound.tone(0, 523, 130, Sound.SQUARE)
+    Sound.tone(1, 262, 85, Sound.TRIANGLE)
+    Sound.tone(2, 131, 65, Sound.SAW)
+    SL_Rest(260)
+    Sound.fade(0, 0, 900)
+    Sound.fade(1, 0, 900)
+    Sound.fade(2, 0, 900)
+    SL_Rest(1080)
+    SL_StopQuiet()
+end
+
+func Test_NoiseDrums()
+    SL_Section("Noise drums")
+    Sound.noise(115, 7, Sound.NOISE_SHORT, 110, 10)
+    Sound.tone(2, 90, 75, Sound.TRIANGLE, 160, 10)
+    SL_Rest(180)
+    Sound.noise(80, 36, Sound.NOISE_WHITE, 150, 10)
+    SL_Rest(180)
+    Sound.noise(58, 14, Sound.NOISE_PERIODIC, 80, 10)
+    SL_Rest(100)
+    Sound.noise(58, 14, Sound.NOISE_PERIODIC, 80, 10)
+    SL_Rest(160)
+    Sound.noise(120, 5, Sound.NOISE_WHITE, 520, 10)
+    Sound.slideNoise(70, 480)
+    SL_Rest(680)
+    SL_StopQuiet()
+end
+
+func Test_MusicA()
+    SL_Section("Music A loop")
+    var songA = BuildSoundLabMusicA()
+    println("load A: ", Sound.loadMusic(songA))
+    println("play A: ", Sound.playMusic())
+    SL_Rest(5600)
+    println("volume down: ", Sound.setMusicVolume(90))
+    SL_Rest(1200)
+    println("volume up: ", Sound.setMusicVolume(185))
+    SL_Rest(1200)
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    SL_StopQuiet()
+end
+
+func Test_MusicChange()
+    SL_Section("Music change A to B")
+    var songA = BuildSoundLabMusicA()
+    println("load A: ", Sound.loadMusic(songA))
+    println("play A: ", Sound.playMusic())
+    SL_Rest(4200)
+
+    println("switch to B")
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    SL_Rest(280)
+
+    var songB = BuildSoundLabMusicB()
+    println("load B: ", Sound.loadMusic(songB))
+    println("play B: ", Sound.playMusic())
+    SL_Rest(5200)
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    SL_StopQuiet()
+end
+
+func Test_MusicPauseResume()
+    SL_Section("Music pause and resume")
+    var songB = BuildSoundLabMusicB()
+    println("load B: ", Sound.loadMusic(songB))
+    println("play B: ", Sound.playMusic())
+    SL_Rest(2800)
+    println("pause: ", Sound.pauseMusic())
+    SL_Rest(1200)
+    println("resume: ", Sound.resumeMusic())
+    SL_Rest(2800)
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    SL_StopQuiet()
+end
+
+func Test_MusicWithSfx()
+    SL_Section("Music with priority SFX")
+    var songA = BuildSoundLabMusicA()
+    println("load A: ", Sound.loadMusic(songA))
+    println("play A: ", Sound.playMusic())
+    SL_Rest(1400)
+    SL_Coin()
+    SL_Rest(650)
+    SL_Laser()
+    SL_Rest(900)
+    SL_Coin()
+    SL_Rest(650)
+    SL_Explosion()
+    SL_Rest(1200)
+    SL_Laser()
+    SL_Rest(1200)
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    SL_StopQuiet()
+end
+
+func Test_MusicFile()
+    SL_Section("Tracker .jms music resource")
+    println("load speed_loop.jmu: ", Sound.loadMusic("Music/speed_loop.jmu"))
+    //println("load ode_to_joy.jmu: ", Sound.loadMusic("Music/ode_to_joy.jmu"))
+    println("play tracker file: ", Sound.playMusic(true))
+    SL_Rest(16000)
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    SL_StopQuiet()
+end
+
+func Test_StopAndRecovery()
+    SL_Section("StopAll recovery")
+    Sound.tone(0, 660, 120, Sound.SQUARE)
+    Sound.tone(1, 330, 95, Sound.TRIANGLE)
+    Sound.noise(60, 18, Sound.NOISE_PERIODIC, 1000, 1)
+    SL_Rest(500)
+    println("stopAll: ", Sound.stopAll())
+    SL_Rest(450)
+    Sound.pulse(0, 880, 145, 20, 220, 10)
+    Sound.pulse(1, 1320, 80, 30, 180, 10)
+    SL_Rest(360)
+    SL_StopQuiet()
+end
+
+func Test_CloseReinit()
+    SL_Section("Sound close and reinit")
+    Sound.tone(0, 440, 120, Sound.SQUARE, 280, 1)
+    SL_Rest(420)
+    println("close: ", Sound.close())
+    SL_Rest(650)
+    println("init: ", Sound.init())
+    SL_Rest(220)
+    Sound.tone(0, 660, 120, Sound.TRIANGLE, 320, 1)
+    SL_Rest(480)
+    SL_StopQuiet()
+end
+
+func RunSoundLab()
+    println("SoundLab common tests")
+    if ((SOUNDLAB_TEST_MODE == 0) or (SOUNDLAB_TEST_MODE == 1)) then
+        Test_Waveforms()
+    end
+    if ((SOUNDLAB_TEST_MODE == 0) or (SOUNDLAB_TEST_MODE == 2)) then
+        Test_Envelopes()
+    end
+    if ((SOUNDLAB_TEST_MODE == 0) or (SOUNDLAB_TEST_MODE == 3)) then
+        Test_NoiseDrums()
+    end
+    if ((SOUNDLAB_TEST_MODE == 0) or (SOUNDLAB_TEST_MODE == 4)) then
+        Test_MusicA()
+    end
+    if ((SOUNDLAB_TEST_MODE == 0) or (SOUNDLAB_TEST_MODE == 5)) then
+        Test_MusicChange()
+    end
+    if ((SOUNDLAB_TEST_MODE == 0) or (SOUNDLAB_TEST_MODE == 6)) then
+        Test_MusicPauseResume()
+    end
+    if ((SOUNDLAB_TEST_MODE == 0) or (SOUNDLAB_TEST_MODE == 7)) then
+        Test_MusicWithSfx()
+    end
+    if ((SOUNDLAB_TEST_MODE == 0) or (SOUNDLAB_TEST_MODE == 8)) then
+        Test_StopAndRecovery()
+        Test_CloseReinit()
+    end
+    if ((SOUNDLAB_TEST_MODE == 0) or (SOUNDLAB_TEST_MODE == 9)) then
+        Test_MusicFile()
+    end
+    println("SoundLab tests done")
+end

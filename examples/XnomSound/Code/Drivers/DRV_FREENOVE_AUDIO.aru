@@ -1,0 +1,33 @@
+// ==================================================
+// @driver Freenove Audio Converter & Amplifier
+// @version 1.0.0
+// @description Freenove FNK0086 I2S audio module helper
+// @category misc
+// @chip Audio Converter & Amplifier
+// @author JARU
+// @hardware Freenove FNK0086 Development Kit for ESP32-S3
+// @note The official Freenove example configures only I2S pins, no I2C setup.
+// ==================================================
+
+class FreenoveAudioModule
+
+    def init()
+        this.ok = true
+        this.lastError = 0
+    end
+
+    def begin()
+        this.ok = true
+        this.lastError = 0
+        return true
+    end
+
+    def isOk()
+        return this.ok
+    end
+
+    def getLastError()
+        return this.lastError
+    end
+
+end

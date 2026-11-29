@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 101,
+  "imageRelativePath": "Images\\PinkBumper.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 30,
+    "gridHeight": 30,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 2,
+    "colliderY": 2,
+    "colliderW": 26,
+    "colliderH": 26
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 30,
+      "height": 30
+    }
+  ]
+}

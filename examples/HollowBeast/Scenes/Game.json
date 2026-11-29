@@ -1,0 +1,50 @@
+{
+  "version" : 1,
+  "variables" : [
+    {
+      "name" : "score",
+      "type" : "int",
+      "value" : "0"
+    },
+    {
+      "name" : "lives",
+      "type" : "int",
+      "value" : "3"
+    },
+    {
+      "name" : "health",
+      "type" : "int",
+      "value" : "3"
+    },
+    {
+      "name" : "maxHealth",
+      "type" : "int",
+      "value" : "3"
+    }
+  ],
+  "controls" : [
+    {
+      "name" : "left",
+      "id" : 0,
+      "key" : "LEFT",
+      "gpioEsp32" : 39
+    },
+    {
+      "name" : "right",
+      "id" : 1,
+      "key" : "RIGHT",
+      "gpioEsp32" : 38
+    },
+    {
+      "name" : "attack",
+      "id" : 2,
+      "key" : "Z",
+      "gpioEsp32" : 37
+    },
+    {
+      "name" : "jump",
+      "id" : 3,
+      "key" : "SPACE"
+    }
+  ]
+}

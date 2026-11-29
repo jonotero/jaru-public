@@ -34,7 +34,7 @@ monedas()          // independiente: empieza en 1
 // 3) Tabla de despacho: lambdas en un mapa
 var comandos = {
     "saluda": fn(quien): println("  Hola, ", quien, "!") end,
-    "dobla":  fn(x): println("  el doble es ", x * 2) end
+    "dobla":  fn(x): println("  el doble de ",x, " es ", x * 2) end
 }
 var saluda = comandos["saluda"]
 var dobla = comandos["dobla"]

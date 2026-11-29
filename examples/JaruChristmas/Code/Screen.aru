@@ -1,0 +1,4 @@
+// Only opens the display. It is imported first: the rooms need it open.
+use Display
+
+Display.open(320, 240)

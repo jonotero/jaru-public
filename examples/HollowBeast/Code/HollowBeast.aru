@@ -1,0 +1,602 @@
+// HOLLOW BEAST: original dark fantasy action platformer, native JARU.
+// Five scroll speeds: sky cloud bands, distant skyline, ruins, terrain, foreground.
+// Generated .scn draw functions own the parallax stack, including native sprites.
+// Controls (JaruCade gamepad): joystick move, A attack, B jump, Start start/pause, Select demo.
+use Display,Draw,Bitmap,Sprite,Scene,GridMap,Input,Sound,Math,GC
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+import "Moor.gen.aru"
+import "Crypt.gen.aru"
+import "Citadel.gen.aru"
+enum MODE
+    TITLE,PLAY,CLEAR,LOST,WON
+end
+struct Entity
+    var live=false
+    var x=0.0,y=0.0,vx=0.0,vy=0.0,home=0.0
+    var age=0.0,timer=0.0
+    var hp=0,kind=0,mark=0
+    var s=nil
+end
+const INK=0x17192B
+const WHITE=0xE4EDCF
+const GOLD=0xEFB267
+const CYAN=0x78C9C1
+const RED=0xEB745E
+const WORLD=2560
+const ENEMY_CAP=8
+const FX_CAP=5
+const SHOT_CAP=8
+const ITEM_CAP=8
+// All three one-way platform tiles start with three transparent pixel rows.
+const PLATFORM_TOP_INSET=3
+var draw=Display.draw
+var room=nil,hero=nil,guardian=nil
+var crawlerArt=nil,wingArt=nil,heartArt=nil,runeArt=nil,burstArt=nil
+var enemies=[],shots=[],items=[],effects=[]
+var state=MODE.TITLE,stage=1,health=6,lives=3,score=0,best=0,runes=0,kills=0
+var px=64.0,feet=208.0,vx=0.0,vy=0.0,facing=1,grounded=true
+var runPhase=0.0,running=false
+var camera=0.0,checkpoint=64.0,elapsed=0.0,stateTime=0.0
+var invulnerable=0.0,attackTime=0.0,attackCooldown=0.0,attackID=0
+var hitFlash=0.0,noticeTime=0.0,notice=""
+var nextSpawn=350.0,spawnCount=0
+var bossLive=false,bossHP=0,bossMax=0,bx=2425.0,by=179.0,bossAge=0.0,bossTimer=1.2,bossMark=0
+var paused=false,autoPilot=false,quit=false,musicPath=""
+var names=["THE HOLLOW MOOR","THE SUNKEN CRYPT","THE ECLIPSE GATE"]
+var skies=[
+    [0x1B1933,0x28213F,0x3B2D50,0x5B4063,0x805774,0xAA7887,0xC89D99,0xCBA697],
+    [0x101D2C,0x152838,0x233C49,0x34505A,0x4C6870,0x70898A,0x96A39A,0xAEC0A8],
+    [0x201828,0x342032,0x4C2939,0x693646,0x92494E,0xB56858,0xD28C6A,0xDFB184]
+]
+func Clamp(n,a,b)
+    if (n<a) then return a end
+    if (n>b) then return b end
+    return n
+end
+func Str(n)
+    return n.toString()
+end
+func Near(x,y,xx,yy,w,h)
+    return abs(x-xx)<w and abs(y-yy)<h
+end
+func Award(n)
+    score+=n
+    if (score>best) then best=score end
+end
+func Tell(s)
+    notice=s noticeTime=1.8
+end
+func Track(path,looped)
+    musicPath=path
+    if (not audioReady) then return end
+    Sound.stopMusic() Sound.unloadMusic()
+    if (Sound.loadMusic(path)) then Sound.playMusic(looped)
+    else println("MUSIC FAILED ",path) end
+end
+func SoundEffect(kind)
+    if (not audioReady) then return end
+    switch (kind)
+        case 0: Sound.noise(60,5,Sound.NOISE_SHORT,65,35)
+        case 1: Sound.tone(3,340,65,Sound.TRIANGLE,120,35)
+        case 2: Sound.noise(100,20,Sound.NOISE_WHITE,150,40)
+        case 3: Sound.tone(3,1320,90,Sound.TRIANGLE,160,40)
+        case 4: Sound.tone(3,170,100,Sound.SAW,230,40)
+    end
+end
+func LoadArt(path)
+    var s=Sprite.load(path)
+    s.frameRate=0 s.bodyType=Sprite.VISUAL s.active=false
+    return s
+end
+func Clone(art)
+    var s=Sprite.new(art)
+    s.frameRate=0 s.bodyType=Sprite.VISUAL s.active=false
+    return s
+end
+func AddActors()
+    // They are real scene sprites. The generated foreground layer draws over them.
+    foreach (var e in enemies) room.scene.addSprite(e.s) end
+    foreach (var e in items) room.scene.addSprite(e.s) end
+    room.scene.addSprite(guardian)
+    room.scene.addSprite(hero)
+    foreach (var e in effects) room.scene.addSprite(e.s) end
+end
+func Empty(pool)
+    foreach (var e in pool)
+        e.live=false
+        if (e.s!=nil) then e.s.active=false end
+    end
+end
+func ClearActors()
+    Empty(enemies) Empty(shots) Empty(items) Empty(effects)
+    guardian.active=false
+end
+func Initialize()
+    Display.viewWidth=320 Display.viewHeight=240
+    Display.open(320,240) Display.mode(2)
+    Display.autoClear=false Display.showBG=false draw.font(0)
+    SetupHardware()
+    hero=LoadArt("Sprites/Hero.spr")
+    crawlerArt=LoadArt("Sprites/Crawler.spr")
+    wingArt=LoadArt("Sprites/Wing.spr")
+    guardian=LoadArt("Sprites/Guardian.spr")
+    heartArt=LoadArt("Sprites/Heart.spr")
+    runeArt=LoadArt("Sprites/Rune.spr")
+    burstArt=LoadArt("Sprites/Burst.spr")
+    for (var i=0;i<ENEMY_CAP;i++)
+        var e=Entity() e.kind=i%2
+        if (e.kind==0) then e.s=Clone(crawlerArt) else e.s=Clone(wingArt) end
+        enemies.append(e)
+    end
+    for (var i=0;i<ITEM_CAP;i++)
+        var e=Entity() e.kind=0
+        if (i%4==3) then e.kind=1 e.s=Clone(heartArt) else e.s=Clone(runeArt) end
+        items.append(e)
+    end
+    for (var i=0;i<FX_CAP;i++) var e=Entity() e.s=Clone(burstArt) effects.append(e) end
+    for (var i=0;i<SHOT_CAP;i++) shots.append(Entity()) end
+    room=MoorLoad(nil) AddActors()
+    Track("Music/Awakening.jmu",true)
+    println("HOLLOW READY memory=",memUse()," free=",memFree())
+end
+func Tile(x,y)
+    if (x<0 or x>=WORLD) then return 1 end
+    if (y<0 or y>=240) then return 0 end
+    return room.collision.get(int(x/16),int(y/16))
+end
+func BeginStage(n)
+    ClearActors()
+    if (room!=nil) then room.scene.clearSprites() end
+    room=nil GC.collect()
+    stage=n
+    if (stage==1) then room=MoorLoad(nil) Track(MOOR_MUSIC,true)
+    elsif (stage==2) then room=CryptLoad(nil) Track(CRYPT_MUSIC,true)
+    else room=CitadelLoad(nil) Track(CITADEL_MUSIC,true) end
+    AddActors()
+    px=64.0 feet=208.0 vx=0.0 vy=0.0 facing=1 grounded=true
+    runPhase=0.0 running=false
+    camera=0.0 checkpoint=64.0 elapsed=0.0 stateTime=0.0 health=6
+    invulnerable=2.0 attackTime=0.0 attackCooldown=0.0 attackID=0
+    nextSpawn=350.0 spawnCount=0 bossLive=false bossHP=0 bossMark=0
+    heldAction=0.0 holdJumped=false noticeTime=0.0
+    state=MODE.PLAY paused=false
+    for (var i=0;i<ITEM_CAP;i++)
+        var e=items[i] e.live=true e.x=280+i*265 e.y=181 e.home=e.y e.age=0.0
+    end
+    room.scene.setCamera(0,0)
+    println("STAGE ",stage," memory=",memUse())
+end
+func NewRun()
+    score=0 lives=3 runes=0 kills=0
+    BeginStage(1)
+end
+func Burst(x,y)
+    foreach (var e in effects)
+        if (not e.live) then e.live=true e.x=x e.y=y e.age=0.0 return end
+    end
+end
+func LoseLife()
+    lives-- Burst(px,feet-22) SoundEffect(4)
+    if (lives<=0) then
+        state=MODE.LOST stateTime=0.0 Track("Music/Fallen.jmu",false)
+        println("GAME OVER score=",score)
+    else
+        px=checkpoint feet=208.0 vy=0.0 vx=0.0 grounded=true
+        health=6 invulnerable=2.8 Empty(shots) Tell("RISE AGAIN")
+    end
+end
+func Hurt()
+    if (state!=MODE.PLAY or invulnerable>0) then return end
+    health-- invulnerable=1.2 hitFlash=.2
+    SoundEffect(4)
+    if (health<=0) then LoseLife() end
+end
+func Jump()
+    if (grounded and state==MODE.PLAY) then vy=-274.0 grounded=false SoundEffect(1) end
+end
+func Attack()
+    if (state!=MODE.PLAY or attackCooldown>0) then return end
+    attackTime=.26 attackCooldown=.37 attackID++ SoundEffect(0)
+end
+func Spawn(kind,x)
+    foreach (var e in enemies)
+        if (not e.live and e.kind==kind) then
+            e.live=true e.x=x e.home=x e.age=0.0 e.mark=-1 e.timer=1.5
+            e.hp=2
+            if (stage==3) then e.hp=3 end
+            if (kind==0) then e.y=196.0 e.vx=-24.0
+            else e.y=150.0 e.vx=-38.0 end
+            return
+        end
+    end
+end
+func Shoot(x,y,vx,vy)
+    foreach (var e in shots)
+        if (not e.live) then e.live=true e.x=x e.y=y e.vx=vx e.vy=vy e.age=0.0 return end
+    end
+end
+func StartBoss()
+    bossLive=true bossAge=0.0 bossTimer=1.2 bx=2425.0 by=179.0
+    bossMax=14+stage*6 bossHP=bossMax bossMark=-1
+    Empty(enemies) Empty(shots)
+    Track("Music/Guardian.jmu",true) Tell("THE GUARDIAN AWAKENS")
+    println("GUARDIAN ",stage," HP=",bossHP)
+end
+func DefeatBoss()
+    bossLive=false guardian.active=false
+    Burst(bx-10,by) Burst(bx+12,by-16) Burst(bx,by+12)
+    Award(1500*stage+health*100)
+    state=MODE.CLEAR stateTime=0.0 Empty(shots)
+    SoundEffect(2) Track("Music/Release.jmu",false)
+end
+func MovePlayer(dt)
+    var previousX=px
+    // Three short movement steps prevent crossing a 16px tile at low frame rates.
+    var step=dt/3.0
+    for (var k=0;k<3;k++)
+        var nx=Clamp(px+vx*step,10,WORLD-10)
+        var side=nx+8
+        if (vx<0) then side=nx-8 end
+        if (Tile(side,feet-2)==1 or Tile(side,feet-18)==1 or Tile(side,feet-34)==1) then
+            if (vx>0) then nx=int(side/16)*16-8.01
+            elsif (vx<0) then nx=(int(side/16)+1)*16+8.01 end
+        end
+        px=nx
+        var oldFeet=feet
+        vy=Clamp(vy+620*step,-300,350)
+        feet+=vy*step grounded=false
+        if (vy>=0 and feet<240) then
+            var value1=Tile(px-6,feet)
+            var value2=Tile(px+6,feet)
+            var top=int(feet/16)*16
+            if (value1!=1 and value2!=1 and (value1==2 or value2==2)) then top+=PLATFORM_TOP_INSET end
+            if ((value1==1 or value1==2 or value2==1 or value2==2) and oldFeet<=top+.01 and feet>=top) then
+                feet=top vy=0.0 grounded=true
+            end
+        elsif (vy<0) then
+            var head=feet-36
+            if (Tile(px-6,head)==1 or Tile(px+6,head)==1) then
+                feet=(int(head/16)+1)*16+36 vy=0.0
+            end
+        end
+    end
+    // One full stride per 52 world pixels; blocked feet never keep cycling.
+    var moved=abs(px-previousX)
+    running=grounded and moved>.01
+    if (running) then runPhase=(runPhase+moved/6.5)%8.0
+    elsif (grounded) then runPhase=0.0 end
+    if (feet>262) then LoseLife() runPhase=0.0 running=false end
+    if (Tile(px-5,feet-2)==3 or Tile(px+5,feet-2)==3) then Hurt() end
+    // Only ground-level, solid positions become respawn checkpoints.
+    if (grounded and feet==208 and px>checkpoint+330 and Tile(px-16,210)==1 and Tile(px+16,210)==1 and Tile(px,195)!=3) then checkpoint=px end
+end
+func AutoControl()
+    vx=100.0 facing=1
+    if (bossLive) then
+        facing=1
+        if (bx<px) then facing=-1 end
+        if (abs(px-bx)>37) then vx=facing*95.0 else vx=0.0 Attack() end
+        if (bossTimer<.25 and abs(px-bx)<100) then Jump() end
+    else
+        foreach (var e in enemies)
+            if (e.live and e.x>px-20 and e.x<px+46) then
+                if (grounded) then vx=0.0 end
+                if (e.x<px) then facing=-1 else facing=1 end
+                Attack()
+                if (e.kind==1 and e.y<feet-40) then Jump() end
+            end
+        end
+        if (grounded and (Tile(px+31,210)==0 or Tile(px+25,feet-1)==3 or Tile(px+25,feet-15)==1)) then Jump() end
+    end
+end
+func PlayerControl(dt)
+    if (autoPilot) then AutoControl() return end
+    vx=0.0
+    if (Input.pressed(KEY.LEFT)) then vx=-105.0 facing=-1 end
+    if (Input.pressed(KEY.RIGHT)) then vx=105.0 facing=1 end
+    if (windows or gamepad!=nil) then
+        if (Input.pressed(KEY.ATTACK)) then Attack() end
+        if (Input.justPressed(KEY.JUMP)) then Jump() end
+    else
+        if (Input.justPressed(KEY.ATTACK)) then Attack() end
+        if (Input.pressed(KEY.ATTACK)) then
+            heldAction+=dt
+            if (heldAction>.17 and not holdJumped) then Jump() holdJumped=true end
+        else heldAction=0.0 holdJumped=false end
+    end
+end
+func ResolveAttack()
+    if (attackTime<=0 or attackTime>.18) then return end
+    var hitx=px+facing*25
+    foreach (var e in enemies)
+        if (e.live and e.mark!=attackID and Near(hitx,feet-23,e.x,e.y,26,24)) then
+            e.mark=attackID e.hp-- Burst(e.x,e.y) SoundEffect(2)
+            e.x+=facing*7
+            if (e.hp<=0) then e.live=false Award(100+e.kind*50) kills++ end
+        end
+    end
+    if (bossLive and bossMark!=attackID and Near(hitx,feet-23,bx,by,31,35)) then
+        bossMark=attackID bossHP-- Burst(bx,by) SoundEffect(2)
+        if (bossHP<=0) then DefeatBoss() end
+    end
+end
+func UpdateEnemies(dt)
+    foreach (var e in enemies)
+        if (e.live) then
+            e.age+=dt
+            if (e.kind==0) then
+                var nx=e.x+e.vx*dt
+                if (abs(nx-e.home)>52 or Tile(nx,210)==0) then e.vx=-e.vx else e.x=nx end
+                e.y=196.0
+            else
+                e.x-=28*dt
+                var target=151+Math.sin(e.age*3)*15
+                if (abs(px-e.x)<110) then target=feet-24 end
+                e.y+=Clamp(target-e.y,-55*dt,55*dt)
+            end
+            if (e.x<camera-45) then e.live=false end
+            if (e.live and Near(px,feet-20,e.x,e.y,17,25)) then Hurt() end
+        end
+    end
+end
+func UpdateItems(dt)
+    foreach (var e in items)
+        if (e.live) then
+            e.age+=dt e.y=e.home+Math.sin(e.age*3)*3
+            if (Near(px,feet-22,e.x,e.y,19,27)) then
+                e.live=false SoundEffect(3)
+                if (e.kind==1) then health=Clamp(health+2,0,6) Tell("LIFE RESTORED")
+                else runes++ Award(200) Tell("RUNE +200") end
+            end
+        end
+    end
+end
+func UpdateBoss(dt)
+    bossAge+=dt bossTimer-=dt
+    bx=2415+Math.sin(bossAge*.8)*(28+stage*4)
+    if (bossTimer<=0) then
+        var direction=-1
+        if (px>bx) then direction=1 end
+        Shoot(bx+direction*20,174,direction*(96+stage*12),0)
+        if (bossHP<bossMax/2) then Shoot(bx+direction*20,148,direction*(100+stage*12),14) end
+        bossTimer=1.7-stage*.15
+    end
+    if (Near(px,feet-20,bx,by,28,35)) then Hurt() end
+end
+func Tick(dt)
+    if (paused) then return end
+    stateTime+=dt
+    hitFlash=Clamp(hitFlash-dt,0,1) noticeTime=Clamp(noticeTime-dt,0,2)
+    foreach (var e in effects)
+        if (e.live) then e.age+=dt if (e.age>.23) then e.live=false end end
+    end
+    if (state==MODE.TITLE) then
+        camera=(stateTime*24)%1600
+        room.scene.setCamera(camera,0)
+        if (stateTime>12) then autoPilot=true NewRun() end
+        return
+    end
+    if (state==MODE.CLEAR) then
+        if (stateTime>3) then
+            if (stage<3) then BeginStage(stage+1)
+            else state=MODE.WON stateTime=0 Track("Music/Awakening.jmu",true) end
+        end
+        return
+    end
+    if (state==MODE.LOST or state==MODE.WON) then
+        if (autoPilot and stateTime>7) then NewRun() end
+        return
+    end
+    elapsed+=dt
+    invulnerable=Clamp(invulnerable-dt,0,3)
+    attackCooldown=Clamp(attackCooldown-dt,0,1)
+    attackTime=Clamp(attackTime-dt,0,1)
+    PlayerControl(dt) MovePlayer(dt)
+    if (state!=MODE.PLAY) then return end
+    if (px>2230 and not bossLive) then StartBoss() end
+    var target=Clamp(px-108,0,WORLD-320)
+    camera+=Clamp(target-camera,-185*dt,185*dt)
+    room.scene.setCamera(camera,0)
+    if (not bossLive and px+310>nextSpawn and nextSpawn<2190) then
+        Spawn(spawnCount%2,nextSpawn)
+        nextSpawn+=173 spawnCount++
+    end
+    UpdateEnemies(dt) UpdateItems(dt) ResolveAttack()
+    if (bossLive and state==MODE.PLAY) then UpdateBoss(dt) end
+    foreach (var e in shots)
+        if (e.live) then
+            e.x+=e.vx*dt e.y+=e.vy*dt e.age+=dt
+            if (e.x<camera-20 or e.x>camera+340 or e.age>5) then e.live=false
+            elsif (Near(px,feet-21,e.x,e.y,10,18)) then e.live=false Hurt() end
+        end
+    end
+end
+func Label(x,y,s,c)
+    draw.color=c draw.text(x,y,s)
+end
+func Panel(x,y,w,h)
+    draw.color=INK draw.rect(x,y,w,h,true)
+    draw.color=0x627778 draw.rect(x,y,w,h,false)
+    draw.color=GOLD draw.line(x+4,y,x+34,y)
+end
+func SyncActors()
+    foreach (var e in enemies)
+        e.s.active=e.live e.s.x=e.x e.s.y=e.y
+        e.s.frame=int(e.age*7)%2 e.s.flipX=e.vx<0 or e.kind==1
+    end
+    foreach (var e in items)
+        e.s.active=e.live e.s.x=e.x e.s.y=e.y
+    end
+    foreach (var e in effects)
+        e.s.active=e.live e.s.x=e.x e.s.y=e.y
+    end
+    guardian.active=bossLive guardian.x=bx guardian.y=by
+    guardian.flipX=px<bx
+    guardian.frame=0
+    if (bossTimer<.35) then guardian.frame=1 end
+    hero.active=state==MODE.PLAY or state==MODE.CLEAR or state==MODE.TITLE
+    hero.x=px hero.y=feet-22 hero.flipX=facing<0 hero.frame=0
+    // The hero frame has one transparent row below the soles. On platforms,
+    // compensate in drawing so the sole's last pixel touches the visible ledge.
+    if (grounded and (Tile(px-6,feet)==2 or Tile(px+6,feet)==2)) then hero.y+=1 end
+    if (state==MODE.TITLE) then hero.x=camera+110 hero.y=186
+    else
+        if (invulnerable>0 and int(invulnerable*12)%2==0) then hero.active=false end
+        if (not grounded) then hero.frame=1
+        elsif (running) then hero.frame=4+int(runPhase) end
+        if (attackTime>0) then
+            hero.frame=3
+            if (attackTime>.18) then hero.frame=2 end
+        end
+    end
+end
+func Sky()
+    draw.cls(skies[stage-1][0])
+    for (var i=0;i<8;i++) draw.color=skies[stage-1][i] draw.rect(0,16+i*24,320,25,true) end
+    var mx=247-int(camera*.025)%100
+    draw.color=0xEAD5A8 draw.circle(mx,64,26,true)
+    draw.color=0xC7B597 draw.circle(mx-9,59,10,true)
+    draw.circle(mx+9,76,6,true) draw.circle(mx+11,51,4,true)
+    // Thin cloud ribbons: the slowest moving plane, only a few native draws.
+    for (var i=0;i<7;i++)
+        var x=(i*67-int(camera*.07)+600)%410-70
+        var y=51+(i%3)*20
+        draw.color=skies[stage-1][2]
+        draw.rect(x,y,52,2,true) draw.rect(x+12,y-2,27,2,true)
+    end
+end
+func HUD()
+    draw.color=INK draw.rect(0,0,320,17,true) draw.rect(0,224,320,16,true)
+    Label(5,4,"VITAL",CYAN)
+    for (var i=0;i<6;i++)
+        draw.color=0x33454C
+        if (i<health) then draw.color=0xD99278 end
+        draw.rect(49+i*11,4,8,7,true)
+    end
+    Label(126,4,"LIFE "+Str(lives),GOLD)
+    Label(205,4,"SC "+Str(score),WHITE)
+    Label(5,228,"0"+Str(stage),GOLD)
+    Label(31,228,names[stage-1],WHITE)
+    if (autoPilot) then Label(278,228,"DEMO",CYAN) else Label(278,228,"JARU",CYAN) end
+    if (bossLive) then
+        Panel(88,20,144,14) Label(94,23,"GUARDIAN",GOLD)
+        draw.color=0x443641 draw.rect(164,24,60,4,true)
+        draw.color=RED draw.rect(164,24,int(60*bossHP/bossMax),4,true)
+    end
+end
+var glyphs=[
+    [17,17,17,31,17,17,17], // H
+    [14,17,17,17,17,17,14], // O
+    [16,16,16,16,16,16,31], // L
+    [17,17,17,21,21,21,10], // W
+    [30,17,17,30,17,17,30], // B
+    [31,16,16,30,16,16,31], // E
+    [14,17,17,31,17,17,17], // A
+    [15,16,16,14,1,1,30], // S
+    [31,4,4,4,4,4,4] // T
+]
+func BigWord(ids,x,y,size)
+    for (var pass=0;pass<2;pass++)
+        for (var n=0;n<len(ids);n++)
+            for (var row=0;row<7;row++)
+                var bits=glyphs[ids[n]][row]
+                for (var col=0;col<5;col++)
+                    if (bits%2==1) then
+                        var xx=x+n*6*size+(4-col)*size
+                        var yy=y+row*size
+                        if (pass==0) then draw.color=0x59343F draw.rect(xx+2,yy+2,size,size,true)
+                        else
+                            draw.color=WHITE
+                            if (row>2) then draw.color=0xA5CFB8 end
+                            if (row>4) then draw.color=0x68A7A5 end
+                            draw.rect(xx,yy,size,size,true)
+                        end
+                    end
+                    bits=int(bits/2)
+                end
+            end
+        end
+    end
+end
+func Render()
+    Sky() SyncActors()
+    // Refresh the scene's visible rectangle even though physics is handled here.
+    room.scene.update()
+    if (stage==1) then MoorDraw(room)
+    elsif (stage==2) then CryptDraw(room)
+    else CitadelDraw(room) end
+    foreach (var e in shots)
+        if (e.live) then
+            draw.color=RED draw.circle(int(e.x-camera),int(e.y),4,true)
+            draw.color=GOLD draw.circle(int(e.x-camera),int(e.y),2,true)
+        end
+    end
+    if (state==MODE.TITLE) then
+        Panel(46,43,229,109)
+        Label(72,51,"JARU / A DARK AWAKENING",GOLD)
+        BigWord([0,1,2,2,1,3],74,69,5)
+        BigWord([4,5,6,7,8],89,110,5)
+        if (int(stateTime*2)%2==0) then
+            Panel(64,197,192,18)
+            if (windows) then Label(81,202,"ENTER / BREAK THE SEAL",WHITE)
+            else Label(81,202,"BUTTON / BREAK THE SEAL",WHITE) end
+        end
+        draw.color=INK draw.rect(0,0,320,17,true) draw.rect(0,224,320,16,true)
+        Label(8,4,"HI "+Str(best),GOLD) Label(216,4,"HOLLOW BEAST",CYAN)
+        if (windows) then Label(8,228,"ARROWS MOVE  Z HIT  SPACE JUMP  D DEMO",WHITE)
+        else Label(9,228,"LEFT / RIGHT  TAP HIT / HOLD JUMP",WHITE) end
+        return
+    end
+    HUD()
+    if (noticeTime>0 and not bossLive) then Panel(80,24,160,15) Label(87,28,notice,GOLD) end
+    if (hitFlash>0) then draw.color=RED draw.rect(1,18,318,205,false) end
+    if (paused) then Panel(92,85,136,45) Label(128,101,"PAUSED",GOLD)
+    elsif (state==MODE.PLAY and elapsed<2) then
+        Panel(61,64,198,44) Label(77,74,"CHAPTER 0"+Str(stage),GOLD) Label(77,91,names[stage-1],WHITE)
+    elsif (state==MODE.CLEAR) then
+        Panel(66,73,188,57) Label(86,87,"THE SEAL IS BROKEN",GOLD) Label(88,109,"SCORE "+Str(score),WHITE)
+    elsif (state==MODE.LOST or state==MODE.WON) then
+        Panel(46,64,228,103)
+        if (state==MODE.WON) then Label(82,80,"THE CURSE IS LIFTED",GOLD)
+        else Label(107,80,"BEAST FALLEN",RED) end
+        Label(88,104,"SCORE "+Str(score),WHITE) Label(88,122,"HI    "+Str(best),CYAN)
+        if (windows) then Label(82,146,"ENTER / RISE AGAIN",WHITE)
+        else Label(80,146,"BUTTON / RISE AGAIN",WHITE) end
+    end
+end
+func HandleInput()
+    GamepadUpdate()
+    Input.update()
+    if (windows or gamepad!=nil) then
+        if (Input.justPressed(KEY.QUIT)) then quit=true end
+        if (Input.justPressed(KEY.PAUSE) and state==MODE.PLAY) then paused=not paused end
+        if (Input.justPressed(KEY.DEMO)) then
+            autoPilot=not autoPilot
+            if (state!=MODE.PLAY) then NewRun() end
+        end
+    end
+    var start=Input.justPressed(KEY.ATTACK)
+    if ((windows or gamepad!=nil) and Input.justPressed(KEY.START)) then start=true end
+    if (start and (state==MODE.TITLE or state==MODE.LOST or state==MODE.WON)) then autoPilot=false NewRun()
+    elsif (state==MODE.PLAY and autoPilot and (Input.justPressed(KEY.LEFT) or Input.justPressed(KEY.RIGHT) or start)) then autoPilot=false end
+end
+
+// ENTRY POINT -- the verification harness uses a separate copy of declarations.
+Initialize()
+// The VM keeps the pace: Display.update() waits until the next 1/30 s frame is
+// due, and Display.dt is the length of the previous frame, in microseconds.
+Display.fps=30
+var perfSince=clock(),perfFrames=0
+while (not quit)
+    var frameStart=clock()
+    var dt=Clamp(Display.dt,.001,.06)
+    HandleInput() Tick(dt) Render() Display.update()
+    perfFrames++
+    if (frameStart-perfSince>=5000) then
+        println("PERF fps=",perfFrames*1000.0/(frameStart-perfSince)," memory=",memUse()," free=",memFree())
+        perfFrames=0 perfSince=frameStart
+    end
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

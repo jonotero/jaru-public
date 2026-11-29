@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "imageNodeID": 122,
+  "imageRelativePath": "Images\\Floodlight_20x20.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 20,
+    "gridHeight": 20,
+    "colliderType": 1,
+    "colliderX": 2,
+    "colliderY": 1,
+    "colliderW": 15,
+    "colliderH": 18
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 20,
+      "height": 20
+    }
+  ]
+}

@@ -1,0 +1,227 @@
+// =================================================================
+// JaruType - Level construction (terrain + enemy waves)
+//
+// The level is a horizontal corridor: two strips of rocky terrain
+// (top and bottom) built as height arrays, one entry per 8 px
+// column, plus a sorted list of enemy wave triggers.
+// =================================================================
+
+const TOTAL_LEVELS = 2
+
+const TCOL = 8          // terrain column width in pixels
+const PLAY_TOP = 14     // first playfield row (below the HUD)
+const PLAY_BOT = 240    // last playfield row
+const PLAY_H = 226      // PLAY_BOT - PLAY_TOP
+
+// Enemy types
+const ET_DRONE = 0      // sine wave flyer, comes in chains
+const ET_SHOOTER = 1    // slow ship that fires aimed shots
+const ET_TURRET = 2     // cannon attached to the bottom terrain
+const ET_DASHER = 3     // fast ship that homes vertically
+
+// Current level data (filled by BuildLevel)
+var topH = []           // top terrain height per column (px)
+var botH = []           // bottom terrain height per column (px)
+var waves = []          // sorted list of [triggerPx, type, y]
+var levelCols = 0
+var bossTriggerX = 0    // scrollX where the boss fight starts
+
+// Per-level look
+var colTerrain = 0x4A3870
+var colTerrainEdge = 0x8868C0
+var colNebula = 0x181030
+
+func TerrainTop(c)
+    if (c < 0) then return topH[0] end
+    if (c >= levelCols) then return topH[levelCols - 1] end
+    return topH[c]
+end
+
+func TerrainBot(c)
+    if (c < 0) then return botH[0] end
+    if (c >= levelCols) then return botH[levelCols - 1] end
+    return botH[c]
+end
+
+// ----------------------------------------------------------------
+// Terrain: random walk with a guaranteed flyable corridor.
+// First/last columns stay flat (safe start and boss arena).
+// ----------------------------------------------------------------
+func BuildTerrain(cols, topMax, botMax, gapMin)
+    topH = []
+    botH = []
+    var tH = 8
+    var bH = 12
+
+    for (var c = 0;c < cols;c++)
+        if (c > 50 and c < cols - 64) then
+            tH += random(0, 10) - 5
+            bH += random(0, 10) - 5
+            if (tH < 4) then tH = 4 end
+            if (tH > topMax) then tH = topMax end
+            if (bH < 6) then bH = 6 end
+            if (bH > botMax) then bH = botMax end
+
+            // Keep the corridor at least gapMin pixels tall
+            if (PLAY_H - tH - bH < gapMin) then
+                bH = PLAY_H - gapMin - tH
+                if (bH < 6) then
+                    bH = 6
+                    tH = PLAY_H - gapMin - 6
+                end
+            end
+        else
+            // Ease back to the flat baseline near both ends
+            if (tH > 8) then tH -= 2 end
+            if (tH < 8) then tH = 8 end
+            if (bH > 12) then bH -= 2 end
+            if (bH < 12) then bH = 12 end
+        end
+        topH.append(tH)
+        botH.append(bH)
+    end
+end
+
+// ----------------------------------------------------------------
+// Wave helpers (triggerPx = scrollX where the enemy enters)
+// ----------------------------------------------------------------
+func AddWave(trigPx, etype, y)
+    waves.append([trigPx, etype, y])
+end
+
+// Chain of drones entering one after another at the same height
+func Chain(trigPx, y, count, gapPx)
+    for (var i = 0;i < count;i++)
+        AddWave(trigPx + i * gapPx, ET_DRONE, y)
+    end
+end
+
+func Shooter(trigPx, y)
+    AddWave(trigPx, ET_SHOOTER, y)
+end
+
+// y is resolved at spawn time from the bottom terrain height
+func Turret(trigPx)
+    AddWave(trigPx, ET_TURRET, 0)
+end
+
+func Dasher(trigPx, y)
+    AddWave(trigPx, ET_DASHER, y)
+end
+
+func SortWaves()
+    for (var i = 0;i < waves.size() - 1;i++)
+        for (var j = 0;j < waves.size() - 1 - i;j++)
+            if (waves[j][0] > waves[j + 1][0]) then
+                var tmp = waves[j]
+                waves[j] = waves[j + 1]
+                waves[j + 1] = tmp
+            end
+        end
+    end
+end
+
+// ----------------------------------------------------------------
+// Level 1 - open space, purple asteroids, gentle introduction
+// ----------------------------------------------------------------
+func BuildLevel1()
+    levelCols = 560
+    bossTriggerX = (levelCols - 44) * TCOL
+    colTerrain = 0x4A3870
+    colTerrainEdge = 0x8868C0
+    colNebula = 0x181034
+
+    BuildTerrain(levelCols, 44, 50, 130)
+    waves = []
+
+    // Opening: drone chains to learn the controls
+    Chain(200, 80, 4, 90)
+    Chain(560, 170, 4, 90)
+    Chain(950, 120, 5, 80)
+
+    // First shooters mixed with drones
+    Shooter(1280, 70)
+    Shooter(1420, 180)
+    Chain(1560, 120, 4, 80)
+    Shooter(1800, 130)
+
+    // Turret alley
+    Turret(2050)
+    Chain(2150, 70, 4, 85)
+    Turret(2400)
+    Shooter(2520, 90)
+    Turret(2700)
+
+    // Mixed assault
+    Chain(2900, 150, 5, 75)
+    Shooter(3080, 60)
+    Shooter(3200, 190)
+    Dasher(3350, 110)
+    Chain(3500, 90, 4, 80)
+    Turret(3650)
+    Dasher(3800, 150)
+    Shooter(3900, 120)
+    Chain(4000, 130, 5, 70)
+
+    SortWaves()
+end
+
+// ----------------------------------------------------------------
+// Level 2 - red caverns, narrow corridor, heavier resistance
+// ----------------------------------------------------------------
+func BuildLevel2()
+    levelCols = 620
+    bossTriggerX = (levelCols - 44) * TCOL
+    colTerrain = 0x701818
+    colTerrainEdge = 0xC04830
+    colNebula = 0x200C0C
+
+    BuildTerrain(levelCols, 58, 64, 104)
+    waves = []
+
+    Chain(200, 100, 4, 80)
+    Dasher(500, 140)
+    Shooter(640, 70)
+    Chain(800, 160, 5, 75)
+    Turret(1000)
+    Shooter(1120, 110)
+    Dasher(1250, 80)
+
+    Turret(1450)
+    Chain(1550, 80, 5, 70)
+    Turret(1750)
+    Shooter(1880, 150)
+    Dasher(2000, 120)
+    Chain(2150, 130, 4, 75)
+
+    Shooter(2350, 60)
+    Shooter(2430, 190)
+    Turret(2600)
+    Dasher(2700, 100)
+    Dasher(2780, 150)
+    Chain(2950, 110, 6, 65)
+    Turret(3200)
+    Shooter(3320, 90)
+
+    Chain(3500, 150, 5, 70)
+    Dasher(3650, 70)
+    Dasher(3720, 180)
+    Turret(3900)
+    Shooter(4020, 120)
+    Chain(4150, 90, 5, 70)
+    Turret(4350)
+    Dasher(4450, 130)
+    Shooter(4550, 70)
+    Chain(4650, 120, 6, 65)
+
+    SortWaves()
+end
+
+func BuildLevel(n)
+    if (n == 1) then
+        BuildLevel1()
+    else
+        BuildLevel2()
+    end
+end
+

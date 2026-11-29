@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "imageNodeID": 116,
+  "imageRelativePath": "Images\\Rocks_25x22.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 25,
+    "gridHeight": 22,
+    "colliderType": 1,
+    "colliderX": 1,
+    "colliderY": 1,
+    "colliderW": 23,
+    "colliderH": 20
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 25,
+      "height": 22
+    }
+  ]
+}

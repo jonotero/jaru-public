@@ -1,0 +1,1388 @@
+/*
+====================================================================
+File: XnomSound_WS_S3LCD28.aru
+Description: Horizontal Shoot'em Up / R-Type style game demo
+Target: Waveshare ESP32-S3-LCD-2.8 (ST7789 240x320, PCM5101 I2S DAC)
+
+
+Author: Jon Otero Fernandez
+Year: 2026
+
+Controls are disabled in this ESP32-S3 diagnostic build.
+====================================================================
+*/
+
+use Display, Sprite, Sound
+
+var display = Display
+var draw = Display.draw
+
+// ======================================================
+// Sound channels
+// ======================================================
+const SND_CH_LASER = 0
+const SND_CH_ENEMY = 1
+const SND_CH_METEOR = 2
+const SND_CH_NOISE = 3
+
+const SND_VOL_MUSIC = 100
+const SND_VOL_LASER = 130
+const SND_VOL_EXPLOSION = 180
+const SND_VOL_METEOR = 210
+const SND_PRIORITY_SFX = 30
+
+const SND_WAVE_SQUARE = 0
+const SND_WAVE_TRIANGLE = 1
+const SND_WAVE_SAW = 2
+
+const MUSIC_STARTUP = "Music/startup.jmu"
+const MUSIC_GAME = "Music/game_loop.jmu"
+const MUSIC_GAMEOVER = "Music/game_over.jmu"
+const MUSIC_STARTUP_MS = 1750
+
+var soundOk = false
+var currentMusic = ""
+var soundStop0 = 0
+var soundStop1 = 0
+var soundStop2 = 0
+var soundStopNoise = 0
+
+// PCM5101 is an I2S-only DAC: no control bus and no driver needed.
+// I2S transport comes from the active ESP32 Device profile (boot.cfg):
+//   BCLK GPIO48, LRCK/WS GPIO38, DIN/DOUT GPIO47, MCLK unused.
+
+// ======================================================
+// Screen constants
+// ======================================================
+// const WIDTH = 320
+const WIDTH = 720
+// const HEIGHT = 240
+const HEIGHT = 480
+
+const VIEW_W = 720
+const VIEW_H = 480
+// const VIEW_W = 320
+// const VIEW_H = 240
+
+
+
+// ======================================================
+// Game constants
+// ======================================================
+const PLAYER_SPEED = 4
+const PLAYER_AI_X_SAFE = 34
+const PLAYER_AI_X_ATTACK = 58
+const PLAYER_AI_X_RETREAT = 18
+const PLAYER_AI_DANGER_X = 104
+const PLAYER_AI_DANGER_Y = 34
+const PLAYER_AI_DODGE_Y = 54
+const PLAYER_BANK_FRAME_DELAY_MS = 90
+const PLAYER_AI_MIN_AIM_DX = 92
+const PLAYER_SHOT_SPEED = 8
+const ENEMY_SPEED = 3
+const ENEMY_SHOT_SPEED = 4
+const METEOR_BIG_SPEED = 1
+const METEOR_SMALL_SPEED = 2
+
+const MAX_PLAYER_SHOTS = 3
+const MAX_ENEMY_SHOTS = 4
+const MAX_ENEMIES = 4
+const MAX_METEORS_BIG = 2
+const MAX_METEORS_SMALL = 3
+
+const ENEMY_SHOOT_PROB = 2
+const ENEMY_SPAWN_MS = 2500
+const METEOR_SPAWN_MS = 3500
+const PLAYER_SHOOT_MS = 350
+
+const WAVE_DURATION_MS = 12000
+const WAVE_SCOUTS = 0
+const WAVE_ASTEROIDS = 1
+const WAVE_INTERCEPTORS = 2
+const WAVE_GUNNERS = 3
+const WAVE_MIXED = 4
+
+const ENEMY_SCOUT = 0
+const ENEMY_FAST = 1
+const ENEMY_GUNNER = 2
+
+const LANE_COUNT = 5
+
+// Collision radii (adjust according to actual sprite sizes)
+const COL_PLAYER = 8
+const COL_ENEMY = 10
+const COL_SHOT = 5
+const COL_METEOR_BIG = 14
+const COL_METEOR_SMALL = 8
+
+// ======================================================
+// Game variables
+// ======================================================
+var PlayerScore = 0
+var HiScore = 0
+var PlayerLives = 3
+var gameOver = false
+var gameOverTunePlayed = false
+var gameRunning = true
+var playerInvulnerable = 0
+var playerBankFrame = 0
+var playerBankIntent = 0
+var playerBankIntentSince = 0
+
+// Object lists
+var playerShots = []
+var enemyShots = []
+var enemies = []
+var meteorsBig = []
+var meteorsSmall = []
+
+// Timers
+var lastEnemySpawn = 0
+var lastMeteorSpawn = 0
+var lastPlayerShot = 0
+
+// Background stars
+const NUM_STARS = 40
+var starsX[NUM_STARS]
+var starsY[NUM_STARS]
+var starsSpeed[NUM_STARS]
+var starsColor[NUM_STARS]
+var enemyLanes[LANE_COUNT]
+
+
+// FPS
+var frameCount = 0
+var lastFpsTime = 0
+var fpsDisplay = 0
+
+// Difficulty
+var diffLevel = 0
+var enemySpawnInterval = ENEMY_SPAWN_MS
+var meteorSpawnInterval = METEOR_SPAWN_MS
+var currentWave = WAVE_SCOUTS
+var waveStartedAt = 0
+var waveStep = 0
+
+// Explosions
+const EXPLOSION_DURATION_MS = 400
+var explosions = []
+var bgplanet = nil
+// ======================================================
+// Sprite loading (templates)
+// ======================================================
+var playerSpr = nil
+var enemy01Template = nil
+var enemyFastTemplate = nil
+var enemyGunnerTemplate = nil
+var meteorBigTemplate = nil
+var meteorSmallTemplate = nil
+var playerShotTemplate = nil
+var enemyShotTemplate = nil
+
+var explosion = nil
+
+// ======================================================
+// Class for managing explosions
+// ======================================================
+class Explosion
+    def init(x, y)
+        this.sprite = Sprite.new(explosion)
+        this.sprite.pivot = [8, 8]
+        this.sprite.x = x
+        this.sprite.y = y
+        this.sprite.loop = false
+        this.sprite.frame = 0
+        this.initTime = clock()
+    end
+end
+
+class EnemyActor
+    def init(kind, sprite, speed, fireChance, scoreValue)
+        this.kind = kind
+        this.sprite = sprite
+        this.speed = speed
+        this.fireChance = fireChance
+        this.scoreValue = scoreValue
+        this.ticks = 0
+        this.dir = 1
+        this.baseY = sprite.y
+    end
+end
+
+
+// Background planet (slow parallax)
+var planetW = 0
+var planetH = 0
+var planetX = VIEW_W + 20
+var planetY = 0
+const PLANET_SPEED = 0.5
+var planetAccum = 0.0
+
+func LoadAssets()
+    println(">>> Loading sprites...")
+    draw.text(5, 5, "Loading sprites...", 0xFFFFFF)
+    Display.update()
+
+    playerSpr = Sprite.load("Sprites/Player.spr")
+    enemy01Template = Sprite.load("Sprites/Enemy01.spr")
+    enemyFastTemplate = Sprite.load("Sprites/EnemyFast.spr")
+    enemyGunnerTemplate = Sprite.load("Sprites/EnemyGunner.spr")
+    meteorBigTemplate = Sprite.load("Sprites/MeteorBig.spr")
+    meteorSmallTemplate = Sprite.load("Sprites/MeteorSmall.spr")
+    playerShotTemplate = Sprite.load("Sprites/PlayerShot.spr")
+    enemyShotTemplate = Sprite.load("Sprites/EnemyShot.spr")
+    bgplanet = Bitmap.load("Images/bg-planet.bmp")
+    explosion = Sprite.load("Sprites/Explosion.spr")
+
+    var assetsOk = true
+    if (playerSpr == nil) then assetsOk = false end
+    if (enemy01Template == nil) then assetsOk = false end
+    if (enemyFastTemplate == nil) then assetsOk = false end
+    if (enemyGunnerTemplate == nil) then assetsOk = false end
+    if (meteorBigTemplate == nil) then assetsOk = false end
+    if (meteorSmallTemplate == nil) then assetsOk = false end
+    if (playerShotTemplate == nil) then assetsOk = false end
+    if (enemyShotTemplate == nil) then assetsOk = false end
+    if (bgplanet == nil) then assetsOk = false end
+    if (explosion == nil) then assetsOk = false end
+
+    if (not assetsOk) then
+        println(">>> Asset load failed")
+        draw.text(5, 20, "Asset load failed", 0xFF0000)
+        Display.update()
+        return false
+    end
+
+    explosion.pivot = [8, 8]
+    explosion.loop = false
+
+    playerSpr.pivot = [8, 8]
+    playerSpr.x = 30
+    playerSpr.y = VIEW_H / 2
+    playerSpr.frameRate = 0
+    playerSpr.loop = false
+
+    planetW = bgplanet.width()
+    planetH = bgplanet.height()
+    planetX = VIEW_W + 20
+    planetY = VIEW_H - planetH
+
+    println(">>> Sprites loaded. Total mem: ", memUse(), "  Free: ", memFree())
+    println(">>> Planet: ", planetW, "x", planetH, " px")
+    return true
+end
+
+// ======================================================
+// Sound helpers
+// ======================================================
+func ScheduleSoundStop(channel, durationMs)
+    var stopAt = clock() + durationMs
+
+    if (channel == SND_CH_LASER) then
+        soundStop0 = stopAt
+    elsif (channel == SND_CH_ENEMY) then
+        soundStop1 = stopAt
+    elsif (channel == SND_CH_METEOR) then
+        soundStop2 = stopAt
+    elsif (channel == SND_CH_NOISE) then
+        soundStopNoise = stopAt
+    end
+end
+
+func StopSoundChannel(channel)
+    if (not soundOk) then return end
+
+    Sound.stop(channel)
+    if (channel == SND_CH_LASER) then
+        soundStop0 = 0
+    elsif (channel == SND_CH_ENEMY) then
+        soundStop1 = 0
+    elsif (channel == SND_CH_METEOR) then
+        soundStop2 = 0
+    elsif (channel == SND_CH_NOISE) then
+        soundStopNoise = 0
+    end
+end
+
+func StopPsgSound()
+    if (not soundOk) then return end
+    Sound.stopAll()
+    soundStop0 = 0
+    soundStop1 = 0
+    soundStop2 = 0
+    soundStopNoise = 0
+end
+
+func StopMusic()
+    if (not soundOk) then return end
+
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    currentMusic = ""
+end
+
+func PlayMusicFile(path, loop)
+    if (not soundOk) then return false end
+
+    if (currentMusic != path) then
+        StopMusic()
+        if (not Sound.loadMusic(path)) then
+            println(">>> Music load failed: ", path)
+            return false
+        end
+        currentMusic = path
+    end
+
+    if (not Sound.playMusic(loop)) then
+        println(">>> Music play failed: ", path)
+        return false
+    end
+
+    return true
+end
+
+func PlayStartupMusic()
+    if (not soundOk) then return end
+
+    StopPsgSound()
+    if (PlayMusicFile(MUSIC_STARTUP, false)) then
+        pause(MUSIC_STARTUP_MS)
+    end
+    StopMusic()
+end
+
+func PlayGameMusic()
+    if (not soundOk) then return end
+
+    PlayMusicFile(MUSIC_GAME, true)
+end
+
+func UpdateSound()
+    if (not soundOk) then return end
+
+    var now = clock()
+    if (soundStop0 > 0 and now >= soundStop0) then
+        StopSoundChannel(SND_CH_LASER)
+    end
+    if (soundStop1 > 0 and now >= soundStop1) then
+        StopSoundChannel(SND_CH_ENEMY)
+    end
+    if (soundStop2 > 0 and now >= soundStop2) then
+        StopSoundChannel(SND_CH_METEOR)
+    end
+    if (soundStopNoise > 0 and now >= soundStopNoise) then
+        StopSoundChannel(SND_CH_NOISE)
+    end
+end
+
+func InitSound()
+    println(">>> InitSound: enter")
+    println(">>> InitSound: platform ", platform())
+    if ((platform() == HW_ESP32) or (platform() == HW_ESP32S3)) then
+        println(">>> Waveshare S3-LCD-2.8 audio: PCM5101 I2S DAC (direct I2S, no codec)")
+    end
+
+    println(">>> InitSound: before Sound.init()")
+    soundOk = Sound.init()
+    println(">>> InitSound: after Sound.init()")
+    println(">>> Sound init: ", soundOk)
+
+    if (soundOk) then
+        println(">>> InitSound: before Sound.setMasterVolume")
+        Sound.setMasterVolume(8)
+        // Laser channel: snappy attack + fast decay/release so each shot is a
+        // sharp "pew" zap instead of a sustained beep. Persists on the channel.
+        Sound.envelope(SND_CH_LASER, 1, 45, 60, 55)
+        println(">>> InitSound: before StopPsgSound")
+        StopPsgSound()
+        println(">>> InitSound: after StopPsgSound")
+    end
+    println(">>> InitSound: exit")
+end
+
+func PlayStartupMelody()
+    if (not soundOk) then return end
+
+    PlayStartupMusic()
+end
+
+func PlayLaserSound()
+    if (not soundOk) then return end
+
+    var now = clock()
+    // Bright saw note gated for 90 ms, swept smoothly from high to low pitch by
+    // the hardware ramp -> the classic descending "pew" laser sweep. A 6 ms
+    // noise tick adds the zap transient on the attack.
+    Sound.tone(SND_CH_LASER, 2800, SND_VOL_LASER + 50, SND_WAVE_SAW, 90, SND_PRIORITY_SFX)
+    Sound.slideFreq(SND_CH_LASER, 520, 115)
+    Sound.noise(40, 6, Sound.NOISE_WHITE, 18, SND_PRIORITY_SFX)
+    soundStop0 = now + 150
+    soundStopNoise = now + 18
+end
+
+func PlayEnemyExplosionSound()
+    if (not soundOk) then return end
+
+    Sound.tone(SND_CH_ENEMY, random(110, 180), SND_VOL_EXPLOSION, SND_WAVE_SQUARE, 130, SND_PRIORITY_SFX)
+    Sound.tone(SND_CH_METEOR, random(55, 90), 120, SND_WAVE_TRIANGLE, 160, SND_PRIORITY_SFX)
+    Sound.noise(170, 28, Sound.NOISE_WHITE, 140, SND_PRIORITY_SFX)
+    ScheduleSoundStop(SND_CH_ENEMY, 130)
+    ScheduleSoundStop(SND_CH_METEOR, 160)
+    ScheduleSoundStop(SND_CH_NOISE, 140)
+end
+
+func PlayMeteorExplosionSound(bigMeteor)
+    if (not soundOk) then return end
+
+    if (bigMeteor) then
+        Sound.tone(SND_CH_METEOR, 72, SND_VOL_METEOR, SND_WAVE_TRIANGLE, 240, SND_PRIORITY_SFX)
+        Sound.noise(220, 18, Sound.NOISE_WHITE, 220, SND_PRIORITY_SFX)
+        ScheduleSoundStop(SND_CH_METEOR, 240)
+        ScheduleSoundStop(SND_CH_NOISE, 220)
+    else
+        Sound.tone(SND_CH_METEOR, 135, 150, SND_WAVE_SQUARE, 130, SND_PRIORITY_SFX)
+        Sound.noise(150, 14, Sound.NOISE_WHITE, 120, SND_PRIORITY_SFX)
+        ScheduleSoundStop(SND_CH_METEOR, 130)
+        ScheduleSoundStop(SND_CH_NOISE, 120)
+    end
+end
+
+func PlayPlayerHitSound()
+    if (not soundOk) then return end
+
+    Sound.tone(SND_CH_ENEMY, 90, 190, SND_WAVE_SAW, 220, SND_PRIORITY_SFX)
+    Sound.tone(SND_CH_METEOR, 45, 160, SND_WAVE_TRIANGLE, 260, SND_PRIORITY_SFX)
+    Sound.noise(210, 22, Sound.NOISE_WHITE, 240, SND_PRIORITY_SFX)
+    ScheduleSoundStop(SND_CH_ENEMY, 220)
+    ScheduleSoundStop(SND_CH_METEOR, 260)
+    ScheduleSoundStop(SND_CH_NOISE, 240)
+end
+
+func PlayGameOverMelody()
+    if (not soundOk) then return end
+
+    StopPsgSound()
+    PlayMusicFile(MUSIC_GAMEOVER, false)
+end
+
+// ======================================================
+// Initialize screen
+// ======================================================
+func InitScreen()
+    println(">>> InitScreen: set view")
+    Display.viewWidth = VIEW_W
+    Display.viewHeight = VIEW_H
+
+    if (platform() != HW_WIN32) then
+        println(">>> InitScreen: set mode 2")
+        Display.mode(2)
+    end
+    println(">>> InitScreen: before Display.open")
+    Display.open(WIDTH, HEIGHT)
+    println(">>> InitScreen: after Display.open")
+    if (platform() == HW_WIN32) then
+        println(">>> InitScreen: orientation 0")
+        Display.orientation(0)
+    else
+        println(">>> InitScreen: orientation 1")
+        Display.orientation(0)
+    end
+    println(">>> InitScreen: after orientation")
+    Display.autoClear = true
+    draw.colorBG = 0x000000
+    println(">>> InitScreen: before Display.update")
+    Display.update()
+    println(">>> InitScreen: after Display.update")
+end
+
+// ======================================================
+// Initialize controls
+// ======================================================
+func InitInput()
+    println(">>> InitInput: disabled for Waveshare S3-LCD-2.8 diagnostics")
+end
+
+// ======================================================
+// Initialize star field
+// ======================================================
+func InitStars()
+    for (var i = 0; i < NUM_STARS; i++)
+        starsX[i] = random(0, VIEW_W)
+        starsY[i] = random(0, VIEW_H)
+        starsSpeed[i] = random(1, 3)
+        if (starsSpeed[i] == 1) then
+            starsColor[i] = 0x404040
+        elsif (starsSpeed[i] == 2) then
+            starsColor[i] = 0x808080
+        else
+            starsColor[i] = 0xC0C0C0
+        end
+    end
+end
+
+func InitEnemyLanes()
+    enemyLanes[0] = 34
+    enemyLanes[1] = 72
+    enemyLanes[2] = 112
+    enemyLanes[3] = 154
+    enemyLanes[4] = 198
+end
+
+// ======================================================
+// Draw star field (simple parallax)
+// ======================================================
+func DrawStars()
+    for (var i = 0; i < NUM_STARS; i++)
+        starsX[i] -= starsSpeed[i]
+        if (starsX[i] < 0) then
+            starsX[i] = VIEW_W
+            starsY[i] = random(0, VIEW_H)
+        end
+        draw.color = starsColor[i]
+        draw.setPixel(starsX[i], starsY[i])
+    end
+end
+
+// ======================================================
+// Update and draw background planet (slow parallax)
+// ======================================================
+func UpdateAndDrawPlanet()
+    // Accumulate fractional movement for smoothness
+    planetAccum += PLANET_SPEED
+    if (planetAccum >= 1.0) then
+        planetX -= int(planetAccum)
+        planetAccum = planetAccum - int(planetAccum)
+    end
+
+    // Only reappears when it has COMPLETELY exited from the left
+    if (planetX + planetW < 0) then
+        planetX = VIEW_W + random(10, 40)
+    end
+
+    draw.bitmap(planetX, planetY, bgplanet)
+end
+
+// ======================================================
+// Spawn functions
+// ======================================================
+func MakeEnemySprite(kind)
+    if (kind == ENEMY_FAST) then
+        return Sprite.new(enemyFastTemplate)
+    elsif (kind == ENEMY_GUNNER) then
+        return Sprite.new(enemyGunnerTemplate)
+    end
+
+    return Sprite.new(enemy01Template)
+end
+
+func SpawnEnemyAt(kind, y)
+    if (enemies.size() >= MAX_ENEMIES) then return end
+
+    var e = MakeEnemySprite(kind)
+    e.pivot = [8, 8]
+    e.x = VIEW_W + 16
+    e.y = y
+    e.frameRate = 64
+    e.loop = true
+
+
+    if (kind == ENEMY_FAST) then
+        e.frameRate = 100
+        enemies.append(EnemyActor(kind, e, ENEMY_SPEED + 2, 1, 125))
+    elsif (kind == ENEMY_GUNNER) then
+        e.yoyo=true
+        e.frameRate = 125
+        enemies.append(EnemyActor(kind, e, ENEMY_SPEED - 1, ENEMY_SHOOT_PROB + 3, 150))
+    else
+        enemies.append(EnemyActor(kind, e, ENEMY_SPEED, ENEMY_SHOOT_PROB, 100))
+    end
+end
+
+func SpawnEnemy()
+    SpawnEnemyAt(ENEMY_SCOUT, enemyLanes[random(0, LANE_COUNT - 1)])
+end
+
+func SpawnMeteorBig()
+    if (meteorsBig.size() >= MAX_METEORS_BIG) then return end
+
+    var m = Sprite.new(meteorBigTemplate)
+    m.pivot = [16, 16]
+    m.x = VIEW_W + 20
+    m.y = random(30, VIEW_H - 30)
+    m.frameRate = 100
+    m.loop = true
+    meteorsBig.append(m)
+end
+
+func SpawnMeteorSmall()
+    if (meteorsSmall.size() >= MAX_METEORS_SMALL) then return end
+
+    var m = Sprite.new(meteorSmallTemplate)
+    m.pivot = [8, 8]
+    m.x = VIEW_W + 12
+    m.y = random(15, VIEW_H - 15)
+    m.frameRate = 80
+    m.loop = true
+    meteorsSmall.append(m)
+end
+
+// ======================================================
+// Shots
+// ======================================================
+func PlayerShoot(current_time)
+    if (playerShots.size() >= MAX_PLAYER_SHOTS) then return end
+    if (current_time - lastPlayerShot < PLAYER_SHOOT_MS) then return end
+
+    var s = Sprite.new(playerShotTemplate)
+    s.pivot = [4, 4]
+    s.x = playerSpr.x + 12
+    s.y = playerSpr.y
+    s.loop = true
+    playerShots.append(s)
+    lastPlayerShot = current_time
+    PlayLaserSound()
+end
+
+func EnemyShoot(enemy)
+    if (enemyShots.size() >= MAX_ENEMY_SHOTS) then return end
+
+    var s = Sprite.new(enemyShotTemplate)
+    s.pivot = [4, 4]
+    s.x = enemy.sprite.x - 8
+    s.y = enemy.sprite.y
+    s.flipX=true
+    s.loop = true
+    enemyShots.append(s)
+end
+
+// ======================================================
+// Update player
+// ======================================================
+func UpdatePlayer(current_time)
+    var movingUp = false
+    var movingDown = false
+    var targetX = PLAYER_AI_X_SAFE
+    var targetY = VIEW_H / 2
+    var danger = false
+    var threatY = playerSpr.y
+    var closestDx = 999
+    var aimFound = false
+    var aimY = playerSpr.y
+    var aimDx = 999
+
+    foreach (var s in enemyShots)
+        var dx = s.x - playerSpr.x
+        if (dx > -16 and dx < PLAYER_AI_DANGER_X and abs(s.y - playerSpr.y) < PLAYER_AI_DANGER_Y) then
+            if (dx < closestDx) then
+                closestDx = dx
+                threatY = s.y
+                danger = true
+            end
+        end
+    end
+
+    foreach (var e in enemies)
+        var spr = e.sprite
+        var dx = spr.x - playerSpr.x
+        if (dx > -18 and dx < PLAYER_AI_DANGER_X and abs(spr.y - playerSpr.y) < 36) then
+            if (dx < closestDx) then
+                closestDx = dx
+                threatY = spr.y
+                danger = true
+            end
+        end
+        if (dx > PLAYER_AI_MIN_AIM_DX and dx < aimDx) then
+            aimDx = dx
+            aimY = spr.y
+            aimFound = true
+        end
+    end
+
+    foreach (var m in meteorsBig)
+        var dx = m.x - playerSpr.x
+        if (dx > -20 and dx < PLAYER_AI_DANGER_X and abs(m.y - playerSpr.y) < 42) then
+            if (dx < closestDx) then
+                closestDx = dx
+                threatY = m.y
+                danger = true
+            end
+        end
+        if (dx > PLAYER_AI_MIN_AIM_DX and dx < aimDx) then
+            aimDx = dx
+            aimY = m.y
+            aimFound = true
+        end
+    end
+
+    foreach (var m in meteorsSmall)
+        var dx = m.x - playerSpr.x
+        if (dx > -16 and dx < PLAYER_AI_DANGER_X and abs(m.y - playerSpr.y) < 28) then
+            if (dx < closestDx) then
+                closestDx = dx
+                threatY = m.y
+                danger = true
+            end
+        end
+        if (dx > PLAYER_AI_MIN_AIM_DX and dx < aimDx) then
+            aimDx = dx
+            aimY = m.y
+            aimFound = true
+        end
+    end
+
+    if (danger) then
+        targetX = PLAYER_AI_X_RETREAT
+        if (threatY >= playerSpr.y) then
+            targetY = playerSpr.y - PLAYER_AI_DODGE_Y
+        else
+            targetY = playerSpr.y + PLAYER_AI_DODGE_Y
+        end
+    elsif (aimFound) then
+        targetX = PLAYER_AI_X_ATTACK
+        targetY = aimY
+        if (abs(playerSpr.y - aimY) < 14) then
+            PlayerShoot(current_time)
+        end
+    else
+        targetX = PLAYER_AI_X_SAFE
+        targetY = enemyLanes[(waveStep + 2) mod LANE_COUNT]
+    end
+
+    if (targetY < 14) then targetY = 14 end
+    if (targetY > VIEW_H - 14) then targetY = VIEW_H - 14 end
+
+    if (playerSpr.y < targetY - 3) then
+        playerSpr.y += PLAYER_SPEED
+        movingDown = true
+    elsif (playerSpr.y > targetY + 3) then
+        playerSpr.y -= PLAYER_SPEED
+        movingUp = true
+    end
+
+    if (playerSpr.x < targetX - 2) then
+        playerSpr.x += 2
+    elsif (playerSpr.x > targetX + 2) then
+        playerSpr.x -= 2
+    end
+
+    var desiredBankFrame = 0
+    if (movingDown) then
+        desiredBankFrame = 1
+    elsif (movingUp) then
+        desiredBankFrame = 2
+    end
+
+    if (desiredBankFrame == 0) then
+        playerBankFrame = 0
+        playerBankIntent = 0
+        playerBankIntentSince = current_time
+    elsif (desiredBankFrame != playerBankIntent) then
+        playerBankIntent = desiredBankFrame
+        playerBankIntentSince = current_time
+    elsif (current_time - playerBankIntentSince >= PLAYER_BANK_FRAME_DELAY_MS) then
+        playerBankFrame = desiredBankFrame
+    end
+    playerSpr.frame = playerBankFrame
+
+    // Limit player position
+    if (playerSpr.x < 10) then playerSpr.x = 10 end
+    if (playerSpr.x > VIEW_W / 2) then playerSpr.x = VIEW_W / 2 end
+    if (playerSpr.y < 12) then playerSpr.y = 12 end
+    if (playerSpr.y > VIEW_H - 12) then playerSpr.y = VIEW_H - 12 end
+
+    // Decrement invulnerability
+    if (playerInvulnerable > 0) then
+        playerInvulnerable--
+    end
+end
+
+// ======================================================
+// Update player projectiles
+// ======================================================
+func UpdatePlayerShots()
+    for (var i = playerShots.size() - 1; i >= 0; i--)
+        playerShots[i].x += PLAYER_SHOT_SPEED
+        if (playerShots[i].x > VIEW_W + 10) then
+            playerShots.remove(playerShots[i])
+        end
+    end
+end
+
+// ======================================================
+// Update enemy projectiles
+// ======================================================
+func UpdateEnemyShots()
+    for (var i = enemyShots.size() - 1; i >= 0; i--)
+        enemyShots[i].x -= ENEMY_SHOT_SPEED
+        if (enemyShots[i].x < -10) then
+            enemyShots.remove(enemyShots[i])
+        end
+    end
+end
+
+// ======================================================
+// Update enemies
+// ======================================================
+func UpdateEnemies()
+    for (var i = enemies.size() - 1; i >= 0; i--)
+        var e = enemies[i]
+        var spr = e.sprite
+        e.ticks++
+
+        spr.x -= e.speed
+
+        if (e.kind == ENEMY_FAST) then
+            spr.y += e.dir
+            if (spr.y < 18 or spr.y > VIEW_H - 18) then
+                e.dir = e.dir * -1
+            end
+        elsif (e.kind == ENEMY_GUNNER) then
+            if (e.ticks mod 34 < 17) then
+                spr.y -= 1
+            else
+                spr.y += 1
+            end
+        else
+            spr.y += random(0, 4) - 2
+        end
+        if (spr.y < 20) then spr.y = 20 end
+        if (spr.y > VIEW_H - 20) then spr.y = VIEW_H - 20 end
+
+        if (random(0, 100) < e.fireChance) then
+            EnemyShoot(e)
+        end
+
+        if (spr.x < -30) then
+            enemies.remove(e)
+        end
+    end
+end
+
+// ======================================================
+// Update meteors
+// ======================================================
+func UpdateMeteors()
+    for (var i = meteorsBig.size() - 1; i >= 0; i--)
+        meteorsBig[i].x -= METEOR_BIG_SPEED
+        meteorsBig[i].y += random(0, 2) - 1
+        if (meteorsBig[i].x < -30) then
+            meteorsBig.remove(meteorsBig[i])
+        end
+    end
+
+    for (var i = meteorsSmall.size() - 1; i >= 0; i--)
+        meteorsSmall[i].x -= METEOR_SMALL_SPEED
+        meteorsSmall[i].y += random(0, 2) - 1
+        if (meteorsSmall[i].x < -20) then
+            meteorsSmall.remove(meteorsSmall[i])
+        end
+    end
+end
+
+// ======================================================
+// Enemy and meteor spawner
+// ======================================================
+func AdvanceWave(current_time)
+    currentWave++
+    if (currentWave > WAVE_MIXED) then
+        currentWave = WAVE_SCOUTS
+    end
+    waveStartedAt = current_time
+    waveStep = 0
+    lastEnemySpawn = current_time
+    lastMeteorSpawn = current_time
+    println(">>> Wave pattern: ", currentWave)
+end
+
+func SpawnWavePair(kind)
+    var lane = waveStep mod LANE_COUNT
+    var y1 = enemyLanes[lane]
+    var y2 = enemyLanes[(lane + 2) mod LANE_COUNT]
+    SpawnEnemyAt(kind, y1)
+    if (enemies.size() < MAX_ENEMIES and random(0, 100) < 55) then
+        SpawnEnemyAt(kind, y2)
+    end
+    waveStep++
+end
+
+func UpdateSpawners(current_time)
+    if (waveStartedAt == 0) then
+        waveStartedAt = current_time
+    end
+
+    if (current_time - waveStartedAt > WAVE_DURATION_MS) then
+        AdvanceWave(current_time)
+    end
+
+    if (currentWave == WAVE_SCOUTS) then
+        if (current_time - lastEnemySpawn > enemySpawnInterval) then
+            SpawnWavePair(ENEMY_SCOUT)
+            lastEnemySpawn = current_time
+        end
+    elsif (currentWave == WAVE_ASTEROIDS) then
+        if (current_time - lastMeteorSpawn > meteorSpawnInterval - 700) then
+            if (waveStep mod 3 == 0) then
+                SpawnMeteorBig()
+            else
+                SpawnMeteorSmall()
+            end
+            waveStep++
+            lastMeteorSpawn = current_time
+        end
+    elsif (currentWave == WAVE_INTERCEPTORS) then
+        if (current_time - lastEnemySpawn > enemySpawnInterval - 600) then
+            SpawnWavePair(ENEMY_FAST)
+            lastEnemySpawn = current_time
+        end
+    elsif (currentWave == WAVE_GUNNERS) then
+        if (current_time - lastEnemySpawn > enemySpawnInterval + 350) then
+            SpawnEnemyAt(ENEMY_GUNNER, enemyLanes[(waveStep + 1) mod LANE_COUNT])
+            waveStep++
+            lastEnemySpawn = current_time
+        end
+    else
+        if (current_time - lastEnemySpawn > enemySpawnInterval) then
+            if (waveStep mod 2 == 0) then
+                SpawnEnemyAt(ENEMY_FAST, enemyLanes[waveStep mod LANE_COUNT])
+            else
+                SpawnEnemyAt(ENEMY_GUNNER, enemyLanes[(waveStep + 2) mod LANE_COUNT])
+            end
+            waveStep++
+            lastEnemySpawn = current_time
+        end
+        if (current_time - lastMeteorSpawn > meteorSpawnInterval) then
+            SpawnMeteorSmall()
+            lastMeteorSpawn = current_time
+        end
+    end
+end
+
+// ======================================================
+// Player hit
+// ======================================================
+func PlayerHit()
+    if (playerInvulnerable > 0) then return end
+
+    PlayerLives--
+    PlayPlayerHitSound()
+    println(">>> Player hit! Lives: ", PlayerLives)
+
+    if (PlayerLives <= 0) then
+        gameOver = true
+        gameOverTunePlayed = false
+        println(">>> GAME OVER! Final score: ", PlayerScore)
+    else
+        // Reposition player
+        playerSpr.x = 30
+        playerSpr.y = VIEW_H / 2
+
+        // Clear enemy projectiles (mercy after death)
+        enemyShots = []
+
+        // Invulnerability period (~2 seconds at 30fps)
+        playerInvulnerable = 60
+    end
+end
+
+// ======================================================
+// Explosion management
+// ======================================================
+func SpawnExplosion(x, y)
+    explosions.append(Explosion(x, y))
+end
+
+func UpdateExplosions()
+    var now = clock()
+    for (var i = explosions.size() - 1; i >= 0; i--)
+        if (now - explosions[i].initTime > EXPLOSION_DURATION_MS) then
+            explosions.remove(explosions[i])
+        end
+    end
+end
+
+// ======================================================
+// Collision detection
+// ======================================================
+func CheckCollisions()
+    // Player shots vs enemies
+    for (var i = playerShots.size() - 1; i >= 0; i--)
+        var shot = playerShots[i]
+        var shotHit = false
+        for (var j = enemies.size() - 1; j >= 0; j--)
+            var e = enemies[j]
+            var spr = e.sprite
+            if (abs(shot.x - spr.x) < (COL_SHOT + COL_ENEMY) and abs(shot.y - spr.y) < (COL_SHOT + COL_ENEMY)) then
+                PlayerScore += e.scoreValue
+                SpawnExplosion(spr.x, spr.y)
+                PlayEnemyExplosionSound()
+                enemies.remove(e)
+                shotHit = true
+                println("  Enemy destroyed! Score: ", PlayerScore)
+                break
+            end
+        end
+        if (shotHit) then
+            playerShots.remove(shot)
+            continue
+        end
+
+        // Player shots vs big meteors
+        for (var j = meteorsBig.size() - 1; j >= 0; j--)
+            var m = meteorsBig[j]
+            if (abs(shot.x - m.x) < (COL_SHOT + COL_METEOR_BIG) and abs(shot.y - m.y) < (COL_SHOT + COL_METEOR_BIG)) then
+                PlayerScore += 50
+                SpawnExplosion(m.x, m.y)
+                PlayMeteorExplosionSound(true)
+                // Big meteor breaks into a small one
+                var mx = m.x
+                var my = m.y
+                meteorsBig.remove(m)
+                if (meteorsSmall.size() < MAX_METEORS_SMALL) then
+                    var frag = Sprite.new(meteorSmallTemplate)
+                    frag.pivot = [8, 8]
+                    frag.x = mx
+                    frag.y = my - 10
+                    if (frag.y < 15) then frag.y = 15 end
+                    frag.frameRate = 80
+                    frag.loop = true
+                    meteorsSmall.append(frag)
+                end
+                if (meteorsSmall.size() < MAX_METEORS_SMALL) then
+                    var frag2 = Sprite.new(meteorSmallTemplate)
+                    frag2.pivot = [8, 8]
+                    frag2.x = mx + 8
+                    frag2.y = my + 10
+                    if (frag2.y > VIEW_H - 15) then frag2.y = VIEW_H - 15 end
+                    frag2.frameRate = 80
+                    frag2.loop = true
+                    meteorsSmall.append(frag2)
+                end
+                shotHit = true
+                println("  Big meteor destroyed! Score: ", PlayerScore)
+                break
+            end
+        end
+        if (shotHit) then
+            playerShots.remove(shot)
+            continue
+        end
+
+        // Player shots vs small meteors
+        for (var j = meteorsSmall.size() - 1; j >= 0; j--)
+            var m = meteorsSmall[j]
+            if (abs(shot.x - m.x) < (COL_SHOT + COL_METEOR_SMALL) and abs(shot.y - m.y) < (COL_SHOT + COL_METEOR_SMALL)) then
+                PlayerScore += 25
+                SpawnExplosion(m.x, m.y)
+                PlayMeteorExplosionSound(false)
+                meteorsSmall.remove(m)
+                shotHit = true
+                println("  Small meteor destroyed! Score: ", PlayerScore)
+                break
+            end
+        end
+        if (shotHit) then
+            playerShots.remove(shot)
+        end
+    end
+
+    // If player is invulnerable, skip collisions against them
+    if (playerInvulnerable > 0) then return end
+
+    // Enemy shots vs player
+    for (var i = enemyShots.size() - 1; i >= 0; i--)
+        var shot = enemyShots[i]
+        if (abs(shot.x - playerSpr.x) < (COL_SHOT + COL_PLAYER) and abs(shot.y - playerSpr.y) < (COL_SHOT + COL_PLAYER)) then
+            enemyShots.remove(shot)
+            PlayerHit()
+            return
+        end
+    end
+
+    // Enemies vs player (body-to-body collision)
+    for (var i = enemies.size() - 1; i >= 0; i--)
+        var e = enemies[i]
+        var spr = e.sprite
+        if (abs(spr.x - playerSpr.x) < (COL_ENEMY + COL_PLAYER) and abs(spr.y - playerSpr.y) < (COL_ENEMY + COL_PLAYER)) then
+            SpawnExplosion(spr.x, spr.y)
+            PlayEnemyExplosionSound()
+            enemies.remove(e)
+            PlayerHit()
+            return
+        end
+    end
+
+    // Big meteors vs player
+    for (var i = meteorsBig.size() - 1; i >= 0; i--)
+        var m = meteorsBig[i]
+        if (abs(m.x - playerSpr.x) < (COL_METEOR_BIG + COL_PLAYER) and abs(m.y - playerSpr.y) < (COL_METEOR_BIG + COL_PLAYER)) then
+            SpawnExplosion(m.x, m.y)
+            PlayMeteorExplosionSound(true)
+            meteorsBig.remove(m)
+            PlayerHit()
+            return
+        end
+    end
+
+    // Small meteors vs player
+    for (var i = meteorsSmall.size() - 1; i >= 0; i--)
+        var m = meteorsSmall[i]
+        if (abs(m.x - playerSpr.x) < (COL_METEOR_SMALL + COL_PLAYER) and abs(m.y - playerSpr.y) < (COL_METEOR_SMALL + COL_PLAYER)) then
+            SpawnExplosion(m.x, m.y)
+            PlayMeteorExplosionSound(false)
+            meteorsSmall.remove(m)
+            PlayerHit()
+            return
+        end
+    end
+end
+
+// ======================================================
+// Increase difficulty with score
+// ======================================================
+func UpdateDifficulty()
+    var newLevel = PlayerScore / 500
+    if (newLevel > diffLevel) then
+        diffLevel = newLevel
+        println(">>> Difficulty increased! Level: ", diffLevel)
+
+        // Reduce spawn intervals (minimum 800ms enemies, 1500ms meteors)
+        if (enemySpawnInterval > 800) then
+            enemySpawnInterval -= 200
+        end
+        if (meteorSpawnInterval > 1500) then
+            meteorSpawnInterval -= 250
+        end
+    end
+end
+
+// ======================================================
+// Draw the complete game
+// ======================================================
+func DrawGame()
+    // Star background
+    DrawStars()
+
+    // Background planet (slow parallax, drawn behind everything)
+    UpdateAndDrawPlanet()
+
+    // Player (blink if invulnerable)
+    if (playerInvulnerable > 0) then
+        if (playerInvulnerable mod 4 < 2) then
+            draw.sprite(playerSpr)
+        end
+    else
+        draw.sprite(playerSpr)
+    end
+
+    // Player shots
+    foreach (var s in playerShots)
+        draw.sprite(s)
+    end
+
+    // Enemy shots
+    foreach (var s in enemyShots)
+        draw.sprite(s)
+    end
+
+    // Enemies
+    foreach (var e in enemies)
+        draw.sprite(e.sprite)
+    end
+
+    // Big meteors
+    foreach (var m in meteorsBig)
+        draw.sprite(m)
+    end
+
+    // Small meteors
+    foreach (var m in meteorsSmall)
+        draw.sprite(m)
+    end
+
+    // Explosions
+    foreach (var exp in explosions)
+        draw.sprite(exp.sprite)
+    end
+
+    // HUD - Score and lives
+    draw.text(5, 3, "SCR:" + PlayerScore.toString(), 0xFFFFFF)
+    draw.text(VIEW_W - 60, 3, "HI:" + HiScore.toString(), 0xFFFF00)
+
+    // Lives indicator
+    draw.text(5, VIEW_H - 12, "LIVES:" + PlayerLives.toString(), 0x00FF00)
+
+    // FPS (debug only)
+    // draw.text(VIEW_W - 50, VIEW_H - 12, "FPS:" + fpsDisplay.toString(), 0x808080)
+
+    // Game Over
+    if (gameOver) then
+        draw.color = 0xFF0000
+        draw.text(VIEW_W / 2 - 36, VIEW_H / 2 - 10, "GAME OVER", 0xFF0000)
+        draw.text(VIEW_W / 2 - 42, VIEW_H / 2 + 5, "SCORE:" + PlayerScore.toString(), 0xFFFFFF)
+    end
+
+    Display.update()
+end
+
+// ======================================================
+// Reset game
+// ======================================================
+func ResetGame()
+    if (PlayerScore > HiScore) then
+        HiScore = PlayerScore
+    end
+
+    PlayerScore = 0
+    PlayerLives = 3
+    gameOver = false
+    gameOverTunePlayed = false
+    playerInvulnerable = 0
+    playerBankFrame = 0
+    playerBankIntent = 0
+    playerBankIntentSince = 0
+    diffLevel = 0
+    enemySpawnInterval = ENEMY_SPAWN_MS
+    meteorSpawnInterval = METEOR_SPAWN_MS
+    currentWave = WAVE_SCOUTS
+    waveStartedAt = 0
+    waveStep = 0
+
+    enemies = []
+    meteorsBig = []
+    meteorsSmall = []
+    playerShots = []
+    enemyShots = []
+    explosions = []
+
+    playerSpr.x = 30
+    playerSpr.y = VIEW_H / 2
+
+    if (soundOk) then
+        StopPsgSound()
+    end
+    soundStop0 = 0
+    soundStop1 = 0
+    soundStop2 = 0
+    soundStopNoise = 0
+
+    // Reset planet off screen
+    planetX = VIEW_W + random(10, 40)
+    planetAccum = 0.0
+
+    var t = clock()
+    lastEnemySpawn = t
+    lastMeteorSpawn = t
+    lastPlayerShot = t
+end
+
+// ===================================================================================================================
+//                                      MAIN
+// ===================================================================================================================
+println("================================")
+println("        XnomSound Demo")
+if ((platform() == HW_ESP32) or (platform() == HW_ESP32S3)) then
+    println("   Platform: Waveshare ESP32-S3-LCD-2.8 (ST7789 + PCM5101)")
+elsif (platform() == HW_WIN32) then
+    println("   Platform: WIN32")
+end
+println("================================")
+
+println(">>> Main: before InitScreen")
+InitScreen()
+println(">>> Main: after InitScreen")
+println(">>> Main: before InitInput")
+InitInput()
+println(">>> Main: after InitInput")
+println(">>> Main: before InitStars")
+InitStars()
+println(">>> Main: after InitStars")
+InitEnemyLanes()
+println(">>> Main: before InitSound")
+InitSound()
+println(">>> Main: after InitSound")
+
+println(">>> Main: before LoadAssets")
+if (not LoadAssets()) then
+    gameRunning = false
+else
+    println(">>> Main: after LoadAssets")
+    PlayStartupMelody()
+    PlayGameMusic()
+end
+
+var current_time = clock()
+lastEnemySpawn = current_time
+lastMeteorSpawn = current_time
+lastPlayerShot = current_time
+lastFpsTime = current_time
+waveStartedAt = current_time
+
+println(">>> Game started! Mem: ", memUse(), "  Free: ", memFree())
+
+// Main loop
+while (gameRunning)
+    current_time = clock()
+
+    if (not gameOver) then
+        // Update game logic
+        UpdatePlayer(current_time)
+        UpdatePlayerShots()
+        UpdateEnemyShots()
+        UpdateEnemies()
+        UpdateMeteors()
+        UpdateSpawners(current_time)
+        CheckCollisions()
+        UpdateExplosions()
+        UpdateSound()
+        UpdateDifficulty()
+    else
+        // Game Over: wait and reset
+        DrawGame()
+        if (not gameOverTunePlayed) then
+            PlayGameOverMelody()
+            gameOverTunePlayed = true
+        end
+        // Wait until the game over music finishes (safety cap of 30 s)
+        var goWaited = 0
+        while (Sound.isMusicPlaying() and goWaited < 30000)
+            pause(50)
+            UpdateSound()
+            goWaited = goWaited + 50
+        end
+        pause(300)
+        ResetGame()
+        PlayStartupMelody()
+        PlayGameMusic()
+    end
+
+    // Draw
+    DrawGame()
+
+    // FPS calculation
+    frameCount++
+    if (current_time - lastFpsTime >= 1000) then
+        fpsDisplay = frameCount
+        frameCount = 0
+        lastFpsTime = current_time
+        println("FPS: ", fpsDisplay, " | Enemies: ", enemies.size(), " | Score: ", PlayerScore, " | Mem use: ", memUse()," | Mem free: ", memFree())
+    end
+
+    // Framerate control
+    if (platform() == HW_WIN32) then
+        pause(32)
+    else
+        pause(1)
+    end
+end
+
+println("================================")
+println("  Final score: ", PlayerScore)
+println("  Hi-Score: ", HiScore)
+println("  Memory used: ", memUse())
+println("  Memory free: ", memFree())
+println("================================")
+StopMusic()
+Display.close()
+println("Finished successfully")
+
+

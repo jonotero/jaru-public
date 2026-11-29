@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 108,
+  "imageRelativePath": "Images\\Sling.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 30,
+    "gridHeight": 25,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 2,
+    "colliderY": 2,
+    "colliderW": 26,
+    "colliderH": 21
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 30,
+      "height": 25
+    }
+  ]
+}

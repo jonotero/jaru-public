@@ -1,0 +1,18 @@
+// CAVE HAULER - controls and sound device.
+// The controls are the ones of Game > Controls in the Scene Editor: JARU IDE
+// writes SceneInputMap() from them, with one action number for each.
+use Input, Sound
+
+enum KEY
+    LEFT, RIGHT, THRUST, BEAM, START, QUIT    // the first five, in the order of Game > Controls
+end
+
+var onWindows = false
+var audioReady = false
+
+func SetupHardware()
+    onWindows = platform() == HW_WIN32
+    SceneInputMap()
+    if (onWindows) then Input.map(KEY.QUIT, "ESC") end
+    audioReady = Sound.init()     // on a board too: its profile says what sounds
+end

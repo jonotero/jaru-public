@@ -1,0 +1,810 @@
+// The six jobs of the last night, the workshop services and the save file.
+// A job is a list of stages: each one has an objective, a place and the
+// event that ends it.
+use Math, Sound, File, GC
+
+var mission = 0             // the next job, 0 to 5; 6 = the story is over
+var stage = 0               // 0 = waiting for the call
+var money = 0
+var sportsOwned = false
+var ending = 0              // 1 = the radio, 2 = the ferry
+var mTimer = 0.0            // seconds of the timed part of the job
+var mFail = 0               // 1 = arrested, 2 = vehicle wrecked, 3 = shot down
+var endingAsk = 0           // the main loop starts the last scene
+
+var carTow = -1
+var carCourtesy = -1
+var carSports = -1
+var carVan = -1
+var carA = -1
+var carB = -1
+var carReal = -1
+var carFake = -1
+var carJob = -1             // the vehicle the job is being done with
+var nicoWaiting = false
+var boxA = false
+var boxB = false
+var ferryTime = 0.0
+var savedHp = 0.0
+var relentless = 0.0
+
+const CTX_NONE = 0
+const CTX_PHONE = 1
+const CTX_SERVICE = 2
+const CTX_LOAD_CAR = 3
+const CTX_TAPE = 4
+const CTX_BOX_A = 5
+const CTX_BOX_B = 6
+var ctxAction = 0
+
+const DLG_INTRO = 1
+const DLG_CALL = 2
+const DLG_DONE = 3
+const DLG_ENDING = 4
+
+const PHONE_X = 296
+const PHONE_Y = 504
+const YARD_X = P_YARD_MARK_X
+const YARD_Y = P_YARD_MARK_Y
+
+var JOB_NAME = ["The car at the fish market", "Shift change", "Tape B", "Duplicate plate", "The ledger", "Last departure"]
+var JOB_PAY = [100, 150, 175, 200, 250, 300]
+
+// ---- save file ---------------------------------------------------------------------
+const SAVE_PATH = "puertociego.sav"
+
+func SaveGame()
+    // as in PlayMusic: room in the internal RAM before touching the file
+    GC.collect()
+    try
+        var f = File.open(SAVE_PATH, "w")
+        f.writeLine("2")
+        f.writeLine(mission.toString())
+        f.writeLine(money.toString())
+        if (sportsOwned) then
+            f.writeLine("1")
+        else
+            f.writeLine("0")
+        end
+        f.writeLine(ending.toString())
+        // the rounds of the pistol, or -1 with no pistol
+        if (gunOwned) then
+            f.writeLine(gunAmmo.toString())
+        else
+            f.writeLine("-1")
+        end
+        f.close()
+    catch (var e)
+        println("Could not save: ", e.name)
+    end
+end
+
+func HasSave()
+    return File.exists(SAVE_PATH)
+end
+
+func LoadGame()
+    try
+        var f = File.open(SAVE_PATH, "r")
+        var l1 = f.readLine()
+        var l2 = f.readLine()
+        var l3 = f.readLine()
+        var l4 = f.readLine()
+        var l5 = f.readLine()
+        // a game saved before there were pistols has no more lines
+        var l6 = "-1"
+        l1 = l1.strip()
+        if (l1 == "2") then l6 = f.readLine() end
+        f.close()
+        l6 = l6.strip()
+        gunAmmo = l6.toInt()
+        gunOwned = gunAmmo >= 0
+        if (gunAmmo < 0) then gunAmmo = 0 end
+        l2 = l2.strip()
+        l3 = l3.strip()
+        l4 = l4.strip()
+        l5 = l5.strip()
+        mission = l2.toInt()
+        money = l3.toInt()
+        sportsOwned = (l4 == "1")
+        ending = l5.toInt()
+        return true
+    catch (var e)
+        println("Could not load: ", e.name)
+    end
+    return false
+end
+
+// ---- the vehicles of the workshop ------------------------------------------------------
+func PutCar(idx, x, y, a16)
+    var c = cars[idx]
+    c.active = true
+    nearEpoch = nearEpoch + 1
+    c.x = x
+    c.y = y
+    c.a = a16 * PI2 / 16.0
+    c.vx = 0.0
+    c.vy = 0.0
+    c.spd = 0.0
+    c.hp = K_HP[c.kind]
+    c.mode = MODE_PARKED
+    c.loaded = false
+    c.owned = true
+end
+
+// The tow truck and the courtesy car are always in the yard for Dani.
+func FarFromYard(idx)
+    var c = cars[idx]
+    return idx != inCar and Dist(c.x, c.y, YARD_X, YARD_Y) > 130
+end
+
+func ResetBaseCars(force)
+    if (force or FarFromYard(carTow)) then PutCar(carTow, P_TOW_X, P_TOW_Y, 6) end
+    if (force or FarFromYard(carCourtesy)) then PutCar(carCourtesy, P_COURTESY_X, P_COURTESY_Y, 8) end
+    if (force or FarFromYard(carSports)) then PutCar(carSports, P_SPORTS_X, P_SPORTS_Y, 8) end
+    var s = cars[carSports]
+    s.locked = not sportsOwned
+end
+
+func CreateWorldCars()
+    cars.clear()
+    // the patrols are kept by their place in cars: the old places mean nothing now
+    copIdx.clear()
+    carTow = NewCar(KIND_TOW, ROW_TOW, P_TOW_X, P_TOW_Y, 6, MODE_PARKED)
+    carCourtesy = NewCar(KIND_SEDAN, ROW_GREEN, P_COURTESY_X, P_COURTESY_Y, 8, MODE_PARKED)
+    carSports = NewCar(KIND_SPORTS, ROW_SPORTS, P_SPORTS_X, P_SPORTS_Y, 8, MODE_PARKED)
+    carVan = NewCar(KIND_VAN, ROW_VAN_GREEN, P_LONJA_VAN_X, P_LONJA_VAN_Y, 4, MODE_PARKED)
+    for (var i = 0; i < 4; i++)
+        var c = cars[i]
+        c.owned = true
+        c.mission = true
+    end
+    ResetBaseCars(true)
+    // the cars left around the city: taking one is a theft
+    var rows = [ROW_RED, ROW_GREY, ROW_VAN, ROW_TAXI, ROW_SPORTS]
+    var count = PARKED.size() div 4
+    for (var p = 0; p < count; p++)
+        var kind = PARKED[p * 4 + 3]
+        var row = rows[p mod 4]
+        if (kind == KIND_VAN) then row = ROW_VAN end
+        if (kind == KIND_SPORTS) then row = ROW_SPORTS end
+        NewCar(kind, row, PARKED[p * 4], PARKED[p * 4 + 1], PARKED[p * 4 + 2], MODE_PARKED)
+    end
+end
+
+func DropJobCars()
+    if (carA >= 0) then
+        var a = cars[carA]
+        if (carA != inCar) then a.active = false end
+        a.mission = false
+    end
+    if (carB >= 0) then
+        var b = cars[carB]
+        if (carB != inCar) then b.active = false end
+        b.mission = false
+    end
+    carA = -1
+    carB = -1
+    carReal = -1
+    carFake = -1
+    carJob = -1
+end
+
+func SpawnParkedCop(x, y, a16)
+    var idx = NewCar(KIND_SEDAN, ROW_POLICE, x, y, a16, MODE_POLICE)
+    if (idx >= 0) then
+        var c = cars[idx]
+        c.parkedCop = true
+        c.offroad = true
+    end
+    return idx
+end
+
+// ---- starting a job --------------------------------------------------------------------
+// Everything a job needs in the street, at its first stage. It is also what
+// a retry puts back.
+func SetupJob()
+    DropJobCars()
+    nicoWaiting = false
+    boxA = false
+    boxB = false
+    mTimer = 0.0
+    relentless = 0.0
+    SetGate(false)
+    var tow = cars[carTow]
+    tow.loaded = false
+    if (mission == 0) then
+        carA = NewCar(KIND_SEDAN, ROW_BLUE, P_LONJA_CAR_X, P_LONJA_CAR_Y, 0, MODE_PARKED)
+        var a = cars[carA]
+        a.hp = 0.0              // it broke down: it will not start
+        a.owned = true
+        a.mission = true
+        // the first trip finds the bridge open, and the way back finds it up
+        bridgeClock = 26.0
+        SetBridge(BR_OPEN)
+    elsif (mission == 1) then
+        nicoWaiting = true
+        var s = cars[carSports]
+        s.locked = false
+    elsif (mission == 3) then
+        carA = NewCar(KIND_SEDAN, ROW_BLUE, P_PLATE_A_X, P_PLATE_A_Y, 4, MODE_PARKED)
+        carB = NewCar(KIND_SEDAN, ROW_BLUE, P_PLATE_B_X, P_PLATE_B_Y, 12, MODE_PARKED)
+        var pa = cars[carA]
+        var pb = cars[carB]
+        pa.owned = true
+        pb.owned = true
+        pa.mission = true
+        pb.mission = true
+        if (random(0, 1) == 0) then
+            carReal = carA
+            carFake = carB
+        else
+            carReal = carB
+            carFake = carA
+        end
+        RemoveCops()
+        SpawnParkedCop(1312, 664, 4)
+    elsif (mission == 4) then
+        if (carVan != inCar) then PutCar(carVan, P_LONJA_VAN_X, P_LONJA_VAN_Y, 4) end
+    elsif (mission == 5) then
+        ferryTime = 180.0
+        stars = 0
+        RaiseStars(2)
+        Toast("Two patrols are after you!", COL_RED)
+    end
+end
+
+func PhoneLines()
+    if (mission == 0) then
+        Say("MARGA", HERO_NAME + "? Marga, dispatch. A blue sedan died at the fish market, across the canal.")
+        Say("MARGA", "Take the tow truck and bring it in. The drawbridge is open now, but it goes up by the clock.")
+        Say("MARGA", "If you hear the horn, the ring road down south never closes. It is just longer.")
+    elsif (mission == 1) then
+        Say("MARGA", "That blue sedan had a boarding stamp from last Friday. It sailed a week ago, on paper.")
+        Say("MARGA", "Nico works the ferry gate. He says he has stamped more cars that never showed up.")
+        Say("MARGA", "Pick him up on Lamp Street and get him to the terminal before his shift. He will talk on the way.")
+        Say("MARGA", "The courtesy car forgives a few knocks. The boss's sports car is faster... and he bills every dent.")
+    elsif (mission == 2) then
+        Say("MARGA", "Nico says the camera over the market filmed the trucks that night. The watchman keeps the tapes.")
+        Say("MARGA", "We need Tape B. No cars past the bollards: park by the market and walk in.")
+    elsif (mission == 3) then
+        Say("MARGA", "Tape B shows two blue sedans leaving with the same plate. One of them is still in the south basin yard.")
+        Say("MARGA", "The real one is PC-4471. Read the plate before you start it: its twin says PC-4417.")
+        Say("MARGA", "A patrol is parked by the gate. The moment that engine turns, they will come for you.")
+    elsif (mission == 4) then
+        Say("MARGA", "The ledger. They split it in two crates so nobody finds it whole.")
+        Say("MARGA", "One is at Customs, by the terminal. The other at the bonded warehouse, down by the ring road.")
+        Say("MARGA", "They only fit in the van at the fish market. Look at the bridge before you pick which crate goes first.")
+    elsif (mission == 5) then
+        Say("MARGA", "They know, " + HERO_NAME + ". The harbour master has two patrols coming for the workshop.")
+        Say("MARGA", "The tapes and the ledger go on air at Portside Radio tonight, or they sail with Nico on the Alba.")
+        Say("MARGA", "The radio only opens its door with no patrol in sight. The ferry leaves in three minutes. Your call.")
+    end
+end
+
+func StartJob()
+    stage = 1
+    ResetBaseCars(false)
+    SetupJob()
+    Sfx(520, 90, Sound.TRIANGLE, 0.4)
+end
+
+// ---- finishing a job --------------------------------------------------------------------
+func FinishJob(bonus, bonusWhy, fee, feeWhy)
+    var pay = JOB_PAY[mission]
+    var total = pay + bonus - fee
+    money = money + total
+    var line = JOB_NAME[mission] + ": $" + pay.toString()
+    if (bonus > 0) then line = line + ", bonus $" + bonus.toString() + " (" + bonusWhy + ")" end
+    if (fee > 0) then line = line + ", minus $" + fee.toString() + " (" + feeWhy + ")" end
+    if (mission == 0) then
+        Say("MARGA", "Nice and easy. Now look at this: there is a ferry boarding stamp in the glovebox.")
+    elsif (mission == 1) then
+        Say("NICO", "The harbour master signs that ledger himself. Find the market tapes, " + HERO_NAME + ". Tape B.")
+    elsif (mission == 2) then
+        Say("MARGA", "It is all here. Trucks, plates... and the same blue sedan loaded twice.")
+    elsif (mission == 3) then
+        Say("MARGA", "PC-4471. Paid as shipped three times this month. This car never left town.")
+    elsif (mission == 4) then
+        Say("MARGA", "Both halves. Every fake boarding, with his signature at the bottom of the page.")
+    end
+    Say("JOB DONE", line)
+    var s = cars[carSports]
+    if (mission == 1) then s.locked = not sportsOwned end
+    DropJobCars()
+    SetGate(false)
+    ClearMarkers()
+    RadioClear()
+    hudObjective = ""
+    hudInfo = ""
+    hudPrompt = ""
+    mission = mission + 1
+    stage = 0
+    mTimer = 0.0
+    SaveGame()
+    StartDialog(DLG_DONE)
+    Sfx(784, 160, Sound.TRIANGLE, 0.5)
+end
+
+// ---- a retry ----------------------------------------------------------------------------
+func RetryJob()
+    var keep = (mission == 3 and stage == 2)
+    mFail = 0
+    ClearStars()
+    ResetGuns()
+    if (inCar >= 0) then
+        var old = cars[inCar]
+        old.mode = MODE_PARKED
+        old.vx = 0.0
+        old.vy = 0.0
+        inCar = -1
+    end
+    if (soundOn) then Sound.stop(CH_ENGINE) end
+    RemoveCops()
+    if (stage == 0 or mission >= 6) then
+        // arrested with no job running: back to the workshop, lighter of pocket
+        money = Math.max(0, money - 25)
+        ResetBaseCars(true)
+        daniX = P_START_X
+        daniY = P_START_Y
+        return
+    end
+    if (keep) then
+        // back at the wheel of the right car, where it was, the patrol by the gate again
+        var c = cars[carReal]
+        if (carReal == carA) then
+            PutCar(carReal, P_PLATE_A_X, P_PLATE_A_Y, 4)
+        else
+            PutCar(carReal, P_PLATE_B_X, P_PLATE_B_Y, 12)
+        end
+        c.hp = savedHp
+        c.mode = MODE_PLAYER
+        c.mission = true
+        inCar = carReal
+        SpawnParkedCop(1312, 664, 4)
+        RaiseStars(1)
+        if (soundOn) then Sound.tone(CH_ENGINE, 60, int(VOL * 0.10), Sound.SAW, 0, 1) end
+        return
+    end
+    ResetBaseCars(true)
+    daniX = P_START_X
+    daniY = P_START_Y
+    stage = 1
+    SetupJob()
+end
+
+// ---- workshop services ---------------------------------------------------------------------
+var svcOpen = false
+var svcSel = 0
+var svcLabel = []
+var svcCode = []
+
+func OpenService()
+    svcLabel.clear()
+    svcCode.clear()
+    svcLabel.append("Repair every vehicle in the yard     $50")
+    svcCode.append(1)
+    if (mission >= 2 and (not sportsOwned)) then
+        svcLabel.append("Keys of the sports car              $150")
+        svcCode.append(2)
+    end
+    svcLabel.append("Bring my vehicles back to the yard")
+    svcCode.append(3)
+    svcLabel.append("Close")
+    svcCode.append(0)
+    svcSel = 0
+    svcOpen = true
+end
+
+func UpdateService()
+    if (Tapped(K_UP) or Tapped(K_W)) then svcSel = svcSel - 1 end
+    if (Tapped(K_DOWN) or Tapped(K_S)) then svcSel = svcSel + 1 end
+    if (svcSel < 0) then svcSel = svcLabel.size() - 1 end
+    if (svcSel >= svcLabel.size()) then svcSel = 0 end
+    if (Tapped(K_ESC) or Tapped(K_MAP)) then svcOpen = false end
+    if (Tapped(K_USE) or Tapped(K_ENTER)) then
+        var code = svcCode[svcSel]
+        if (code == 1) then
+            if (money < 50) then
+                Toast("Not enough money.", COL_RED)
+            else
+                money = money - 50
+                var n = cars.size()
+                for (var j = 0; j < n; j++)
+                    var c = cars[j]
+                    if (c.active and Dist(c.x, c.y, YARD_X, YARD_Y) < 140) then c.hp = K_HP[c.kind] end
+                end
+                Toast("Good as new.", COL_MINT)
+                Sfx(660, 140, Sound.TRIANGLE, 0.4)
+            end
+        elsif (code == 2) then
+            if (money < 150) then
+                Toast("Not enough money.", COL_RED)
+            else
+                money = money - 150
+                sportsOwned = true
+                var s = cars[carSports]
+                s.locked = false
+                SaveGame()
+                Toast("The sports car is yours.", COL_MINT)
+                Sfx(880, 160, Sound.TRIANGLE, 0.4)
+            end
+        elsif (code == 3) then
+            ResetBaseCars(false)
+            Toast("They are in the yard.", COL_MINT)
+        end
+        svcOpen = false
+    end
+end
+
+func DrawService()
+    var n = svcLabel.size()
+    Panel(30, 70, 260, 34 + n * 12)
+    DrawText(40, 76, "WORKSHOP", COL_AMBER)
+    DrawTextRight(280, 76, "$" + money.toString(), COL_AMBER)
+    for (var i = 0; i < n; i++)
+        var col = COL_GREY
+        if (i == svcSel) then
+            col = COL_WHITE
+            DrawText(38, 92 + i * 12, ">", COL_MINT)
+        end
+        DrawText(48, 92 + i * 12, svcLabel[i], col)
+    end
+end
+
+// ---- the job, step by step ------------------------------------------------------------------
+func TimeText(seconds)
+    var s = int(seconds)
+    if (s < 0) then s = 0 end
+    var m = s div 60
+    var r = s mod 60
+    var t = m.toString() + ":"
+    if (r < 10) then t = t + "0" end
+    return t + r.toString()
+end
+
+func StoppedAt(x, y, r)
+    if (inCar < 0) then return false end
+    var c = cars[inCar]
+    return Dist(c.x, c.y, x, y) < r and CarSpeed(c) < 7
+end
+
+func BonusInfo(limit)
+    var left = limit - mTimer
+    if (left > 0) then
+        hudInfo = "BONUS " + TimeText(left)
+        hudInfoCol = COL_MINT
+    else
+        hudInfo = ""
+        hudInfoCol = COL_WHITE
+    end
+end
+
+func Label(x, y, s, col)
+    if (hudLabelN >= 2) then return end
+    hudLabelX[hudLabelN] = x
+    hudLabelY[hudLabelN] = y
+    hudLabelText[hudLabelN] = s
+    hudLabelCol[hudLabelN] = col
+    hudLabelN++
+end
+
+func JobWrecked(idx)
+    if (idx < 0) then return false end
+    var c = cars[idx]
+    return c.hp <= 0
+end
+
+func UpdateJob()
+    ClearMarkers()
+    hudObjective = ""
+    hudInfo = ""
+    hudInfoCol = COL_WHITE
+    hudPrompt = ""
+    hudLabelN = 0
+    ctxAction = CTX_NONE
+    hudMoney = money
+    var onFoot = inCar < 0
+    var nearPhone = onFoot and Dist(daniX, daniY, PHONE_X, PHONE_Y) < 24
+
+    // ---- no job running: the phone ----
+    if (stage == 0) then
+        if (mission < 6) then
+            hudObjective = "Answer the phone at the workshop"
+            AddMarker(PHONE_X, PHONE_Y, 10, ICON_PHONE)
+            if (nearPhone) then
+                ctxAction = CTX_PHONE
+                hudPrompt = "Answer the phone"
+            end
+        elsif (nearPhone) then
+            ctxAction = CTX_SERVICE
+            hudPrompt = "Workshop services"
+        end
+        return
+    end
+    if (nearPhone) then
+        ctxAction = CTX_SERVICE
+        hudPrompt = "Workshop services"
+    end
+    mTimer = mTimer + DT
+
+    // ---- 1. The car at the fish market ----
+    if (mission == 0) then
+        var tow = cars[carTow]
+        if (stage == 1) then
+            var a = cars[carA]
+            hudObjective = "Tow the blue sedan at the fish market"
+            AddMarker(a.x, a.y, 16, -1)
+            BonusInfo(100.0)
+            if (inCar == carTow and Dist(tow.x, tow.y, a.x, a.y) < 34 and CarSpeed(tow) < 8) then
+                ctxAction = CTX_LOAD_CAR
+                hudPrompt = "Load the sedan"
+            elsif (inCar >= 0 and inCar != carTow and Dist(PlayerX(), PlayerY(), a.x, a.y) < 40) then
+                Toast("You need the tow truck for this.", COL_WHITE)
+            end
+        else
+            hudObjective = "Bring it to the workshop yard"
+            AddMarker(YARD_X, YARD_Y, 22, -1)
+            BonusInfo(100.0)
+            if (inCar == carTow and StoppedAt(YARD_X, YARD_Y, 22)) then
+                tow.loaded = false
+                if (mTimer < 100) then
+                    FinishJob(25, "fast", 0, "")
+                else
+                    FinishJob(0, "", 0, "")
+                end
+                return
+            end
+        end
+        if (JobWrecked(carTow)) then mFail = 2 end
+
+    // ---- 2. Shift change ----
+    elsif (mission == 1) then
+        if (stage == 1) then
+            hudObjective = "Pick up Nico on Lamp Street"
+            AddMarker(P_NICO_X, P_NICO_Y + 24, 20, -1)
+            if (StoppedAt(P_NICO_X, P_NICO_Y + 24, 26)) then
+                if (inCar == carTow) then
+                    Toast("No room in the tow truck.", COL_WHITE)
+                else
+                    nicoWaiting = false
+                    carJob = inCar
+                    var jc = cars[carJob]
+                    jc.mission = true
+                    savedHp = jc.hp
+                    stage = 2
+                    mTimer = 0.0
+                    Radio("NICO", "Terminal gate, before the shift bell.")
+                    Radio("NICO", "Check the bridge lights before you commit.")
+                end
+            end
+        else
+            hudObjective = "Drive Nico to the ferry terminal"
+            AddMarker(P_FERRY_RAMP_X, P_FERRY_RAMP_Y, 22, -1)
+            BonusInfo(50.0)
+            if (inCar != carJob) then
+                hudObjective = "Nico is waiting in the car"
+                ClearMarkers()
+                var w = cars[carJob]
+                AddMarker(w.x, w.y, 14, -1)
+            elsif (StoppedAt(P_FERRY_RAMP_X, P_FERRY_RAMP_Y, 24)) then
+                var done = cars[carJob]
+                var fee = 0
+                if (carJob == carSports) then fee = int(Math.max(0.0, savedHp - done.hp)) end
+                done.mission = (carJob < 4)
+                if (mTimer < 50) then
+                    FinishJob(50, "on time", fee, "dents")
+                else
+                    FinishJob(0, "", fee, "dents")
+                end
+                return
+            end
+            if (JobWrecked(carJob)) then mFail = 2 end
+        end
+
+    // ---- 3. Tape B ----
+    elsif (mission == 2) then
+        if (stage == 1) then
+            hudObjective = "Get Tape B in the market, on foot"
+            AddMarker(P_TAPE_X, P_TAPE_Y, 10, ICON_TAPE)
+            BonusInfo(120.0)
+            if (onFoot and Dist(daniX, daniY, P_TAPE_X, P_TAPE_Y) < 20) then
+                ctxAction = CTX_TAPE
+                hudPrompt = "Take Tape B"
+            end
+            if ((not onFoot) and Dist(PlayerX(), PlayerY(), P_MARKET_PARK_X, P_MARKET_PARK_Y) < 60 and PlayerSpeed() < 5) then
+                Toast("No cars past the bollards. Walk in.", COL_WHITE)
+            end
+        else
+            hudObjective = "Bring Tape B to the workshop"
+            AddMarker(YARD_X, YARD_Y, 22, -1)
+            BonusInfo(120.0)
+            if (StoppedAt(YARD_X, YARD_Y, 22) or (onFoot and Dist(daniX, daniY, YARD_X, YARD_Y) < 20)) then
+                if (mTimer < 120) then
+                    FinishJob(25, "fast", 0, "")
+                else
+                    FinishJob(0, "", 0, "")
+                end
+                return
+            end
+        end
+
+    // ---- 4. Duplicate plate ----
+    elsif (mission == 3) then
+        var real = cars[carReal]
+        if (stage == 1) then
+            var fake = cars[carFake]
+            hudObjective = "Find plate PC-4471 in the south basin yard"
+            AddMarker(1312, 808, 30, -1)
+            if (Dist(PlayerX(), PlayerY(), real.x, real.y) < 44) then Label(real.x, real.y, "PC-4471", COL_MINT) end
+            if (Dist(PlayerX(), PlayerY(), fake.x, fake.y) < 44) then Label(fake.x, fake.y, "PC-4417", COL_WHITE) end
+            if (evEntered == carFake) then
+                Toast("Wrong plate: this one is PC-4417.", COL_RED)
+            elsif (evEntered == carReal) then
+                stage = 2
+                savedHp = real.hp
+                carJob = carReal
+                RaiseStars(1)
+                Radio("MARGA", "That is the one! The patrol saw you.")
+                Radio("MARGA", "Lose them first: I am locking the gate.")
+            end
+        else
+            SetGate(stars > 0)
+            if (stars > 0) then
+                hudObjective = "Lose the patrol. The gate is locked"
+            else
+                hudObjective = "Bring the car to the workshop yard"
+            end
+            if (inCar == carReal) then
+                AddMarker(YARD_X, YARD_Y, 22, -1)
+            else
+                AddMarker(real.x, real.y, 14, -1)
+            end
+            var pct = int(real.hp)
+            hudInfo = "CAR " + pct.toString() + "%"
+            if (real.hp >= 75) then hudInfoCol = COL_MINT end
+            if (inCar == carReal and stars == 0 and StoppedAt(YARD_X, YARD_Y, 22)) then
+                real.mission = false
+                if (real.hp >= 75) then
+                    FinishJob(50, "clean car", 0, "")
+                else
+                    FinishJob(0, "", 0, "")
+                end
+                return
+            end
+            if (real.hp <= 0) then mFail = 2 end
+        end
+
+    // ---- 5. The ledger ----
+    elsif (mission == 4) then
+        var van = cars[carVan]
+        if (stage == 1) then
+            hudObjective = "Get the van at the fish market"
+            AddMarker(van.x, van.y, 14, -1)
+            if (inCar == carVan) then
+                stage = 2
+                mTimer = 0.0
+                Radio("MARGA", "Customs up north, the warehouse down south.")
+                Radio("MARGA", "Mind the bridge clock for the way home.")
+            end
+        elsif (stage == 2) then
+            var got = 0
+            if (boxA) then got++ end
+            if (boxB) then got++ end
+            hudObjective = "Load both crates with the van (" + got.toString() + "/2)"
+            BonusInfo(170.0)
+            if (not boxA) then
+                AddMarker(P_BOX_A_X, P_BOX_A_Y, 16, ICON_BOX)
+                if (inCar == carVan and StoppedAt(P_BOX_A_X, P_BOX_A_Y, 36)) then
+                    ctxAction = CTX_BOX_A
+                    hudPrompt = "Load the crate"
+                end
+            end
+            if (not boxB) then
+                AddMarker(P_BOX_B_X, P_BOX_B_Y, 16, ICON_BOX)
+                if (inCar == carVan and StoppedAt(P_BOX_B_X, P_BOX_B_Y, 36)) then
+                    ctxAction = CTX_BOX_B
+                    hudPrompt = "Load the crate"
+                end
+            end
+            if (inCar != carVan and inCar >= 0) then hudInfo = "Only the van can carry them" end
+        else
+            hudObjective = "Bring the ledger to the workshop"
+            AddMarker(YARD_X, YARD_Y, 22, -1)
+            BonusInfo(170.0)
+            if (inCar == carVan and StoppedAt(YARD_X, YARD_Y, 22)) then
+                if (mTimer < 170) then
+                    FinishJob(40, "fast", 0, "")
+                else
+                    FinishJob(0, "", 0, "")
+                end
+                return
+            end
+        end
+        if (JobWrecked(carVan)) then mFail = 2 end
+
+    // ---- 6. Last departure ----
+    elsif (mission == 5) then
+        ferryTime = ferryTime - DT
+        // they know where the evidence is going: the search does not go cold
+        if (stars < 2) then
+            stars = 2
+            unseen = 0.0
+        end
+        if (unseen > 12) then unseen = 12.0 end
+        relentless = relentless + DT
+        if (relentless > 3.0) then
+            relentless = 0.0
+            lastSeenX = PlayerX()
+            lastSeenY = PlayerY()
+        end
+        hudObjective = "Portside Radio or the ferry: your call"
+        AddMarker(P_RADIO_X, P_RADIO_Y, 12, ICON_TAPE)
+        if (ferryTime > 0) then
+            AddMarker(P_FERRY_RAMP_X, P_FERRY_RAMP_Y, 22, ICON_BOX)
+            hudInfo = "FERRY " + TimeText(ferryTime)
+            hudInfoCol = COL_AMBER
+            if (ferryTime < 30) then hudInfoCol = COL_RED end
+            if (StoppedAt(P_FERRY_RAMP_X, P_FERRY_RAMP_Y, 26) or (onFoot and Dist(daniX, daniY, P_FERRY_RAMP_X, P_FERRY_RAMP_Y) < 20)) then
+                endingAsk = 2
+                return
+            end
+        else
+            hudObjective = "The ferry is gone: reach Portside Radio"
+            if (ferryTime > -DT and ferryTime <= 0) then
+                Radio("MARGA", "The Alba has sailed, " + HERO_NAME + ".")
+                Radio("MARGA", "It has to be the radio now.")
+            end
+        end
+        if (onFoot and Dist(daniX, daniY, P_RADIO_X, P_RADIO_Y) < 18) then
+            if (unseen > 3.0) then
+                endingAsk = 1
+                return
+            end
+            hudInfo = "Not with a patrol in sight"
+            hudInfoCol = COL_RED
+        end
+    end
+end
+
+// What the E key does when the job has something to say about it.
+func JobInteract()
+    if (ctxAction == CTX_PHONE) then
+        PhoneLines()
+        StartDialog(DLG_CALL)
+    elsif (ctxAction == CTX_SERVICE) then
+        OpenService()
+    elsif (ctxAction == CTX_LOAD_CAR) then
+        var a = cars[carA]
+        a.active = false
+        var tow = cars[carTow]
+        tow.loaded = true
+        stage = 2
+        Sfx(300, 200, Sound.SAW, 0.4)
+        Radio("MARGA", "Loaded? Bring it home, before the bridge.")
+        Radio("MARGA", "Amber lights mean the ring road is quicker.")
+    elsif (ctxAction == CTX_TAPE) then
+        stage = 2
+        Sfx(700, 120, Sound.TRIANGLE, 0.4)
+        Radio("MARGA", "You have it? Walk out calm.")
+        Radio("MARGA", "I am warming up the tape player.")
+    elsif (ctxAction == CTX_BOX_A) then
+        boxA = true
+        Sfx(300, 160, Sound.SAW, 0.4)
+        if (boxB) then stage = 3 end
+    elsif (ctxAction == CTX_BOX_B) then
+        boxB = true
+        Sfx(300, 160, Sound.SAW, 0.4)
+        if (boxA) then stage = 3 end
+    end
+end
+
+func NewGame()
+    mission = 0
+    stage = 0
+    money = 0
+    sportsOwned = false
+    ending = 0
+    gunOwned = false
+    gunAmmo = 0
+end

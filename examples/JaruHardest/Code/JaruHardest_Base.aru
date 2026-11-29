@@ -1,0 +1,174 @@
+// =================================================================
+// JaruHardest - the KALDAR base: room table (phase 2).
+//
+// Every room is reachable, exits are reciprocal and the battery
+// reaches the cargo lift without climbing a chain.
+// =================================================================
+
+const ROOM_COLS = 20
+const ROOM_ROWS = 13
+const FLOOR_ROW = 10
+const UPPER_ROW = 5
+const N_ROOMS   = 16
+const ROOM_ENTRY = 0
+
+// Cell map values.
+const BCELL_EMPTY  = 0
+const BCELL_SOLID  = 1
+const BCELL_ONEWAY = 2
+const BCELL_EXIT_W = 3
+const BCELL_EXIT_E = 4
+const BCELL_LIFT   = 5
+const BCELL_CHAIN  = 6
+const BCELL_LADDER = 10
+const BCELL_TERM   = 7
+const BCELL_CARGO  = 8
+const BCELL_SHIP   = 9
+
+// Creature types. The MORADOR is immune to the laser: melee only.
+const F_MORADOR    = 0
+const F_GABARDA    = 1
+const F_MICROSONDA = 2
+
+// The ship that can be stolen and its captain's code.
+const SHIP_OK = 1
+const SHIP_NAME = "GREEN"
+const SHIP_CODE = "GR"
+
+// File of each room, without the _tiles/_cells suffix.
+var ROOM_MAP = [
+    "Maps/Base_r0c0",
+    "Maps/Base_r0c1",
+    "Maps/Base_r0c2",
+    "Maps/Base_r0c3",
+    "Maps/Base_r1c0",
+    "Maps/Base_r1c1",
+    "Maps/Base_r1c2",
+    "Maps/Base_r1c3",
+    "Maps/Base_r2c0",
+    "Maps/Base_r2c1",
+    "Maps/Base_r2c2",
+    "Maps/Base_r2c3",
+    "Maps/Base_r3c0",
+    "Maps/Base_r3c1",
+    "Maps/Base_r3c2",
+    "Maps/Base_r3c3"
+]
+
+// Neighbors of each room: [west, east, up, down], -1 if none.
+var ROOM_LINK = [
+    [ -1,  1, -1,  4 ],   // r0c0
+    [  0,  2, -1, -1 ],   // r0c1
+    [  1,  3, -1, -1 ],   // r0c2
+    [  2, -1, -1,  7 ],   // r0c3
+    [ -1,  5,  0,  8 ],   // r1c0
+    [  4,  6, -1, -1 ],   // r1c1
+    [  5,  7, -1, -1 ],   // r1c2
+    [  6, -1,  3, 11 ],   // r1c3
+    [ -1,  9,  4, 12 ],   // r2c0
+    [  8, 10, -1, -1 ],   // r2c1
+    [  9, 11, -1, -1 ],   // r2c2
+    [ 10, -1,  7, 15 ],   // r2c3
+    [ -1, 13,  8, -1 ],   // r3c0
+    [ 12, 14, -1, -1 ],   // r3c1
+    [ 13, 15, -1, -1 ],   // r3c2
+    [ 14, -1, 11, -1 ]   // r3c3
+]
+
+// Column of each room's lift or chain, -1 if it has none.
+var ROOM_VCOL = [
+     3,
+    -1,
+    -1,
+    16,
+     3,
+    -1,
+    -1,
+    16,
+     3,
+    -1,
+    -1,
+    16,
+     3,
+    -1,
+    -1,
+    16
+]
+
+// Creatures: [room, type, column]. The row is always the floor.
+var FOES = [
+    [  0, 1, 14 ],
+    [  1, 0,  9 ],
+    [  1, 2, 15 ],
+    [  2, 1, 15 ],
+    [  3, 0,  7 ],
+    [  4, 2, 14 ],
+    [  5, 0,  4 ],
+    [  5, 1, 16 ],
+    [  6, 0, 10 ],
+    [  7, 2,  8 ],
+    [  8, 1, 15 ],
+    [  9, 0, 13 ],
+    [ 10, 0,  8 ],
+    [ 10, 2, 16 ],
+    [ 11, 1,  8 ],
+    [ 12, 0, 15 ],
+    [ 13, 1, 17 ],
+    [ 14, 0, 16 ],
+    [ 15, 2,  6 ]
+]
+
+// terminals: [room, column]
+var TERMINALS = [
+    [  2,  9 ],
+    [  9,  5 ]
+]
+
+// battery: [room, column]
+var BATTERY = [
+    [  5, 10 ]
+]
+
+// cargo: [room, column]
+var CARGO = [
+    [ 13, 13 ]
+]
+
+// ships: [room, column]
+var SHIPS = [
+    [ 12,  8 ],
+    [ 13,  8 ],
+    [ 14,  8 ],
+    [ 15,  8 ]
+]
+
+// Autopilot plan: [action, column, targetRoom].
+//   0 W   1 E   2 UP   3 DOWN   4 USE
+// Movement steps end when the current room IS
+// targetRoom; use steps, right away.
+const P_W    = 0
+const P_E    = 1
+const P_UP   = 2
+const P_DOWN = 3
+const P_USE  = 4
+var BASE_PLAN = [
+    [ 1, 18,  1 ],
+    [ 1, 18,  2 ],
+    [ 4,  9, -1 ],
+    [ 0,  1,  1 ],
+    [ 0,  1,  0 ],
+    [ 3,  3,  4 ],
+    [ 3,  3,  8 ],
+    [ 1, 18,  9 ],
+    [ 4,  5, -1 ],
+    [ 0,  1,  8 ],
+    [ 2,  3,  4 ],
+    [ 1, 18,  5 ],
+    [ 4, 10, -1 ],
+    [ 0,  1,  4 ],
+    [ 3,  3,  8 ],
+    [ 3,  3, 12 ],
+    [ 1, 18, 13 ],
+    [ 4, 13, -1 ],
+    [ 4,  9, -1 ]
+]

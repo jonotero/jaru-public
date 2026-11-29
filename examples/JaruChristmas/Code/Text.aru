@@ -1,0 +1,113 @@
+// Text drawn with the game's own letters: one letter per frame of
+// Sprites/Font*.spr, in the order of TXT_UPPER and then Ñ, ¡ and ¿.
+// This way the text looks the same on Windows and on a board.
+use Sprite, Draw
+
+var TXT_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/!.,?-:"
+var TXT_LOWER = "abcdefghijklmnopqrstuvwxyz"
+const TXT_STEP_SMALL = 6      // from one small letter to the next, in pixels
+const TXT_STEP_BIG = 12       // the same for the big ones
+const TXT_F_ZERO = 26         // the frame of the digit 0
+const TXT_F_SLASH = 36        // the frame of the slash /
+
+var txtSmall = Sprite.load("Sprites/Font.spr")              // small, white
+var txtBig = Sprite.load("Sprites/FontBig.spr")             // big, white
+var txtYellow = Sprite.load("Sprites/FontBigYellow.spr")    // big, yellow
+
+// Letters outside plain English take two bytes in a text: the first one says
+// the group and the second one, the letter. They are noted down here by
+// taking them out of the letter itself.
+var txtGroupA = ""
+var txtGroupB = ""
+var txtOfA = {}
+var txtOfB = {}
+
+func TxtPairA(letter, frame)
+    var b1 = letter[1]
+    txtGroupA = letter[0]
+    txtOfA[b1] = frame
+end
+
+func TxtPairB(letter, frame)
+    var b1 = letter[1]
+    txtGroupB = letter[0]
+    txtOfB[b1] = frame
+end
+
+TxtPairA("Ñ", 43)
+TxtPairA("ñ", 43)
+TxtPairA("Á", 0)
+TxtPairA("á", 0)
+TxtPairA("É", 4)
+TxtPairA("é", 4)
+TxtPairA("Í", 8)
+TxtPairA("í", 8)
+TxtPairA("Ó", 14)
+TxtPairA("ó", 14)
+TxtPairA("Ú", 20)
+TxtPairA("ú", 20)
+TxtPairA("Ü", 20)
+TxtPairA("ü", 20)
+TxtPairB("¡", 44)
+TxtPairB("¿", 45)
+
+// Turns a text into the list of its frames (-1 is a space). It is done once
+// per text, not on every frame of the game.
+func TxtFrames(s)
+    var r = []
+    var n = s.size()
+    var i = 0
+    while (i < n)
+        var ch = s[i]
+        var f = TXT_UPPER.find(ch)
+        if (f < 0) then
+            f = TXT_LOWER.find(ch)
+        end
+        if (f >= 0) then
+            r.append(f)
+            i = i + 1
+        elsif (ch == txtGroupA and i + 1 < n) then
+            var c2 = s[i + 1]
+            if (txtOfA.contains(c2)) then r.append(txtOfA[c2]) end
+            i = i + 2
+        elsif (ch == txtGroupB and i + 1 < n) then
+            var c3 = s[i + 1]
+            if (txtOfB.contains(c3)) then r.append(txtOfB[c3]) end
+            i = i + 2
+        else
+            r.append(-1)
+            i = i + 1
+        end
+    end
+    return r
+end
+
+// Draws a single letter
+func TxtGlyph(spr, f, x, y)
+    spr.x = x
+    spr.y = y
+    spr.frame = f
+    Draw.sprite(spr)
+end
+
+// Draws a list of frames starting at x, y
+func TxtDraw(spr, step, frames, x, y)
+    var n = len(frames)
+    var i = 0
+    spr.y = y
+    while (i < n)
+        var f = frames[i]
+        if (f >= 0) then
+            spr.x = x + i * step
+            spr.frame = f
+            Draw.sprite(spr)
+        end
+        i = i + 1
+    end
+end
+
+// The same, centered on a screen 320 pixels wide
+func TxtCentered(spr, step, frames, y)
+    var width = len(frames) * step
+    TxtDraw(spr, step, frames, int((320 - width) / 2), y)
+end

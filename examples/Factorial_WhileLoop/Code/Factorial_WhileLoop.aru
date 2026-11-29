@@ -4,25 +4,25 @@
 // Version: 1.0.0
 
 
-// Calculadora de Factorial con bucle while
+// Factorial Calculator with a while loop
 
-// Solicita al usuario que introduzca un número
-println("Introduce un número para calcular su factorial:")
-var numero = 7 // Simula la entrada del usuario con el número 7
+// Ask the user to enter a number
+println("Enter a number to calculate its factorial:")
+var numero = 7 // Simulate the user input with the number 7
 var factorial = 1
 var i = 1
 
-// Comprueba si el número es negativo
+// Check if the number is negative
 if (numero < 0) then
-    println("Error: El factorial no está definido para números negativos.")
+    println("Error: Factorial is not defined for negative numbers.")
 elsif (numero == 0) then
-    println("El factorial de 0 es 1.")
+    println("The factorial of 0 is 1.")
 else
-    // Calcula el factorial usando un bucle while
+    // Calculate the factorial using a while loop
     while (i <= numero)
         factorial = factorial * i
         i++
     end
 
-    println("El factorial de ", numero, " es ", factorial)
+    println("The factorial of ", numero, " is ", factorial)
 end

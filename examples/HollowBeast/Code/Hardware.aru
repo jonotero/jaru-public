@@ -1,0 +1,51 @@
+// TTGO profile inherited from Highway Hunter: LilyGoT4V1_3, ILI9341.
+use I2C
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+enum KEY
+    LEFT, RIGHT, ATTACK, JUMP, START, PAUSE, DEMO, QUIT
+end
+const ESP32_AUDIO=true
+var audioReady=false,windows=false
+var heldAction=0.0,holdJumped=false
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// there and binds it to the game's actions; on any other board, or with no gamepad
+// plugged in, it returns nil and the game keeps its keys, GPIO buttons or demo.
+// Called once, AFTER the Input.map calls (Input.map clears what the gamepad pushed).
+var gamepad=nil
+func GamepadStart()
+    if (platform()!=HW_ESP32S3) then return nil end
+    I2C.init(0,11,10,400000)
+    var gp=SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ",gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(KEY.LEFT,KEY.RIGHT,-1,-1,200)
+    gp.bind(KEY.ATTACK,gp.BTN_A) gp.bind(KEY.JUMP,gp.BTN_B)
+    gp.bind(KEY.START,gp.BTN_START) gp.bind(KEY.PAUSE,gp.BTN_START)
+    gp.bind(KEY.DEMO,gp.BTN_SELECT)
+    println("Gamepad ready")
+    return gp
+end
+// Once per frame, before reading Input.
+func GamepadUpdate()
+    if (gamepad!=nil) then gamepad.update() end
+end
+func SetupHardware()
+    windows=platform()==HW_WIN32
+    if (windows) then
+        Input.map(KEY.LEFT,"LEFT") Input.map(KEY.RIGHT,"RIGHT")
+        Input.map(KEY.ATTACK,"Z") Input.map(KEY.JUMP,"SPACE")
+        Input.map(KEY.START,"ENTER") Input.map(KEY.PAUSE,"P")
+        Input.map(KEY.DEMO,"D") Input.map(KEY.QUIT,"ESC")
+    elsif (platform()== HW_ESP32) then
+        Input.map(KEY.LEFT,39) Input.map(KEY.RIGHT,38) Input.map(KEY.ATTACK,37)
+    end
+    gamepad=GamepadStart()
+    if (windows or ESP32_AUDIO) then
+        audioReady=Sound.init()
+        if (audioReady) then Sound.setMasterVolume(105) end
+    end
+end

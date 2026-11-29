@@ -1,0 +1,657 @@
+// HIGHWAY HUNTER -- original overhead road-combat arcade for classic ESP32.
+// Editable sources: .spr sprites, .map tilemaps, .scn scenes, .jms trackers.
+// Fixed pools, shared textures, one map/scene at a time. No per-frame sprites.
+// Controls (JaruCade gamepad): joystick drive, A fire, Start start/pause, Select demo.
+use Display, Draw, Bitmap, Sprite, Scene, GridMap, Input, Sound, Math, GC
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+import "Coast.gen.aru"
+import "Desert.gen.aru"
+import "Industry.gen.aru"
+
+enum MODE
+    TITLE, PLAY, CLEAR, LOST, WON
+end
+struct Body
+    var live=false
+    var x=0.0, y=0.0, vx=0.0, vy=0.0
+    var age=0.0, timer=0.0
+    var kind=0, hp=0
+end
+const TRAFFIC_CAP=9
+const SHOT_CAP=14
+const DANGER_CAP=10
+const PROP_CAP=5
+const DROP_CAP=4
+const FX_CAP=7
+const INK=0x101C2C
+const WHITE=0xF0EDCE
+const GOLD=0xF4BA55
+const AQUA=0x56D1BC
+const RED=0xEB6652
+var draw=Display.draw
+var room=nil
+var art=[]
+var traffic=[],shots=[],danger=[],props=[],drops=[],fx=[]
+var state=MODE.TITLE
+var stage=1,score=0,best=0,lives=3,weapon=1,kills=0,passed=0
+var px=160.0,py=184.0
+var travel=0.0,cameraY=3856.0,speed=90.0,elapsed=0.0,stateTime=0.0
+var fuel=100.0,shield=0.0,invulnerable=0.0,jumpTime=0.0
+var fireWait=0.0,spawnTimer=1.0,dropTimer=5.0,propTimer=7.0,offroad=0.0
+var spawnIndex=0,notice="",noticeTime=0.0,flash=0.0
+var bossLive=false,bossHP=0,bossMax=0,bx=160.0,by=50.0,bossAge=0.0,bossTimer=1.0
+var autoPilot=false,paused=false,quit=false,musicPath=""
+var fpsFrames=0,fpsSince=0
+var stageNames=["COAST RUN","DESERT HEAT","STEEL DISTRICT"]
+
+func Clamp(v,lo,hi)
+    if (v<lo) then return lo end
+    if (v>hi) then return hi end
+    return v
+end
+func Str(v)
+    return v.toString()
+end
+func Touch(x,y,xx,yy,w,h)
+    return abs(x-xx)<w and abs(y-yy)<h
+end
+func Empty(pool)
+    foreach (var e in pool) e.live=false end
+end
+func ClearObjects()
+    Empty(traffic) Empty(shots) Empty(danger) Empty(props) Empty(drops) Empty(fx)
+end
+func Track(path,looped)
+    musicPath=path
+    if (not audioReady) then return end
+    Sound.stopMusic() Sound.unloadMusic()
+    if (Sound.loadMusic(path)) then Sound.playMusic(looped)
+    else println("MUSIC FAILED ",path) end
+end
+func Effect(kind)
+    if (not audioReady) then return end
+    // Tracker owns tone channels 0..2; effects use tone 3, plus brief noise.
+    switch (kind)
+        case 0: Sound.tone(3,1700,55,Sound.PULSE,26,30)
+        case 1: Sound.noise(105,15,Sound.NOISE_WHITE,110,35)
+        case 2: Sound.tone(3,1100,105,Sound.TRIANGLE,140,40)
+        case 3: Sound.noise(130,25,Sound.NOISE_WHITE,250,40)
+        case 4: Sound.tone(3,440,100,Sound.PULSE,200,40)
+        case 5: Sound.tone(3,210,90,Sound.SAW,190,40)
+    end
+end
+func Tell(message)
+    notice=message noticeTime=1.6
+end
+func Award(n)
+    score=Clamp(score+n,0,999999)
+    if (score>best) then best=score end
+end
+func LoadArt(path)
+    var s=Sprite.load(path)
+    s.frameRate=0
+    s.bodyType=Sprite.VISUAL
+    return s
+end
+func Initialize()
+    Display.viewWidth=320 Display.viewHeight=240
+    Display.open(320,240) Display.mode(2)
+    Display.autoClear=false Display.showBG=false
+    draw.font(0)
+    SetupHardware()
+    art=[LoadArt("Sprites/Player.spr"),LoadArt("Sprites/Taxi.spr"),LoadArt("Sprites/Coupe.spr"),LoadArt("Sprites/Van.spr"),LoadArt("Sprites/Interceptor.spr"),LoadArt("Sprites/Armored.spr"),LoadArt("Sprites/Boss.spr"),LoadArt("Sprites/Ramp.spr"),LoadArt("Sprites/Palm.spr"),LoadArt("Sprites/Rock.spr"),LoadArt("Sprites/Crate.spr"),LoadArt("Sprites/Fuel.spr"),LoadArt("Sprites/Weapon.spr"),LoadArt("Sprites/Shield.spr"),LoadArt("Sprites/Explosion.spr")]
+    for (var i=0;i<TRAFFIC_CAP;i++) traffic.append(Body()) end
+    for (var i=0;i<SHOT_CAP;i++) shots.append(Body()) end
+    for (var i=0;i<DANGER_CAP;i++) danger.append(Body()) end
+    for (var i=0;i<PROP_CAP;i++) props.append(Body()) end
+    for (var i=0;i<DROP_CAP;i++) drops.append(Body()) end
+    for (var i=0;i<FX_CAP;i++) fx.append(Body()) end
+    room=CoastLoad(nil)
+    room.scene.setCamera(0,cameraY)
+    Track("Music/Ignition.jmu",true)
+    println("HIGHWAY READY memory=",memUse()," free=",memFree())
+end
+func BeginStage(number)
+    ClearObjects()
+    room=nil
+    GC.collect()
+    stage=number
+    if (stage==1) then room=CoastLoad(nil) Track(COAST_MUSIC,true)
+    elsif (stage==2) then room=DesertLoad(nil) Track(DESERT_MUSIC,true)
+    else room=IndustryLoad(nil) Track(INDUSTRY_MUSIC,true) end
+    travel=0.0 cameraY=3856.0 elapsed=0.0 stateTime=0.0
+    speed=90.0+stage*6
+    px=160.0 py=184.0 fuel=100.0 shield=0.0 invulnerable=2.0 jumpTime=0.0
+    spawnTimer=1.2 dropTimer=6.0 propTimer=8.0 fireWait=0.0 offroad=0.0
+    spawnIndex=stage*7 noticeTime=0.0 flash=0.0
+    bossLive=false bossHP=0 bossAge=0.0 bossTimer=1.0
+    state=MODE.PLAY paused=false
+    room.scene.setCamera(0,cameraY)
+    println("STAGE ",stage," memory=",memUse())
+end
+func NewRun()
+    score=0 lives=3 weapon=1 kills=0 passed=0
+    BeginStage(1)
+end
+func RoadAt(x,y)
+    var col=int(Clamp(x/16,0,19))
+    var row=int(Clamp((cameraY+y)/16,0,255))
+    return room.collision.get(col,row)==0
+end
+func LaneX(lane,y)
+    var left=6
+    var right=14
+    var row=int(Clamp((cameraY+y)/16,0,255))
+    for (var col=1;col<19;col++)
+        if (room.collision.get(col,row)==0) then left=col break end
+    end
+    for (var col=18;col>0;col--)
+        if (room.collision.get(col,row)==0) then right=col break end
+    end
+    return (left*16+12)+(right-left)*16*(lane/3.0)
+end
+func Burst(x,y)
+    foreach (var e in fx)
+        if (not e.live) then e.live=true e.x=x e.y=y e.age=0.0 return end
+    end
+end
+func Pickup(x,y,kind)
+    foreach (var e in drops)
+        if (not e.live) then e.live=true e.x=x e.y=y e.kind=kind e.age=0.0 return end
+    end
+end
+func SpawnCar(kind,lane)
+    foreach (var e in traffic)
+        if (not e.live) then
+            e.live=true e.kind=kind e.x=LaneX(lane,0) e.y=-25.0
+            e.vy=38.0+kind*6+stage*4 e.age=0.0 e.timer=2.0
+            e.hp=1
+            if (kind==3) then e.hp=2 end
+            if (kind==4) then e.hp=4 end
+            return
+        end
+    end
+end
+func SpawnProp(kind,x,y)
+    foreach (var e in props)
+        if (not e.live) then e.live=true e.kind=kind e.x=x e.y=y e.age=0.0 return end
+    end
+end
+func Shoot(x,y,vx)
+    foreach (var e in shots)
+        if (not e.live) then e.live=true e.x=x e.y=y e.vx=vx e.age=0.0 return end
+    end
+end
+func EnemyShot(x,y,vx,vy)
+    foreach (var e in danger)
+        if (not e.live) then e.live=true e.x=x e.y=y e.vx=vx e.vy=vy e.age=0.0 return end
+    end
+end
+func Fire()
+    if (fireWait>0 or jumpTime>0) then return end
+    Shoot(px-4,py-16,0)
+    if (weapon>=2) then Shoot(px+4,py-16,0) end
+    if (weapon==3) then Shoot(px,py-18,-18) Shoot(px,py-18,18) end
+    fireWait=0.19 Effect(0)
+end
+func DamagePlayer()
+    if (state!=MODE.PLAY or invulnerable>0 or jumpTime>0) then return end
+    if (shield>0) then shield=0.0 invulnerable=1.0 Tell("SHIELD BLOCK") Effect(2) return end
+    Burst(px,py) lives-- weapon=1
+    invulnerable=2.3 flash=0.18 jumpTime=0.0 offroad=0.0
+    fuel=Clamp(fuel+25,35,100)
+    Effect(3)
+    if (lives<=0) then
+        state=MODE.LOST stateTime=0.0 Track("Music/GameOver.jmu",false)
+        println("GAME OVER score=",score)
+    end
+end
+func Defeat(e)
+    e.live=false Burst(e.x,e.y) Effect(1)
+    if (e.kind<3) then Award(-250) Tell("CIVILIAN -250")
+    else
+        Award(150+(e.kind-3)*100) kills++
+        if (kills%4==0) then Pickup(e.x,e.y,1) end
+        if (kills%7==0) then Pickup(e.x,e.y,2) end
+    end
+end
+func StartBoss()
+    bossLive=true bossAge=0.0 bx=160.0 by=-38.0
+    bossMax=36+stage*12 bossHP=bossMax bossTimer=1.4
+    Empty(traffic) Empty(props) Empty(danger)
+    Track("Music/Roadblock.jmu",true)
+    Tell("WARNING - ROADBLOCK")
+    println("BOSS ",stage," HP=",bossHP)
+end
+func DefeatBoss()
+    bossLive=false
+    Burst(bx,by) Burst(bx-13,by+13) Burst(bx+14,by-15)
+    Award(2000*stage+int(fuel)*10)
+    state=MODE.CLEAR stateTime=0.0 flash=0.3
+    Empty(danger) Empty(traffic)
+    Effect(3) Track("Music/Clear.jmu",false)
+end
+func AutoDrive(dt)
+    var target=LaneX(1,py)
+    if (bossLive) then target=bx end
+    var bestCost=100000.0
+    // Evaluate actual reachable lanes, penalizing impending collisions.
+    for (var lane=0;lane<4;lane++)
+        var x=LaneX(lane,py)
+        var cost=abs(px-x)*0.12+abs(target-x)*0.18
+        foreach (var e in traffic)
+            if (e.live and abs(e.x-x)<24 and e.y>py-85 and e.y<py+28) then cost+=180 end
+        end
+        foreach (var e in props)
+            if (e.live and e.kind!=0 and abs(e.x-x)<23 and e.y>py-65 and e.y<py+20) then cost+=150 end
+            if (e.live and e.kind==0 and abs(e.x-x)<22 and e.y>py-70 and e.y<py) then cost-=35 end
+        end
+        foreach (var e in drops)
+            if (e.live and abs(e.x-x)<22 and e.y>py-100 and e.y<py) then cost-=60 end
+        end
+        foreach (var e in danger)
+            if (e.live and abs(e.x-x)<18 and e.y>py-65 and e.y<py+10) then cost+=160 end
+        end
+        if (cost<bestCost) then bestCost=cost target=x end
+    end
+    if (bossLive and abs(bx-px)<35) then target=bx end
+    px+=Clamp(target-px,-125*dt,125*dt)
+    // Respect civilian traffic ahead instead of indiscriminately firing.
+    var clear=true
+    foreach (var e in traffic)
+        if (e.live and e.kind<3 and abs(e.x-px)<18 and e.y<py) then clear=false end
+    end
+    if (clear) then Fire() end
+end
+func PlayerInput(dt)
+    if (autoPilot) then AutoDrive(dt)
+    else
+        if (Input.pressed(KEY.LEFT)) then px-=135*dt end
+        if (Input.pressed(KEY.RIGHT)) then px+=135*dt end
+        if (windows or gamepad!=nil) then
+            if (Input.pressed(KEY.UP)) then py-=70*dt end
+            if (Input.pressed(KEY.DOWN)) then py+=70*dt end
+        end
+        if (Input.pressed(KEY.FIRE)) then Fire() end
+    end
+    px=Clamp(px,28,292) py=Clamp(py,125,204)
+end
+func UpdateTraffic(dt)
+    foreach (var e in traffic)
+        if (e.live) then
+            e.age+=dt e.y+=e.vy*dt e.timer-=dt
+            if (e.kind==3 and e.y<py-35 and e.age>1.0) then e.x+=Clamp(px-e.x,-20*dt,20*dt) end
+            if (e.kind==4 and e.timer<0 and e.y>30 and e.y<py-40) then
+                EnemyShot(e.x,e.y+18,0,135) e.timer=2.0
+            end
+            // Keep cars in a shared lane from painting through one another.
+            foreach (var other in traffic)
+                if (other.live and e.y<other.y and other.y-e.y<39 and abs(e.x-other.x)<18) then
+                    e.y=other.y-39
+                end
+            end
+            if (e.y>263) then e.live=false passed++ Award(25)
+            elsif (jumpTime<=0 and Touch(px,py,e.x,e.y,15,25)) then
+                DamagePlayer() e.live=false Burst(e.x,e.y)
+            end
+        end
+    end
+end
+func UpdateProjectiles(dt)
+    foreach (var b in shots)
+        if (b.live) then
+            b.y-=250*dt b.x+=b.vx*dt
+            if (b.y<18) then b.live=false end
+            if (b.live and bossLive and Touch(b.x,b.y,bx,by,20,26)) then
+                b.live=false bossHP--
+                if (bossHP<=0) then DefeatBoss() end
+            end
+            foreach (var e in traffic)
+                if (b.live and e.live and Touch(b.x,b.y,e.x,e.y,11,17)) then
+                    b.live=false e.hp--
+                    if (e.hp<=0) then Defeat(e) end
+                end
+            end
+            foreach (var e in props)
+                if (b.live and e.live and e.kind==1 and Touch(b.x,b.y,e.x,e.y,11,11)) then
+                    e.live=false b.live=false Burst(e.x,e.y) Award(50) Effect(1)
+                end
+            end
+        end
+    end
+    foreach (var b in danger)
+        if (b.live) then
+            b.x+=b.vx*dt b.y+=b.vy*dt
+            if (b.y>234 or b.x<20 or b.x>300) then b.live=false
+            elsif (jumpTime<=0 and Touch(px,py,b.x,b.y,9,14)) then b.live=false DamagePlayer() end
+        end
+    end
+end
+func UpdateProps(dt)
+    foreach (var e in props)
+        if (e.live) then
+            e.y+=speed*dt
+            if (e.y>265) then e.live=false
+            elsif (jumpTime<=0 and Touch(px,py,e.x,e.y,15,14)) then
+                if (e.kind==0) then
+                    jumpTime=1.05 Award(100) Tell("JUMP +100") Effect(4)
+                else DamagePlayer() Burst(e.x,e.y) end
+                e.live=false
+            end
+        end
+    end
+    foreach (var e in drops)
+        if (e.live) then
+            e.age+=dt e.y+=speed*.65*dt
+            if (e.y>256) then e.live=false
+            elsif (Touch(px,py,e.x,e.y,16,20)) then
+                e.live=false Effect(2)
+                if (e.kind==0) then fuel=Clamp(fuel+38,0,100) Tell("FUEL +38")
+                elsif (e.kind==1) then weapon=Clamp(weapon+1,1,3) Tell("WEAPON UP")
+                else shield=10.0 Tell("SHIELD ON") end
+                Award(100)
+            end
+        end
+    end
+end
+func UpdateBoss(dt)
+    bossAge+=dt bossTimer-=dt
+    by=Clamp(by+40*dt,-40,62)
+    bx=160+Math.sin(bossAge*.85)*(43+stage*4)
+    if (bossTimer<=0 and by>35) then
+        EnemyShot(bx-13,by+26,-22,125+stage*12)
+        EnemyShot(bx+13,by+26,22,125+stage*12)
+        if (bossHP<bossMax/2) then EnemyShot(bx,by+26,(px-bx)*.45,155) end
+        bossTimer=1.1-stage*.12
+    end
+    if (Touch(px,py,bx,by,25,38)) then DamagePlayer() end
+end
+func Tick(dt)
+    if (paused) then return end
+    stateTime+=dt
+    noticeTime=Clamp(noticeTime-dt,0,3)
+    flash=Clamp(flash-dt,0,1)
+    foreach (var e in fx)
+        if (e.live) then e.age+=dt e.y+=speed*dt*.3 if (e.age>.42) then e.live=false end end
+    end
+    if (state==MODE.TITLE) then
+        cameraY=3856-int(stateTime*45)%256
+        room.scene.setCamera(0,cameraY)
+        if (stateTime>10) then autoPilot=true NewRun() end
+        return
+    end
+    if (state==MODE.CLEAR) then
+        if (stateTime>3.0) then
+            if (stage<3) then lives=Clamp(lives+1,1,5) BeginStage(stage+1)
+            else state=MODE.WON stateTime=0.0 Track("Music/Ignition.jmu",true) end
+        end
+        return
+    end
+    if (state==MODE.LOST or state==MODE.WON) then
+        if (autoPilot and stateTime>6) then NewRun() end
+        return
+    end
+    elapsed+=dt
+    fireWait=Clamp(fireWait-dt,0,1)
+    invulnerable=Clamp(invulnerable-dt,0,3)
+    jumpTime=Clamp(jumpTime-dt,0,2)
+    shield=Clamp(shield-dt,0,12)
+    speed=Clamp(88+stage*8+elapsed*.7,90,145)
+    if (jumpTime<=0 and (not RoadAt(px-6,py) or not RoadAt(px+6,py))) then
+        speed*=.62 offroad+=dt
+        if (offroad>1.5) then DamagePlayer() offroad=0.0 end
+    else offroad=0.0 end
+    travel+=speed*dt
+    if (not bossLive and travel>=3328) then StartBoss() end
+    if (bossLive) then cameraY=528-(int(travel-3328)%256)
+    else cameraY=3856-travel end
+    room.scene.setCamera(0,cameraY)
+    fuel-=dt*1.7
+    if (fuel<=0) then fuel=0 DamagePlayer() end
+    PlayerInput(dt)
+    if (not bossLive) then
+        spawnTimer-=dt propTimer-=dt
+        if (spawnTimer<=0) then
+            var kind=spawnIndex%5
+            SpawnCar(kind,(spawnIndex*7)%4)
+            spawnIndex++ spawnTimer=1.65-stage*.15
+        end
+        if (propTimer<=0) then
+            SpawnProp(0,LaneX(spawnIndex%4,0),-30)
+            SpawnProp(1,LaneX((spawnIndex+2)%4,0),-75)
+            propTimer=9.5
+        end
+    end
+    dropTimer-=dt
+    if (dropTimer<=0) then
+        var kind=0
+        if (spawnIndex%3==1 and fuel>55) then kind=1 end
+        if (spawnIndex%3==2 and fuel>55) then kind=2 end
+        Pickup(LaneX((spawnIndex+1)%4,0),-18,kind)
+        dropTimer=7.5
+    end
+    UpdateTraffic(dt) UpdateProps(dt) UpdateProjectiles(dt)
+    if (bossLive and state==MODE.PLAY) then UpdateBoss(dt) end
+end
+func Paint(index,x,y,frame)
+    var s=art[index]
+    s.x=int(x) s.y=int(y) s.frame=frame
+    draw.sprite(s)
+end
+func Label(x,y,message,color)
+    draw.color=color draw.text(x,y,message)
+end
+func Panel(x,y,w,h)
+    draw.color=INK draw.rect(x,y,w,h,true)
+    draw.color=0x456676 draw.rect(x,y,w,h,false)
+    draw.color=GOLD draw.line(x,y,x+30,y)
+end
+func Scenery()
+    draw.cls(INK)
+    draw.scene(room.scene)
+    for (var i=0;i<6;i++)
+        var y=(i*73+int(4096-cameraY))%420-55
+        var x=35
+        if (i%2==1) then x=284 end
+        if (stage==1) then Paint(8,x,y,0)
+        elsif (stage==2) then Paint(9,x,y,0)
+        else
+            draw.color=0x172D3F draw.rect(x-15,y-13,31,35,true)
+            draw.color=0x628391 draw.rect(x-17,y-16,30,32,true)
+            draw.color=0x9EB4A4 draw.line(x-16,y-15,x+11,y-15)
+            draw.color=0x2A4356 draw.rect(x-12,y-8,20,15,true)
+            draw.color=0x8BABB3
+            for (var k=0;k<4;k++) draw.line(x-11,y-6+k*3,x+6,y-6+k*3) end
+        end
+    end
+end
+func HUD()
+    draw.color=INK draw.rect(0,0,320,17,true) draw.rect(0,222,320,18,true)
+    draw.color=0x476B76 draw.line(0,17,319,17) draw.line(0,222,319,222)
+    Label(5,4,"1UP "+Str(score),WHITE)
+    Label(105,4,"HI "+Str(best),GOLD)
+    Label(212,4,"LIFE",AQUA)
+    for (var i=0;i<5;i++)
+        draw.color=0x263D4A
+        if (i<lives) then draw.color=AQUA end
+        draw.rect(245+i*14,4,10,8,true)
+    end
+    Label(5,227,"FUEL",GOLD)
+    draw.color=0x334956 draw.rect(34,229,58,5,true)
+    draw.color=AQUA
+    if (fuel<25) then draw.color=RED end
+    draw.rect(35,230,int(fuel*.56),3,true)
+    Label(100,227,Str(int(speed*1.7))+" KM/H",WHITE)
+    Label(173,227,"GUN "+Str(weapon),GOLD)
+    Label(222,227,"0"+Str(stage),AQUA)
+    if (autoPilot) then Label(270,227,"DEMO",GOLD) else Label(270,227,"JARU",AQUA) end
+    if (bossLive) then
+        draw.color=INK draw.rect(98,20,124,14,true)
+        Label(102,23,"ROADBLOCK",GOLD)
+        draw.color=0x4B3541 draw.rect(178,24,38,4,true)
+        draw.color=RED draw.rect(178,24,int(38*bossHP/bossMax),4,true)
+    end
+end
+func DrawCars()
+    foreach (var e in props)
+        if (e.live) then
+            if (e.kind==0) then Paint(7,e.x,e.y,0) else Paint(10,e.x,e.y,0) end
+        end
+    end
+    foreach (var e in traffic)
+        if (e.live) then
+            draw.color=0x101923 draw.rect(int(e.x)-6,int(e.y)-9,16,29,true)
+            Paint(e.kind+1,e.x,e.y,0)
+        end
+    end
+    foreach (var e in drops)
+        if (e.live) then
+            draw.color=GOLD
+            if (int(e.age*6)%2==0) then draw.rect(int(e.x)-11,int(e.y)-12,22,24,false) end
+            Paint(11+e.kind,e.x,e.y,0)
+        end
+    end
+    if (bossLive) then Paint(6,bx,by,0) end
+    foreach (var e in shots)
+        if (e.live) then
+            draw.color=GOLD draw.rect(int(e.x)-1,int(e.y),3,8,true)
+            draw.color=WHITE draw.rect(int(e.x),int(e.y),1,5,true)
+        end
+    end
+    foreach (var e in danger)
+        if (e.live) then
+            draw.color=RED draw.rect(int(e.x)-2,int(e.y)-3,5,7,true)
+            draw.color=GOLD draw.rect(int(e.x)-1,int(e.y)-2,3,3,true)
+        end
+    end
+    if (state==MODE.PLAY or state==MODE.CLEAR) then
+        var lift=0.0
+        if (jumpTime>0) then lift=Math.sin(jumpTime/1.05*3.14159)*24 end
+        draw.color=0x0F1924 draw.rect(int(px)-6,int(py)-8,16,30,true)
+        if (invulnerable<=0 or int(invulnerable*12)%2==0) then
+            Paint(0,px,py-lift,0)
+            if (shield>0) then draw.color=AQUA draw.circle(int(px),int(py-lift),20,false) end
+            if (fireWait>.12) then
+                draw.color=GOLD draw.rect(int(px)-5,int(py)-20,3,5,true)
+                if (weapon>1) then draw.rect(int(px)+3,int(py)-20,3,5,true) end
+            end
+        end
+    end
+    foreach (var e in fx)
+        if (e.live) then Paint(14,e.x,e.y,int(e.age/.21)%2) end
+    end
+    HUD()
+    if (noticeTime>0) then Panel(66,37,188,15) Label(74,40,notice,GOLD) end
+    if (flash>0) then draw.color=RED draw.rect(1,18,318,203,false) end
+end
+// Code-native pixel lettering, matching the game at native resolution.
+var glyphs=[
+    [17,17,17,31,17,17,17], // H
+    [31,4,4,4,4,4,31],    // I
+    [14,17,16,23,17,17,14], // G
+    [17,17,17,21,21,21,10], // W
+    [14,17,17,31,17,17,17], // A
+    [17,17,10,4,4,4,4], // Y
+    [17,17,17,17,17,17,14], // U
+    [17,25,25,21,19,19,17], // N
+    [31,4,4,4,4,4,4], // T
+    [31,16,16,30,16,16,31], // E
+    [30,17,17,30,20,18,17] // R
+]
+func BigWord(ids,x,y,scale)
+    for (var pass=0;pass<2;pass++)
+    for (var n=0;n<len(ids);n++)
+        for (var row=0;row<7;row++)
+            var bits=glyphs[ids[n]][row]
+            for (var col=0;col<5;col++)
+                if (bits%2==1) then
+                    var xx=x+n*6*scale+(4-col)*scale
+                    var yy=y+row*scale
+                    if (pass==0) then
+                        draw.color=0x733B37 draw.rect(xx+2,yy+2,scale,scale,true)
+                    else
+                        draw.color=WHITE
+                        if (row>2) then draw.color=GOLD end
+                        if (row>4) then draw.color=0xDF7647 end
+                        draw.rect(xx,yy,scale,scale,true)
+                    end
+                end
+                bits=int(bits/2)
+            end
+        end
+    end
+    end
+end
+func Title()
+    Paint(1,110,190,0) Paint(4,205,45,0) Paint(0,161,172,0)
+    Panel(36,48,248,96)
+    Label(66,56,"JARU / ROAD COMBAT ARCADE",AQUA)
+    BigWord([0,1,2,0,3,4,5],57,73,5)
+    BigWord([0,6,7,8,9,10],89,115,3)
+    if (int(stateTime*2)%2==0) then
+        Panel(72,193,176,17)
+        if (windows) then Label(91,198,"ENTER / START ENGINE",WHITE)
+        else Label(88,198,"FIRE / START ENGINE",WHITE) end
+    end
+    draw.color=INK draw.rect(0,0,320,18,true) draw.rect(0,222,320,18,true)
+    Label(8,5,"HI "+Str(best),GOLD) Label(191,5,"3 LIVES / 1 CAR",AQUA)
+    if (windows) then Label(12,228,"ARROWS MOVE  Z FIRE  D DEMO  P PAUSE",WHITE)
+    else Label(19,228,"LEFT / RIGHT / FIRE - RAMPS JUMP",WHITE) end
+end
+func Render()
+    Scenery()
+    if (state==MODE.TITLE) then Title() return end
+    DrawCars()
+    if (paused) then
+        Panel(88,92,144,51) Label(124,104,"PAUSED",GOLD) Label(111,125,"P TO RESUME",WHITE)
+    elsif (state==MODE.PLAY and elapsed<2.3) then
+        Panel(70,85,180,49) Label(86,97,"STAGE 0"+Str(stage),GOLD) Label(86,115,stageNames[stage-1],WHITE)
+    elsif (state==MODE.CLEAR) then
+        Panel(64,84,192,62) Label(93,96,"ROADBLOCK CLEARED",GOLD) Label(89,118,"SCORE "+Str(score),WHITE)
+    elsif (state==MODE.LOST or state==MODE.WON) then
+        Panel(40,66,240,117)
+        if (state==MODE.WON) then Label(87,82,"HIGHWAY SECURED",GOLD)
+        else Label(114,82,"GAME OVER",RED) end
+        Label(83,108,"SCORE "+Str(score),WHITE) Label(83,128,"BEST  "+Str(best),AQUA)
+        if (windows) then Label(73,160,"ENTER / DRIVE AGAIN",WHITE)
+        else Label(75,160,"FIRE / DRIVE AGAIN",WHITE) end
+    end
+end
+func HandleInput()
+    GamepadUpdate()
+    Input.update()
+    if (windows or gamepad!=nil) then
+        if (Input.justPressed(KEY.QUIT)) then quit=true end
+        if (Input.justPressed(KEY.PAUSE) and state==MODE.PLAY) then paused=not paused end
+        if (Input.justPressed(KEY.DEMO)) then
+            autoPilot=not autoPilot
+            if (state!=MODE.PLAY) then NewRun() end
+        end
+    end
+    var start=Input.justPressed(KEY.FIRE)
+    if ((windows or gamepad!=nil) and Input.justPressed(KEY.START)) then start=true end
+    if (start and (state==MODE.TITLE or state==MODE.LOST or state==MODE.WON)) then autoPilot=false NewRun()
+    elsif (state==MODE.PLAY and autoPilot and (Input.justPressed(KEY.LEFT) or Input.justPressed(KEY.RIGHT) or start)) then
+        autoPilot=false Tell("PLAYER CONTROL")
+    end
+end
+
+// ENTRY POINT -- verification imports only declarations above this line.
+Initialize()
+// The VM keeps the pace: Display.update() waits until the next 1/30 s frame is
+// due, and Display.dt is the length of the previous frame, in microseconds.
+Display.fps=30
+fpsSince=clock()
+while (not quit)
+    var frameStart=clock()
+    var dt=Clamp(Display.dt,0.001,0.06)
+    HandleInput() Tick(dt) Render() Display.update()
+    fpsFrames++
+    if (frameStart-fpsSince>=5000) then
+        println("PERF fps=",fpsFrames*1000.0/(frameStart-fpsSince)," heap=",memUse()," free=",memFree())
+        fpsFrames=0 fpsSince=frameStart
+    end
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

@@ -1,0 +1,2140 @@
+// =================================================================
+// JaruHardest - a tribute to Freddy Hardest (Dinamic, 1987), part
+//               one: the surface of the moon Ternat.
+// Created: 2026-08-09
+// Author : Jon Otero (with Claude)
+// Version: 0.1.0
+//
+// Freddy crash-lands on Ternat and has to cross the surface on foot
+// to the entrance of the enemy base KALDAR, which is where part two
+// of the original would begin.
+//
+// THE TWO WEAPONS SPLIT THE WORK BY HEIGHT, and all the mechanics follow:
+//
+//   kick    sweeps Freddy's UPPER half -> koptos and ovoidoides
+//   laser   fires at ground level, and ONLY crouched -> hormigoides and
+//           snakkers, the ones that slip under the kick
+//   vigias  fly above both... until Freddy JUMPS, and
+//           then the kick band rises with him: the flying kick
+//           of the original is not coded separately, it just falls out
+//           of the band being relative to the character
+//
+// Crouching also shrinks the hitbox, so a vigia flies over
+// without touching you. That is the other way out, and the one that costs no time.
+//
+// Controls (Windows) : ARROWS move, DOWN crouch, Z kick,
+//                      X jump (the longer you hold it, the higher),
+//                      C laser (crouched only), D demo on/off,
+//                      R restart
+// Controls (JaruCade gamepad): joystick move (down crouch, up/down
+//                      climb in the base), A kick, B jump, Y laser
+//                      (crouched) or punch (base), X use (base),
+//                      Select demo on/off
+// Boards w/o buttons : permanent demo mode (GPIO 34-39 have no
+//                      pull-up, and with no button wired they read as pressed)
+//
+// The level is a tilemap on a GridMap and the characters are
+// sprites. Collision against the map is resolved by the engine with
+// hitsGrid on the CELL map, which is separate from the drawing map; the
+// gravity is our own.
+//
+// The board's audio is configured by the firmware from the device
+// profile: no codec is started here (see InitSound).
+// =================================================================
+
+use Display, Input, Sound, Sprite, Bitmap, GridMap, Scene, GC
+use I2C
+
+var draw = Display.draw
+
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "JaruHardest_Tiles.aru"
+import "JaruHardest_Level.aru"
+import "JaruHardest_BaseTiles.aru"
+import "JaruHardest_Base.aru"
+import "JaruHardest_Phase2.aru"
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+
+enum ACTION
+    LEFT, RIGHT, UP, JUMP, CROUCH, KICK, PUNCH, FIRE, USE, DEMO, RESTART
+end
+
+enum DIR
+    LEFT, RIGHT
+end
+
+// Game states.
+enum GS
+    TITLE, PLAY, DEAD, OVER, WIN
+end
+
+// What an autopilot route point can ask for.
+enum SACT
+    FACE_R, FACE_L, JUMP, WAIT
+end
+
+// --- screen and world --------------------------------------------
+const SCREEN_W = 320
+const SCREEN_H = 240
+const VIEW_W = 320
+const VIEW_H = 240
+
+const WORLD_W = MAP_COLS * TILE          // 3840 px
+const WORLD_H = MAP_ROWS * TILE          // 208 px
+const HUD_Y = WORLD_H                    // the HUD lives below the map
+
+// Game pacing: RITMO_FPS logic steps per second, on every
+// platform. The VM handles it with Display.fps: Display.update() waits until
+// the next step is due and returns how many are due; if the board cannot
+// draw in time, the main loop runs the missing steps without drawing. The
+// physics is per step and is tuned for BASE_FPS steps per second with
+// speedScale 1: at RITMO_FPS, each step is BASE_FPS / RITMO_FPS times
+// longer (speedScale, in SetupSpeed), so the game runs at the same
+// speed. There used to be a pause(16) on Windows only (about 53 frames per
+// second) and, on the boards, a fixed speed scale (speedScale)
+// calibrated for the fps they reached.
+const BASE_FPS = 50
+const RITMO_FPS = 30
+
+// --- physics ------------------------------------------------------
+// Measured with these numbers at 60 fps: a full jump rises 56.5 px
+// (3.5 cells) and reaches 72.9 px on flat ground. The whole level is cut
+// to those two figures, so changing them means rechecking the chasms
+// one by one.
+const GRAVITY = 0.34
+const PLAYER_SPEED = 2.0
+const JUMP_SPEED = -6.2
+// Releasing the jump button cuts whatever upward speed is
+// left: so the jump gets higher the longer it is held, as in the
+// original. It cuts instead of accumulating thrust because the RELEASE
+// edge is reliable and the held-press one is not.
+const JUMP_CUT = 0.40
+const MAX_FALL_SPEED = 7.0
+
+const PLAYER_HALF_W = 6
+const PLAYER_HALF_H = 14
+// When crouching, the hitbox shrinks to the lower half. The box
+// against the MAP does not change: this level has no low ceilings, and having
+// two colliders for an effect nobody sees is not worth it.
+const CROUCH_HALF_H = 8
+
+// Kick band, in coordinates relative to Freddy's center.
+// It goes from the head to the navel: it does not reach lower, and that is what
+// saves the low foes.
+const KICK_TOP = -14
+const KICK_BOTTOM = 2
+const KICK_REACH = 20                    // how far the foot sticks out in front
+const KICK_MS = 260                      // how long the whole pose lasts
+const KICK_HIT_FROM = 70                 // window in which it hits (ms)
+const KICK_HIT_TO = 200
+const KICK_COOLDOWN_MS = 320
+
+// Laser: fired from the gun barrel, which is 8 px above the ground when crouching.
+const LASER_SPEED = 5.2
+const LASER_COOLDOWN_MS = 380
+const LASER_Y_OFF = 6                    // above the center of crouching Freddy
+const LASER_HALF_W = 7
+const LASER_HALF_H = 3
+const MAX_LASERS = 3
+
+// --- energy and lives --------------------------------------------
+const START_LIVES = 3
+const MAX_ENERGY = 100
+const TOUCH_DAMAGE = 18                  // what touching a foe takes away
+const TOUCH_INVULN_MS = 900              // blinking after being hit
+const HIT_PUSHBACK = 3.2                 // knockback when hit
+
+// --- foes ---------------------------------------------------------
+// Half box of each one. The HEIGHT is the mechanic, not a drawing
+// detail: if a hormigoide grew to 14 the kick would kill it and the
+// crater section would no longer teach anything.
+const OVO_HALF_W = 9
+const OVO_HALF_H = 9
+const KOP_HALF_W = 8
+const KOP_HALF_H = 13
+const HOR_HALF_W = 10
+const HOR_HALF_H = 6
+const SNA_HALF_W = 11
+const SNA_HALF_H = 6
+const VIG_HALF_W = 10
+const VIG_HALF_H = 7
+
+const OVO_SPEED = 0.85
+const KOP_SPEED = 0.75
+const HOR_SPEED = 1.45
+const SNA_SPEED = 0.70
+const VIG_SPEED = 1.30
+
+const OVO_HOP_MS = 1100                  // how often it hops
+const OVO_HOP_SPEED = -3.6
+const VIG_RANGE = 96                     // vigia's back-and-forth around its origin
+const VIG_BOB = 6                        // bobbing amplitude (px)
+
+const FOE_DEATH_MS = 320                 // how long the explosion lasts
+
+// How long the title screen lasts before the demo starts by itself. On a board
+// without buttons nobody will dismiss it, so it cannot last forever.
+const TITLE_MS = 8000
+
+// --- autopilot ---------------------------------------------------
+const STUCK_MS = 2500                   // not advancing 24 px = stuck
+const COMBAT_MUTE_MS = 1500              // time without stopping to fight
+const UNSTICK_MS = 350                   // backing off to get unstuck from a wall
+// Short jump to climb a one-cell step. With full thrust the
+// jump reaches 73 px, and from the lip of a crater that drops Freddy INSIDE:
+// the step has to be climbed with just enough. With this cut it rises 22 px
+// --plenty for the step's 16-- and covers the HOP_REACH below, which is what
+// is checked to know whether there is somewhere to land.
+const HOP_CUT = 0.62
+const HOP_REACH = 44
+const DUCK_RANGE = 78                    // vigia at this distance: crouch
+const LASER_RANGE = 120                  // low foe within range
+const AUTO_SIGHT_Y = 70                  // vertical band taken into account
+
+const PTS_OVOIDOIDE = 150
+const PTS_KOPTO = 200
+const PTS_HORMIGOIDE = 100
+const PTS_SNAKKER = 120
+
+// --- audio --------------------------------------------------------
+const MASTER_VOLUME_WIN32 = 120
+const MASTER_VOLUME_ESP = 5              // boards (direct I2S, no codec gain): quiet
+const MUSIC_VOLUME_WIN32 = 95
+const MUSIC_VOLUME_ESP = 110
+const SFX_CH = 2
+const SFX_PRIORITY = 30
+const SFX_WAVE_SQUARE = 0
+
+// Three pieces: the level theme on a loop and two jingles that play only
+// once. The two one-shots use loop = false, and that matters more than
+// it seems: the safety net that restarts music that has stopped has to
+// tell them apart, or it would restart them as soon as they end.
+const MUSIC_PATH = "Music/Ternat.jmu"
+const DIE_MUSIC_PATH = "Music/Down.jmu"
+const CLEAR_MUSIC_PATH = "Music/Kaldar.jmu"
+const DIE_MUSIC_MS = 3900                // Down  : 32 rows x 4 x 30 ms
+const CLEAR_MUSIC_MS = 7800              // Kaldar: 64 rows x 4 x 30 ms
+
+// Music player state: 0 = gameplay loop, 1 = a one-shot jingle is playing and
+// the loop resumes when it ends, 2 = a one-shot jingle is playing and is left to die out.
+const MM_LOOP = 0
+const MM_BACK = 1
+const MM_END = 2
+
+// --- access code -------------------------------------------------
+// In the original, part one ended by giving the code that part two
+// asked for. There is no part two here yet, so the code is
+// the nod: it is shown on entering the door. It is a list of digits
+// rather than a string because it is drawn with the seven-segment digits
+// of the score display, which already take numbers.
+var ACCESS_CODE = [4, 2, 7, 1]
+
+// --- asset paths -------------------------------------------------
+const TILESET_PATH = "Images/Tiles.bmp"
+const MAP_PATH = "Maps/Fase01_tiles.gmap"
+const COLL_PATH = "Maps/Fase01_cells.gmap"
+
+// --- effective physics per frame (set by SetupSpeed) --------------
+var speedScale = 1.0
+var gravity = GRAVITY
+var playerSpeed = PLAYER_SPEED
+var jumpSpeed = JUMP_SPEED
+var maxFallSpeed = MAX_FALL_SPEED
+var laserSpeed = LASER_SPEED
+var ovoSpeed = OVO_SPEED
+var kopSpeed = KOP_SPEED
+var horSpeed = HOR_SPEED
+var snaSpeed = SNA_SPEED
+var vigSpeed = VIG_SPEED
+var ovoHopSpeed = OVO_HOP_SPEED
+var hitPushback = HIT_PUSHBACK
+
+// --- state --------------------------------------------------------
+var soundOk = false
+var musicOk = false
+var musicMode = MM_LOOP
+var jingleUntil = 0                      // when the jingle is expected to end
+var hasInput = true                      // false on boards without buttons
+var demo = true                          // starts in attract mode
+var gameState = GS.TITLE
+var stateUntil = 0
+
+// Which part we are in. The surface is 1 and the base 2; the main loop
+// only checks this to know who gets the frame, and the asset handover
+// hangs off the change.
+var phase = 1
+
+var lives = START_LIVES
+var energy = MAX_ENERGY
+var score = 0
+
+// Dimensions of the CURRENT map. They are variables, not constants, because the two
+// parts have different boards: the surface is a 240x13 map that
+// scrolls, and the base is made of fixed-screen 20x13 rooms. The collision
+// helpers further down read these, so they work for both untouched.
+var mapCols = MAP_COLS
+var mapRows = MAP_ROWS
+var worldW = WORLD_W
+
+var mapGrid = nil                        // the drawing
+var collGrid = nil                       // the collision cells
+var tileset = nil
+var scene = nil
+// Physics-only scene: it is never drawn. It holds the collision
+// BODIES so that physScene.update(), called at the start of each
+// frame, refreshes their prevX/prevY. hitsGrid works by SWEEPING: if
+// the previous position does not follow the last frame, it reports ghost tiles along
+// the whole path.
+var physScene = nil
+
+var player = nil
+var foes = nil
+var lasers = nil
+var camX = 0
+
+// Sprite templates: each graphic is loaded ONCE and each instance
+// clones it with Sprite.new(), which shares the frames in memory instead
+// of duplicating them per object.
+var foeTpl = nil                         // per foe type
+var laserTpl = nil
+var boomTpl = nil
+var lifeIcon = nil
+var freddyIcon = nil                     // Freddy standing still, for the title
+
+// Star parallax. Generated once and drawn at a quarter of the
+// camera speed; cheaper and nicer than spending tileset cells on
+// a starry sky, which would have no depth anyway.
+const N_STARS = 44
+var starX = nil
+var starY = nil
+var starC = nil
+
+func Clamp(value, minValue, maxValue)
+    if (value < minValue) then return minValue end
+    if (value > maxValue) then return maxValue end
+    return value
+end
+
+func Flip(dir)
+    return dir == DIR.RIGHT ? DIR.LEFT : DIR.RIGHT
+end
+
+// ----------------------------------------------------------------
+// System startup
+// ----------------------------------------------------------------
+
+func SetupInput()
+    if (platform() != HW_WIN32) then
+        // On a board no push buttons are mapped. The Waveshare S3 2.8" has
+        // none, and GPIO 34-39 on the ESP32 have no internal pull-up, so
+        // mapping them would make the game read "everything pressed"
+        // forever. And outside Windows Input.map() takes a pin, not the
+        // name of a key: with the ones below the P4 would not boot. With no
+        // input, the demo plays itself and there is no way out of
+        // it, which is exactly what you want in a shop window.
+        hasInput = false
+        demo = true
+        return
+    end
+
+    Input.map(ACTION.LEFT, "LEFT")
+    Input.map(ACTION.RIGHT, "RIGHT")
+    Input.map(ACTION.UP, "UP")
+    Input.map(ACTION.CROUCH, "DOWN")
+    Input.map(ACTION.JUMP, "X")
+    Input.map(ACTION.KICK, "Z")
+    Input.map(ACTION.PUNCH, "A")
+    Input.map(ACTION.FIRE, "C")
+    Input.map(ACTION.USE, "S")
+    Input.map(ACTION.DEMO, "D")
+    Input.map(ACTION.RESTART, "R")
+end
+
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// there and binds it to the game's actions; on any other board, or with no gamepad
+// plugged in, it returns nil and the game keeps its keys or its permanent demo.
+// Called once, AFTER SetupInput (Input.map clears what the gamepad pushed).
+// One gamepad source per action: Y feeds two actions, which is fine, because
+// the laser only fires crouched and the punch only standing.
+// R (restart) is left unbound: in the base it restarts the surface level,
+// whose objects are already freed.
+var gamepad = nil
+
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(ACTION.LEFT, ACTION.RIGHT, ACTION.UP, ACTION.CROUCH, 200)
+    gp.bind(ACTION.KICK, gp.BTN_A)
+    gp.bind(ACTION.JUMP, gp.BTN_B)
+    gp.bind(ACTION.USE, gp.BTN_X)          // base: terminal, battery, cargo lift, ship
+    gp.bind(ACTION.FIRE, gp.BTN_Y)         // laser, crouched...
+    gp.bind(ACTION.PUNCH, gp.BTN_Y)        // ...or punch, standing (base)
+    gp.bind(ACTION.DEMO, gp.BTN_SELECT)
+    println("Gamepad ready")
+    return gp
+end
+
+// Once per frame, before reading Input.
+func GamepadUpdate()
+    if (gamepad != nil) then gamepad.update() end
+end
+
+func SetupSpeed()
+    // Steps of BASE_FPS / RITMO_FPS (5/3) on every platform: see
+    // RITMO_FPS.
+    speedScale = BASE_FPS * 1.0 / RITMO_FPS
+
+    playerSpeed = PLAYER_SPEED * speedScale
+    laserSpeed = LASER_SPEED * speedScale
+    ovoSpeed = OVO_SPEED * speedScale
+    kopSpeed = KOP_SPEED * speedScale
+    horSpeed = HOR_SPEED * speedScale
+    snaSpeed = SNA_SPEED * speedScale
+    vigSpeed = VIG_SPEED * speedScale
+    maxFallSpeed = MAX_FALL_SPEED * speedScale
+    hitPushback = HIT_PUSHBACK * speedScale
+    gravity = GRAVITY * speedScale * speedScale
+    // Half-gravity correction (leapfrog): with it the parabola
+    // measures the same IN PIXELS with any speedScale. With 1 these are the
+    // numbers the game was played with on Windows, to which the level
+    // is cut.
+    jumpSpeed = JUMP_SPEED * speedScale - gravity / 2
+    ovoHopSpeed = OVO_HOP_SPEED * speedScale - gravity / 2
+end
+
+func InitScreen()
+    Display.viewWidth = VIEW_W
+    Display.viewHeight = VIEW_H
+    Display.open(SCREEN_W, SCREEN_H)
+    draw.colorBG = 0x000000               // the sky of Ternat is black
+    Display.autoClear = true
+    Display.showBG = false
+    Display.mode(2)
+    Display.update()
+end
+
+// The Waveshare S3 2.8" outputs audio through a direct I2S amplifier
+// that the firmware already sets up from the device profile:
+// NO codec is started here. Doing so ties the game to one specific
+// board and leaves it silent on all the others.
+func InitSound()
+    soundOk = Sound.init()
+    println(">>> Sound init: ", soundOk)
+    if (not soundOk) then return end
+
+    // Board volume on all of them, not just the ESP32 and the S3: on the P4
+    // it played at the Windows one.
+    if (platform() != HW_WIN32) then
+        Sound.setMasterVolume(MASTER_VOLUME_ESP)
+    else
+        Sound.setMasterVolume(MASTER_VOLUME_WIN32)
+    end
+    Sound.stopAll()
+end
+
+// Music volume for the current profile. It has its own function because
+// it must be called AFTER every playMusic and not once at startup:
+// starting a song resets the music volume to the one in its
+// header, so setting it beforehand is useless.
+func ApplyMusicVolume()
+    if (platform() != HW_WIN32) then
+        Sound.setMusicVolume(MUSIC_VOLUME_ESP)
+    else
+        Sound.setMusicVolume(MUSIC_VOLUME_WIN32)
+    end
+end
+
+func StartMusic()
+    if (not soundOk) then return false end
+
+    Sound.stopMusic()
+    Sound.unloadMusic()
+
+    // Called right after loading the surface, with internal RAM full
+    // of loading garbage: on the S3, without collecting, LittleFS sometimes could not
+    // read the .jmu and there was no music.
+    GC.collect()
+    if (not Sound.loadMusic(MUSIC_PATH)) then
+        println(">>> cannot load the music: ", MUSIC_PATH)
+        return false
+    end
+    if (not Sound.playMusic(true)) then
+        println(">>> cannot start the music: ", MUSIC_PATH)
+        Sound.unloadMusic()
+        return false
+    end
+    ApplyMusicVolume()
+    musicMode = MM_LOOP
+    return true
+end
+
+// Takes the only music slot to play a one-shot jingle (loop =
+// false). Returns false if the .jmu is missing, so the caller can
+// fall back to a sound effect and leave the loop alone.
+func PlayMusicOnce(path, mode, durMs)
+    if (not soundOk) then return false end
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    if (not Sound.loadMusic(path)) then
+        println(">>> cannot load the jingle: ", path)
+        return false
+    end
+    if (not Sound.playMusic(false)) then
+        Sound.unloadMusic()
+        return false
+    end
+    ApplyMusicVolume()
+    musicMode = mode
+    jingleUntil = clock() + durMs
+    return true
+end
+
+// ----------------------------------------------------------------
+// Sound effects (short and timed, they stop by themselves)
+// ----------------------------------------------------------------
+
+func SfxJump()
+    if (not soundOk) then return end
+    Sound.tone(SFX_CH, 320, 90, SFX_WAVE_SQUARE, 110, SFX_PRIORITY)
+    Sound.slideFreq(SFX_CH, 780, 110)
+end
+
+// Sound.noise is (volume, period, MODE, durationMs, priority). The
+// mode goes from 0 to 3 and omitting it shifts the remaining arguments by one:
+// the duration sneaks in as the mode, falls outside the 0..3 range and the whole
+// call fails, so all five are always passed here.
+func SfxKick()
+    if (not soundOk) then return end
+    Sound.noise(90, 40, 0, 70, SFX_PRIORITY)
+end
+
+func SfxLaser()
+    if (not soundOk) then return end
+    Sound.tone(SFX_CH, 1800, 70, SFX_WAVE_SQUARE, 90, SFX_PRIORITY)
+    Sound.slideFreq(SFX_CH, 420, 90)
+end
+
+func SfxFoeDies()
+    if (not soundOk) then return end
+    Sound.tone(SFX_CH, 260, 110, SFX_WAVE_SQUARE, 150, SFX_PRIORITY)
+    Sound.slideFreq(SFX_CH, 70, 150)
+    Sound.noise(140, 24, 0, 150, SFX_PRIORITY)
+end
+
+func SfxHurt()
+    if (not soundOk) then return end
+    Sound.tone(SFX_CH, 620, 120, SFX_WAVE_SQUARE, 180, SFX_PRIORITY)
+    Sound.slideFreq(SFX_CH, 180, 180)
+end
+
+func SfxDie()
+    if (not soundOk) then return end
+    Sound.tone(SFX_CH, 700, 200, SFX_WAVE_SQUARE, 700, SFX_PRIORITY)
+    Sound.slideFreq(SFX_CH, 60, 700)
+    Sound.noise(110, 40, 0, 700, SFX_PRIORITY)
+end
+
+func SfxDoor()
+    if (not soundOk) then return end
+    Sound.tone(SFX_CH, 440, 120, SFX_WAVE_SQUARE, 500, SFX_PRIORITY)
+    Sound.slideFreq(SFX_CH, 1320, 500)
+end
+
+// ----------------------------------------------------------------
+// Level and scene
+// ----------------------------------------------------------------
+func LoadLevel()
+    tileset = Bitmap.load(TILESET_PATH)
+
+    mapGrid = GridMap.load(MAP_PATH)
+    mapGrid.tileset = tileset
+    // Tile 0 is fully transparent. Declaring it empty saves
+    // drawing 256 pixels for every sky cell, which in a 240-column
+    // map with nine rows of air are most of the cells.
+    mapGrid.tEmpty(T_EMPTY_SKY)
+    mapGrid.wrapX = false
+
+    // Collision map: a separate grid with the cell values. It is never
+    // drawn. Keeping it separate from the drawing is what lets
+    // lava be deadly without being solid, and the door be walked through.
+    collGrid = GridMap.load(COLL_PATH)
+    collGrid.solids = [CELL_SOLID]
+    collGrid.platforms = [CELL_ONEWAY]
+
+    scene = Scene.new()
+    scene.setGridMap(mapGrid)
+    scene.physics = false                 // gravity is our own
+
+    physScene = Scene.new()
+    physScene.physics = false
+end
+
+func InitStars()
+    starX = []
+    starY = []
+    starC = []
+    var i = 0
+    while (i < N_STARS)
+        starX.append(random(VIEW_W * 2))
+        starY.append(random(HUD_Y - 40))
+        // Three brightness levels: the dimmest ones give a sense of depth.
+        var b = random(3)
+        if (b == 0) then
+            starC.append(0x404058)
+        elsif (b == 1) then
+            starC.append(0x8890A8)
+        else
+            starC.append(0xE8ECF8)
+        end
+        i++
+    end
+end
+
+// Stars at a quarter of the camera speed. They are drawn BEFORE the scene,
+// so the (transparent) sky cells let them show through.
+func DrawStarfield()
+    var i = 0
+    var shift = (camX / 4) % (VIEW_W * 2)
+    while (i < N_STARS)
+        var sx = starX[i] - shift
+        if (sx < 0) then sx += VIEW_W * 2 end
+        if (sx < VIEW_W) then
+            draw.color = starC[i]
+            draw.setPixel(sx, starY[i])
+        end
+        i++
+    end
+end
+
+// ----------------------------------------------------------------
+// Collision against the map
+// Coordinates in WORLD pixels. Off the map at the sides is
+// treated as wall, and below as empty (falling into a chasm is resolved
+// by looking at Y, not the map). Everything reads collGrid, never the drawing.
+// ----------------------------------------------------------------
+func CellAt(cx, cy)
+    if (cx < 0 or cx >= mapCols) then return CELL_SOLID end
+    if (cy < 0 or cy >= mapRows) then return CELL_EMPTY end
+    return collGrid.get(cx, cy)
+end
+
+func CellSolid(cx, cy)
+    return CellAt(cx, cy) == CELL_SOLID
+end
+
+func CellOneway(cx, cy)
+    return CellAt(cx, cy) == CELL_ONEWAY
+end
+
+func IsSolidPixel(px, py)
+    return CellSolid(px div TILE, py div TILE)
+end
+
+// What is right ahead, and under the front foot, of an entity walking on its own.
+// Returns [wall, floorAhead]. Used by the foes' back-and-forth and the
+// autopilot's emergency walk.
+func ScanAhead(obj, halfW, halfH)
+    var aheadX = obj.x + (obj.facing == DIR.RIGHT ? halfW + 2 : -halfW - 2)
+    var aheadC = aheadX div TILE
+    var footR = (obj.y + halfH + 2) div TILE
+    var wall = IsSolidPixel(aheadX, obj.y) or IsSolidPixel(aheadX, obj.y + halfH - 2)
+    var floor = CellSolid(aheadC, footR) or CellOneway(aheadC, footR)
+    return [wall, floor]
+end
+
+func ApplyGravity(obj)
+    obj.vy += gravity
+    if (obj.vy > maxFallSpeed) then obj.vy = maxFallSpeed end
+end
+
+// Invisible collision body whose rectangle IS the entity's [halfW,
+// halfH] box. The pivot and the collider offset
+// keep the bottom of the collider flush with the bottom of the box, which is what
+// the engine's one-way test reads (it looks at the COLLIDER, not the image).
+// 'bodyH' is the frame height of the template.
+//   collider = [offX, offY, w, h] from the top-left corner.
+func MakeBody(tpl, bodyH, halfW, halfH)
+    var b = Sprite.new(tpl)
+    b.pivot = [halfW, bodyH - halfH]
+    b.collider = [0, bodyH - 2 * halfH, 2 * halfW, 2 * halfH]
+    return b
+end
+
+// Horizontal pass: asks ONLY for solids, because a one-way
+// platform can never stop you sideways.
+//
+// hitsGrid returns [col, row, value, nx, ny] per overlap. A wall
+// spans several rows, so several tiles of the SAME column come back:
+// keep the nearest column in the direction of
+// travel and snap ONLY once. The direction is captured BEFORE touching
+// anything (it cannot depend on obj.vx, which is zeroed on impact) and of
+// all the walls it takes the leftmost one when going right and
+// the opposite when going left. Snapping inside the loop, a second
+// tile seen with vx already zero would take the opposite branch and leave the
+// entity on the other side of the wall, i.e. passing through it.
+func ResolveHorizontal(obj, halfW, halfH)
+    if (obj.vx == 0) then return end
+
+    var movingRight = obj.vx > 0
+
+    obj.x += obj.vx
+    obj.body.x = obj.x
+    obj.body.y = obj.y
+
+    var hits = obj.body.hitsGrid(collGrid, CELL_SOLID)
+    if (hits) then
+        var hit = false
+        var col = 0
+        foreach (var t in hits)
+            if (abs(t[3]) >= abs(t[4])) then
+                if (not hit) then
+                    col = t[0]
+                    hit = true
+                elsif (movingRight and t[0] < col) then
+                    col = t[0]
+                elsif (not movingRight and t[0] > col) then
+                    col = t[0]
+                end
+            end
+        end
+        if (hit) then
+            if (movingRight) then
+                obj.x = col * TILE - halfW - 1
+            else
+                obj.x = (col + 1) * TILE + halfW
+            end
+            obj.vx = 0
+            obj.body.x = obj.x
+        end
+    end
+end
+
+// Vertical pass: asks for solids AND one-ways (single-argument
+// form). The engine only reports a one-way when the body has
+// crossed its top edge from above, so if it reports one it is
+// always a valid landing.
+func ResolveVertical(obj, halfW, halfH)
+    obj.onGround = false
+    obj.y += obj.vy
+    obj.body.x = obj.x
+    obj.body.y = obj.y
+
+    var hits = obj.body.hitsGrid(collGrid)
+    if (hits) then
+        foreach (var t in hits)
+            if (abs(t[4]) > abs(t[3])) then
+                if (t[4] < 0 and (t[2] == CELL_ONEWAY or (t[2] == CELL_SOLID and obj.vy > 0))) then
+                    obj.y = t[1] * TILE - halfH
+                    obj.vy = 0
+                    obj.onGround = true
+                    obj.body.y = obj.y
+                elsif (t[4] > 0 and t[2] == CELL_SOLID and obj.vy < 0) then
+                    obj.y = (t[1] + 1) * TILE + halfH
+                    obj.vy = 0
+                    obj.body.y = obj.y
+                end
+            end
+        end
+    end
+end
+
+// Places a sprite on screen (world - camera) and draws it.
+// Places a sprite on screen (world - camera) and draws it.
+//
+// WATCH THE FACING OF THE ART, which is not the same for everyone:
+//
+//   Freddy       drawn facing RIGHT (the direction the level
+//                advances in), so he is flipped when facing LEFT
+//   the foes     drawn facing LEFT (where they come from),
+//                so they are flipped when moving RIGHT
+//
+// Mixing them up gives no error and is hard to spot: Freddy walked right
+// kicking to the left, with the hitbox --which follows
+// this.facing, not the sprite-- on the correct side. So he killed
+// foes in front of him while kicking the air behind.
+func DrawSprite(spr, x, y, flip)
+    spr.flipX = flip
+    spr.x = x - camX
+    spr.y = y
+    draw.sprite(spr)
+end
+
+// Overlap of two centered boxes.
+func Overlap(ax, ay, ahw, ahh, bx, by, bhw, bhh)
+    return abs(ax - bx) < (ahw + bhw) and abs(ay - by) < (ahh + bhh)
+end
+
+// ----------------------------------------------------------------
+// THE AUTOPILOT ROUTE
+//
+// Points trigger on Freddy's WORLD X, never on a clock.
+// That way the choreography always lands on the same spot of the map however many
+// frames the board drops: a slow frame is made up by the
+// next one, whereas with a clock the jump comes early or
+// late depending on where it runs.
+//
+// Each point is [ x, action, data ]:
+//   FACE_R / FACE_L  sets the walking direction
+//   JUMP             jumps if on the ground (otherwise it stays pending)
+//   WAIT             stands still for 'data' ms
+//
+// COMBAT IS NOT SCRIPTED: AutoCombat() handles it by looking at what
+// is ahead and its height, which is robust against patrolling foes.
+// The route only choreographs the PATH.
+//
+// The X values come from the level geometry. With a 72.9
+// px reach on flat ground, to cross a chasm that starts at g0 and ends at g1
+// you must take off between g1-79 and g0+6; the marks sit halfway through
+// that window, not right at the edge.
+// ----------------------------------------------------------------
+var ROUTE = [
+    [  840, SACT.JUMP,  0 ],    // step in section 2 (rises 32 px)
+    [ 1080, SACT.JUMP,  0 ],    // first chasm     (48 px, x1088..1136)
+    [ 1340, SACT.JUMP,  0 ],    // acid crater     (48 px, x1360..1408)
+    [ 2312, SACT.JUMP,  0 ],    // double chasm, first jump (x2320..2368)
+    [ 2424, SACT.JUMP,  0 ],    // double chasm, second     (x2432..2480)
+    // The ledges of sections 8 and 10 are NOT above the take-off
+    // point but a couple of cells ahead, so they are climbed with a
+    // run-up and not vertically. (There was a "jump straight up" action, the kind
+    // used to climb a staircase of stacked platforms;
+    // here it left Freddy bouncing in place and then slammed
+    // against the plateau wall, which is exactly where the demo got
+    // stuck the first time.)
+    [ 2570, SACT.JUMP,  0 ],    // ledge of section 8 (x2608..2672, y128)
+    [ 2640, SACT.JUMP,  0 ],    // and from the ledge to the plateau (y112)
+    [ 3020, SACT.JUMP,  0 ],    // big crater of section 9 (x3040..3088)
+    [ 3190, SACT.JUMP,  0 ],    // ledge of section 10 (x3232..3296, y128)
+    [ 3250, SACT.JUMP,  0 ],    // and from the ledge to the plateau (x3296, y96)
+    [ 3356, SACT.JUMP,  0 ],    // THE LONG JUMP (80 px while dropping 64)
+    [ 3790, SACT.WAIT,  200 ]   // already inside the door
+]
+
+// ----------------------------------------------------------------
+// FREDDY
+// ----------------------------------------------------------------
+class ObjPlayer
+    def init()
+        // All poses are 32x32 with the feet on row 30, so
+        // they share a pivot and there is no way for Freddy to
+        // jump when the frame changes.
+        this.sprIdle = Sprite.load("Sprites/Freddy_Idle.spr")
+        this.sprWalk = Sprite.load("Sprites/Freddy_Walk.spr")
+        this.sprJump = Sprite.load("Sprites/Freddy_Jump.spr")
+        this.sprCrouch = Sprite.load("Sprites/Freddy_Crouch.spr")
+        this.sprKick = Sprite.load("Sprites/Freddy_Kick.spr")
+        this.sprHit = Sprite.load("Sprites/Freddy_Hit.spr")
+
+        this.setupPose(this.sprIdle, 0)
+        this.setupPose(this.sprWalk, 110)
+        this.setupPose(this.sprJump, 0)
+        this.setupPose(this.sprCrouch, 0)
+        this.setupPose(this.sprKick, 0)
+        this.setupPose(this.sprHit, 0)
+
+        this.body = MakeBody(this.sprIdle, 32, PLAYER_HALF_W, PLAYER_HALF_H)
+        physScene.addSprite(this.body)
+
+        this.reset()
+    end
+
+    // loop ALWAYS stays true: an animation that does not cycle is
+    // deactivated by the engine on its last frame, and an inactive
+    // sprite stops being drawn (Freddy would vanish mid-kick).
+    // Where we pick the frame by hand we set frameRate 0, which also
+    // stops draw.sprite from advancing the frame before drawing.
+    def setupPose(spr, rate)
+        spr.pivot = [14, 16]
+        spr.frameRate = rate
+        spr.loop = true
+    end
+
+    def reset()
+        this.x = START_COL * TILE + TILE / 2
+        this.y = START_ROW * TILE
+        this.vx = 0
+        this.vy = 0
+        this.facing = DIR.RIGHT
+        this.onGround = false
+        this.moving = false
+        this.crouching = false
+        this.kickUntil = 0                // end of the kick pose
+        this.kickReady = 0                // next kick allowed
+        this.kickHits = false             // already hit during this kick
+        this.fireReady = 0
+        this.invulnUntil = 0
+        this.dying = false
+        this.deadDone = false
+        // Edges by hand: Input.justPressed is unreliable if Input is
+        // queried more than once per frame, and here it is queried from
+        // several places.
+        this.prevJump = false
+        this.prevKick = false
+        this.prevFire = false
+        // Autopilot
+        this.routeIdx = 0
+        this.routeWait = 0
+        this.stuckSince = clock()
+        this.stuckX = this.x
+        this.combatMuteUntil = 0
+        this.unstickUntil = 0
+        this.body.x = this.x
+        this.body.y = this.y
+    end
+
+    // Re-arms the stuck watchdog. It must be called on ENTERING gameplay;
+    // doing it in reset() is not enough: the watchdog measures real time and
+    // reset() runs at load time, eight seconds before the title screen gives
+    // way to the game. Without this the watchdog sees eight seconds without progress
+    // as soon as it starts, and the first thing the demo does is an unstick
+    // jump at the spawn point, with Freddy bouncing in the air
+    // before taking a single step.
+    def wake()
+        this.stuckSince = clock()
+        this.stuckX = this.x
+        this.combatMuteUntil = 0
+        this.unstickUntil = 0
+    end
+
+    // EFFECTIVE half box against foes. When crouching it shrinks to the
+    // lower half, which is why a vigia flies over without touching.
+    def hitH()
+        return this.crouching ? CROUCH_HALF_H : PLAYER_HALF_H
+    end
+
+    def hitY()
+        // When crouching the box hugs the floor: the center drops by as much as
+        // it shrank at the top.
+        return this.crouching ? this.y + (PLAYER_HALF_H - CROUCH_HALF_H) : this.y
+    end
+
+    def kicking()
+        return clock() < this.kickUntil
+    end
+
+    // He has been hit. Takes energy, pushes him back and grants a moment of
+    // invulnerability so that a foe stuck to him does not drain the bar in
+    // three frames.
+    def hurt(fromX)
+        if (this.dying or clock() < this.invulnUntil) then return end
+        energy -= TOUCH_DAMAGE
+        this.invulnUntil = clock() + TOUCH_INVULN_MS
+        this.vx = fromX < this.x ? hitPushback : -hitPushback
+        this.vy = -2.4 * speedScale
+        this.onGround = false
+        if (energy <= 0) then
+            energy = 0
+            this.kill()
+        else
+            SfxHurt()
+        end
+    end
+
+    def kill()
+        if (this.dying) then return end
+        this.dying = true
+        this.vx = 0
+        this.vy = -4.0 * speedScale
+        this.crouching = false
+        lives -= 1
+        // With lives to spare the jingle plays and then the loop comes back; on
+        // the last one the music is left to fade into silence, which suits the
+        // GAME OVER screen that follows.
+        if (lives > 0) then
+            if (not PlayMusicOnce(DIE_MUSIC_PATH, MM_BACK, DIE_MUSIC_MS)) then SfxDie() end
+        else
+            if (not PlayMusicOnce(DIE_MUSIC_PATH, MM_END, DIE_MUSIC_MS)) then SfxDie() end
+        end
+    end
+
+    def update()
+        // Dead: rises a little and falls straight down THROUGH everything (no
+        // collision pass) until he drops out the bottom. Then the main
+        // loop decides whether any lives are left.
+        if (this.dying) then
+            ApplyGravity(this)
+            this.y += this.vy
+            this.body.x = this.x
+            this.body.y = this.y
+            if (this.y > WORLD_H + 40) then
+                this.dying = false
+                this.deadDone = true
+            end
+            return
+        end
+
+        this.vx = 0
+        this.moving = false
+
+        if (demo) then
+            this.autoPlay()
+        else
+            this.readInput()
+        end
+
+        ApplyGravity(this)
+        ResolveHorizontal(this, PLAYER_HALF_W, PLAYER_HALF_H)
+        ResolveVertical(this, PLAYER_HALF_W, PLAYER_HALF_H)
+
+        // Fell into the chasm.
+        if (this.y > WORLD_H + 8) then
+            this.kill()
+            return
+        end
+
+        // Lava and door are checked at foot level, not at the
+        // center: brushing the edge of a crater with your head should not
+        // kill, and you walk into the door.
+        var footC = this.x div TILE
+        var footR = (this.y + PLAYER_HALF_H - 2) div TILE
+        var cell = CellAt(footC, footR)
+        if (cell == CELL_LAVA) then
+            this.kill()
+            return
+        end
+        if (cell == CELL_DOOR and gameState == GS.PLAY) then
+            EnterBase()
+        end
+    end
+
+    // ----------------------------------------------------------- human
+    def readInput()
+        var jumpNow = Input.pressed(ACTION.JUMP)
+        var kickNow = Input.pressed(ACTION.KICK)
+        var fireNow = Input.pressed(ACTION.FIRE)
+
+        this.crouching = Input.pressed(ACTION.CROUCH) and this.onGround
+
+        // No walking while crouched: it is the price of being able to shoot, and what
+        // turns every hormigoide into a decision instead of a
+        // formality.
+        if (not this.crouching and not this.kicking()) then
+            if (Input.pressed(ACTION.LEFT)) then
+                this.vx = -playerSpeed
+                this.facing = DIR.LEFT
+                this.moving = true
+            elsif (Input.pressed(ACTION.RIGHT)) then
+                this.vx = playerSpeed
+                this.facing = DIR.RIGHT
+                this.moving = true
+            end
+        end
+
+        if (jumpNow and not this.prevJump and this.onGround and not this.crouching) then
+            this.vy = jumpSpeed
+            this.onGround = false
+            SfxJump()
+        end
+        // Variable-height jump: on RELEASE whatever upward speed is left
+        // gets cut. The release edge is reliable; measuring "how long
+        // it has been held" is not, with irregular frames.
+        if (this.prevJump and not jumpNow and this.vy < 0) then
+            this.vy = this.vy * JUMP_CUT
+        end
+
+        if (kickNow and not this.prevKick) then this.kick() end
+        if (fireNow and not this.prevFire) then this.fire() end
+
+        this.prevJump = jumpNow
+        this.prevKick = kickNow
+        this.prevFire = fireNow
+    end
+
+    def kick()
+        if (this.crouching or this.kicking() or clock() < this.kickReady) then return end
+        this.kickUntil = clock() + KICK_MS
+        this.kickReady = clock() + KICK_MS + KICK_COOLDOWN_MS
+        this.kickHits = false
+        SfxKick()
+    end
+
+    // The laser ONLY fires when crouching. That is the rule that separates the two weapons.
+    def fire()
+        if (not this.crouching) then return end
+        if (clock() < this.fireReady) then return end
+        var dir = this.facing == DIR.RIGHT ? 1 : -1
+        foreach (var l in lasers)
+            if (not l.active) then
+                l.launch(this.x + dir * (PLAYER_HALF_W + 8),
+                         this.y + PLAYER_HALF_H - LASER_Y_OFF - 2, dir)
+                this.fireReady = clock() + LASER_COOLDOWN_MS
+                SfxLaser()
+                return
+            end
+        end
+    end
+
+    // --------------------------------------------------------- autopilot
+    def autoPlay()
+        // Stuck watchdog. It goes HERE and not inside runRoute, which is
+        // where it was: if the blocker was autoCombat --standing put
+        // waiting for a foe that never quite arrives-- runRoute never
+        // got to run and the watchdog never noticed. What gets
+        // cut is the combat, not the route: he stops halting to
+        // fight for a while and gets pushed forward.
+        if (abs(this.x - this.stuckX) > 24) then
+            this.stuckX = this.x
+            this.stuckSince = clock()
+        elsif (clock() - this.stuckSince > STUCK_MS) then
+            this.combatMuteUntil = clock() + COMBAT_MUTE_MS
+            this.unstickUntil = clock() + UNSTICK_MS
+            this.stuckSince = clock()
+            this.stuckX = this.x
+        end
+
+        // Steps are climbed BEFORE checking for a fight. It used to come after
+        // the combat, and a kopto standing right on top of a step left
+        // Freddy stuck to the wall kicking its edge: the combat
+        // blocked the route, the route was the one that jumped, and it never jumped.
+        this.hopStep()
+
+        // Combat takes priority over the route: if something is ahead it is
+        // dealt with before walking on.
+        if (clock() >= this.combatMuteUntil and this.autoCombat()) then return end
+        this.runRoute()
+    end
+
+    // Decides WITH WHAT to kill whatever is ahead, using the same
+    // geometry the human player has to work out by looking.
+    // Returns true if busy and must not advance this frame.
+    def autoCombat()
+        var best = nil
+        var bestDist = 999
+        var bestLow = false
+        var bestFly = false
+
+        // "Low" is decided with the SAME calculation the real kick uses
+        // (UpdateKickHits), not with a hand-written threshold. The first
+        // attempt compared the top of the foe against this.y + KICK_BOTTOM
+        // and was off by ONE pixel exactly with the hormigoide: it was
+        // classified as tall, the autopilot walked up to kick it, the
+        // kick passed over it --which is correct-- and he took the
+        // hit. Five times per game, which is 90 energy.
+        var bandY = this.y + (KICK_TOP + KICK_BOTTOM) / 2
+        var bandHH = (KICK_BOTTOM - KICK_TOP) / 2
+
+        foreach (var f in foes)
+            if (f.vulnerable()) then
+                var dx = f.x - this.x
+                var ahead = this.facing == DIR.RIGHT ? dx >= -8 : dx <= 8
+                var dist = abs(dx)
+                if (ahead and dist < bestDist and abs(f.y - this.y) < AUTO_SIGHT_Y) then
+                    best = f
+                    bestDist = dist
+                    bestFly = f.kind == E_VIGIA
+                    bestLow = abs(bandY - f.drawY()) >= (bandHH + f.halfH)
+                end
+            end
+        end
+
+        if (best == nil) then return false end
+
+        // NO STOPPING TO FIGHT IN THE AIR. The branches below set vx to 0
+        // to stand in front of the foe, and doing that in the middle of a
+        // jump turns it into a vertical fall: the jump over the third
+        // chasm took off fine, an ovoidoide came into range mid-
+        // parabola, Freddy froze in the air, fell on the
+        // near edge and then walked into the chasm with the
+        // route point already used up. While airborne, at most a kick --which
+        // does not touch the velocity-- and carry on.
+        if (not this.onGround) then
+            if (not bestLow and not bestFly and
+                bestDist < KICK_REACH + PLAYER_HALF_W + 10) then
+                this.kick()
+            end
+            return false
+        end
+
+        // A vigia overhead: crouch and let it pass. It is the cheap
+        // way out; the flying kick still gets shown because the vigia
+        // patrols and comes back.
+        if (bestFly) then
+            if (bestDist < DUCK_RANGE) then
+                this.crouching = this.onGround
+                this.vx = 0
+                return true
+            end
+            return false
+        end
+
+        // Low foe: the kick passes over it, so crouch.
+        if (bestLow) then
+            if (bestDist < LASER_RANGE) then
+                this.crouching = this.onGround
+                this.vx = 0
+                if (this.crouching) then this.fire() end
+                return true
+            end
+            return false
+        end
+
+        // Tall foe: kick, but only when it is in range. Until
+        // then keep walking towards it.
+        this.crouching = false
+        if (bestDist < KICK_REACH + PLAYER_HALF_W + 10) then
+            this.kick()
+            this.vx = 0
+            return true
+        end
+        return false
+    end
+
+    // Climbs a ONE-cell step. Ternat's terrain rises and falls one cell
+    // at a time, and the rubble slope that stitches them together is just scenery: the
+    // collision is still a sheer step. It only jumps if there is room above
+    // the step, so it does not bump into the base wall, which is
+    // seven cells high.
+    def hopStep()
+        if (not this.onGround) then return end
+        var dir = this.facing == DIR.RIGHT ? 1 : -1
+        var aheadC = (this.x + dir * (PLAYER_HALF_W + 4)) div TILE
+        var footR = (this.y + PLAYER_HALF_H - 2) div TILE
+
+        // ONE-cell step: solid at foot level and empty above.
+        if (not CellSolid(aheadC, footR)) then return end
+        if (CellSolid(aheadC, footR - 1)) then return end
+
+        // And there must be SOMEWHERE TO LAND. Without this guard, the step that forms the lip
+        // of a crater got climbed all the same and the jump ended in the lava:
+        // landing on top of the step is as good as going back to the starting
+        // height; the only thing not allowed is for there to be nothing.
+        var landC = (this.x + dir * HOP_REACH) div TILE
+        var suelo = CellSolid(landC, footR) or CellOneway(landC, footR) or
+                    CellSolid(landC, footR + 1) or CellOneway(landC, footR + 1)
+        if (not suelo) then return end
+
+        this.vy = jumpSpeed * HOP_CUT
+        this.onGround = false
+    end
+
+    def runRoute()
+        this.crouching = false
+
+        if (clock() < this.routeWait) then
+            this.vx = 0
+            this.moving = false
+            return
+        end
+
+        // Getting unstuck from a wall. Jumping while pressed against it does NOT work: the
+        // horizontal collision has already eaten the velocity and Freddy goes up
+        // vertically without moving forward a single pixel. First back off, and when
+        // the back-off ends, jump with a run-up.
+        if (this.unstickUntil > 0) then
+            if (clock() < this.unstickUntil) then
+                this.vx = -playerSpeed
+                this.moving = true
+                return
+            end
+            this.unstickUntil = 0
+            if (this.onGround) then
+                this.vy = jumpSpeed
+                this.onGround = false
+            end
+        end
+
+        this.moving = true
+
+        // Consume every point already reached (several can
+        // fall on the same spot). The walking direction picks the
+        // test: x >= mark when going right, x <= when going left.
+        while (this.routeIdx < len(ROUTE))
+            var wp = ROUTE[this.routeIdx]
+            var mark = wp[0]
+            var act = wp[1]
+            var dat = wp[2]
+            var reached = this.facing == DIR.RIGHT ? this.x >= mark : this.x <= mark
+            if (not reached) then break end
+
+            if (act == SACT.FACE_R) then
+                this.facing = DIR.RIGHT
+            elsif (act == SACT.FACE_L) then
+                this.facing = DIR.LEFT
+            elsif (act == SACT.JUMP) then
+                // A JUMP reached in mid-air is NOT thrown away:
+                // it stays pending until Freddy lands. Otherwise a
+                // chained jump is lost and the next chasm is
+                // approached with no momentum.
+                if (not this.onGround) then break end
+                this.vy = jumpSpeed
+                this.onGround = false
+                SfxJump()
+            elsif (act == SACT.WAIT) then
+                this.routeWait = clock() + dat
+                this.routeIdx += 1
+                this.vx = 0
+                this.moving = false
+                return
+            end
+
+            this.routeIdx += 1
+        end
+
+        this.vx = this.facing == DIR.RIGHT ? playerSpeed : -playerSpeed
+    end
+
+    // -------------------------------------------------------- drawing
+    def draw()
+        if (this.dying) then
+            DrawSprite(this.sprHit, this.x, this.y, this.facing == DIR.LEFT)
+            return
+        end
+
+        // Invulnerability blink: skip one frame out of every
+        // two. With clock() and not a counter, so it blinks at the
+        // same speed on the board as on Windows.
+        if (clock() < this.invulnUntil and (clock() div 60) % 2 == 0) then
+            return
+        end
+
+        var spr = nil
+        if (this.kicking()) then
+            spr = this.sprKick
+            // The foot shows during the window in which it actually hits, not
+            // for the whole pose: otherwise the hit is seen long after
+            // the foe has died.
+            var t = KICK_MS - (this.kickUntil - clock())
+            spr.frame = (t >= KICK_HIT_FROM and t <= KICK_HIT_TO) ? 1 : 0
+        elsif (this.crouching) then
+            spr = this.sprCrouch
+        elsif (not this.onGround) then
+            spr = this.sprJump
+            spr.frame = this.vy < 0 ? 0 : 1
+        elsif (this.moving) then
+            spr = this.sprWalk
+        else
+            spr = this.sprIdle
+        end
+
+        DrawSprite(spr, this.x, this.y, this.facing == DIR.LEFT)
+    end
+end
+
+// ----------------------------------------------------------------
+// THE FOES OF TERNAT
+//
+// All five fit in a single class because they share almost everything: they fall
+// with gravity, turn around on reaching a wall or an edge and
+// die the same way. What changes is the speed, the size and one movement
+// detail, and that is three short branches in update(). Five classes
+// would have repeated the physics five times.
+//
+// The VIGIA is the real exception: it flies, never touches the map and so
+// has no collision body.
+// ----------------------------------------------------------------
+class ObjFoe
+    def init(kind, col, row)
+        this.kind = kind
+        this.spawnX = col * TILE + TILE / 2
+        this.spawnY = row * TILE
+
+        if (kind == E_OVOIDOIDE) then
+            this.halfW = OVO_HALF_W
+            this.halfH = OVO_HALF_H
+            this.speed = ovoSpeed
+            this.points = PTS_OVOIDOIDE
+            this.spr = Sprite.new(foeTpl[E_OVOIDOIDE])
+            this.spr.pivot = [10, 8]
+            this.spr.frameRate = 0        // the hop picks the frame
+            this.bodyH = 18
+        elsif (kind == E_KOPTO) then
+            this.halfW = KOP_HALF_W
+            this.halfH = KOP_HALF_H
+            this.speed = kopSpeed
+            this.points = PTS_KOPTO
+            this.spr = Sprite.new(foeTpl[E_KOPTO])
+            this.spr.pivot = [10, 12]
+            this.spr.frameRate = 160
+            this.bodyH = 26
+        elsif (kind == E_HORMIGOIDE) then
+            this.halfW = HOR_HALF_W
+            this.halfH = HOR_HALF_H
+            this.speed = horSpeed
+            this.points = PTS_HORMIGOIDE
+            this.spr = Sprite.new(foeTpl[E_HORMIGOIDE])
+            this.spr.pivot = [11, 5]
+            this.spr.frameRate = 90
+            this.bodyH = 12
+        elsif (kind == E_SNAKKER) then
+            this.halfW = SNA_HALF_W
+            this.halfH = SNA_HALF_H
+            this.speed = snaSpeed
+            this.points = PTS_SNAKKER
+            this.spr = Sprite.new(foeTpl[E_SNAKKER])
+            this.spr.pivot = [12, 5]
+            this.spr.frameRate = 130
+            this.bodyH = 12
+        else
+            this.halfW = VIG_HALF_W
+            this.halfH = VIG_HALF_H
+            this.speed = vigSpeed
+            this.points = 0
+            this.spr = Sprite.new(foeTpl[E_VIGIA])
+            this.spr.pivot = [11, 7]
+            this.spr.frameRate = 120
+            this.bodyH = 14
+        end
+
+        this.spr.loop = true
+
+        this.boom = Sprite.new(boomTpl)
+        this.boom.pivot = [10, 10]
+        this.boom.frameRate = 100
+        this.boom.loop = true
+
+        // The vigia never lands: no collision body against the map.
+        if (kind == E_VIGIA) then
+            this.body = nil
+        else
+            this.body = MakeBody(this.spr, this.bodyH, this.halfW, this.halfH)
+            physScene.addSprite(this.body)
+        end
+
+        this.reset()
+    end
+
+    def reset()
+        this.x = this.spawnX
+        this.y = this.spawnY
+        this.vx = 0
+        this.vy = 0
+        this.facing = DIR.LEFT
+        this.onGround = false
+        this.alive = true
+        this.dying = false
+        this.dyingUntil = 0
+        this.hopAt = clock() + random(OVO_HOP_MS)
+        this.bobPhase = random(64)
+        if (this.body != nil) then
+            this.body.x = this.x
+            this.body.y = this.y
+        end
+    end
+
+    def vulnerable()
+        return this.alive and not this.dying
+    end
+
+    def kill()
+        if (not this.vulnerable()) then return end
+        this.dying = true
+        this.dyingUntil = clock() + FOE_DEATH_MS
+        this.vx = 0
+        this.boom.frame = 0
+        score += this.points
+        SfxFoeDies()
+    end
+
+    def dispose()
+        if (this.body != nil) then
+            physScene.removeSprite(this.body)
+            this.body = nil
+        end
+    end
+
+    def update()
+        if (not this.alive) then return end
+
+        if (this.dying) then
+            if (clock() >= this.dyingUntil) then
+                this.alive = false
+                // Out of the drawing path: release the
+                // references so the GC can reclaim them. The
+                // frame pixels remain shared with the
+                // living ones through the template.
+                this.dispose()
+                this.spr = nil
+                this.boom = nil
+            end
+            return
+        end
+
+        if (this.kind == E_VIGIA) then
+            this.flyPatrol()
+            return
+        end
+
+        this.groundPatrol()
+
+        ApplyGravity(this)
+        ResolveHorizontal(this, this.halfW, this.halfH)
+        ResolveVertical(this, this.halfW, this.halfH)
+
+        // Fell into a chasm or the lava: back to its spawn cell.
+        // It does not die: if it did, the level would empty itself over time
+        // and the demo would reach the end without meeting anyone.
+        if (this.y > WORLD_H + 16) then this.reset() end
+    end
+
+    def groundPatrol()
+        if (this.onGround) then
+            var s = ScanAhead(this, this.halfW, this.halfH)
+            if (s[0] or not s[1]) then this.facing = Flip(this.facing) end
+
+            // The ovoidoide walks little and hops: that is what makes it
+            // hard to kick by eye and what justifies it being tall.
+            if (this.kind == E_OVOIDOIDE and clock() >= this.hopAt) then
+                this.vy = ovoHopSpeed
+                this.onGround = false
+                this.hopAt = clock() + OVO_HOP_MS + random(600)
+            end
+        end
+        this.vx = this.facing == DIR.RIGHT ? this.speed : -this.speed
+    end
+
+    // Horizontal back-and-forth around its origin plus a bob. The
+    // bob is added to the DRAWING Y, not the object's: adding it to
+    // the position would integrate the motion and the vigia would end up drifting up or
+    // down out of control instead of oscillating.
+    def flyPatrol()
+        this.x += this.facing == DIR.RIGHT ? this.speed : -this.speed
+        if (this.x > this.spawnX + VIG_RANGE) then this.facing = DIR.LEFT end
+        if (this.x < this.spawnX - VIG_RANGE) then this.facing = DIR.RIGHT end
+        this.bobPhase += 1
+    end
+
+    // 64-step triangle wave, no trigonometry: it is a bob,
+    // not a simulation, and a sine table adds nothing here.
+    def bobY()
+        var p = this.bobPhase % 64
+        var t = p < 32 ? p : 64 - p
+        return (t - 16) * VIG_BOB / 16
+    end
+
+    def drawY()
+        return this.kind == E_VIGIA ? this.y + this.bobY() : this.y
+    end
+
+    def draw()
+        if (not this.alive) then return end
+
+        if (this.dying) then
+            DrawSprite(this.boom, this.x, this.drawY(), false)
+            return
+        end
+
+        if (this.kind == E_OVOIDOIDE) then
+            // Squashed when grounded, stretched in the air.
+            this.spr.frame = this.onGround ? 1 : 0
+        end
+        // The foes' art faces LEFT, which is where they
+        // come from: it is flipped only when they move right.
+        DrawSprite(this.spr, this.x, this.drawY(), this.facing == DIR.RIGHT)
+    end
+end
+
+// ----------------------------------------------------------------
+// THE LASER
+// ----------------------------------------------------------------
+class ObjLaser
+    def init()
+        this.spr = Sprite.new(laserTpl)
+        this.spr.pivot = [7, 2]
+        this.spr.frameRate = 50
+        this.spr.loop = true
+        this.active = false
+        this.x = 0
+        this.y = 0
+        this.dir = 1
+    end
+
+    def launch(x, y, dir)
+        this.x = x
+        this.y = y
+        this.dir = dir
+        this.active = true
+    end
+
+    def update()
+        if (not this.active) then return end
+
+        this.x += this.dir * laserSpeed
+
+        // It switches off on leaving the view or hitting rock. Against
+        // rock the tip is tested, not the center: otherwise the shot
+        // goes half its length into the wall before switching off.
+        var nose = this.x + this.dir * LASER_HALF_W
+        if (IsSolidPixel(nose, this.y)) then
+            this.active = false
+            return
+        end
+        if (this.x < camX - 32 or this.x > camX + VIEW_W + 32) then
+            this.active = false
+        end
+    end
+
+    def draw()
+        if (not this.active) then return end
+        DrawSprite(this.spr, this.x, this.y, this.dir < 0)
+    end
+end
+
+// ----------------------------------------------------------------
+// Hits
+// ----------------------------------------------------------------
+
+// The laser against the foes. Since it fires at ground level, what decides
+// is not a list of "who it kills" but whether the foe's box reaches
+// that height or not: tall ones die too, if there is room to crouch.
+func UpdateLaserHits()
+    foreach (var l in lasers)
+        if (l.active) then
+            foreach (var f in foes)
+                if (f.vulnerable() and f.kind != E_VIGIA) then
+                    if (Overlap(l.x, l.y, LASER_HALF_W, LASER_HALF_H,
+                                f.x, f.y, f.halfW, f.halfH)) then
+                        f.kill()
+                        l.active = false
+                        break
+                    end
+                end
+            end
+        end
+    end
+end
+
+// The kick. The band is tied to Freddy's CENTER, not to a fixed
+// world height: on the ground it sweeps koptos and ovoidoides, and when jumping
+// it rises with him and reaches the vigias. The flying kick of the original
+// is not coded separately, it is this same calculation.
+func UpdateKickHits()
+    if (not player.kicking() or player.kickHits) then return end
+
+    var t = KICK_MS - (player.kickUntil - clock())
+    if (t < KICK_HIT_FROM or t > KICK_HIT_TO) then return end
+
+    var dir = player.facing == DIR.RIGHT ? 1 : -1
+    var bandX = player.x + dir * (PLAYER_HALF_W + KICK_REACH / 2)
+    var bandHW = KICK_REACH / 2
+    var bandY = player.y + (KICK_TOP + KICK_BOTTOM) / 2
+    var bandHH = (KICK_BOTTOM - KICK_TOP) / 2
+
+    foreach (var f in foes)
+        if (f.vulnerable()) then
+            if (Overlap(bandX, bandY, bandHW, bandHH,
+                        f.x, f.drawY(), f.halfW, f.halfH)) then
+                f.kill()
+                player.kickHits = true
+                return
+            end
+        end
+    end
+end
+
+// Touching a foe: takes energy. Freddy's EFFECTIVE box is used,
+// the one that shrinks when crouching, which is what lets the vigias pass
+// overhead.
+func UpdatePlayerHits()
+    if (player.dying or clock() < player.invulnUntil) then return end
+
+    foreach (var f in foes)
+        if (f.vulnerable()) then
+            if (Overlap(player.x, player.hitY(), PLAYER_HALF_W, player.hitH(),
+                        f.x, f.drawY(), f.halfW, f.halfH)) then
+                player.hurt(f.x)
+                return
+            end
+        end
+    end
+end
+
+// ----------------------------------------------------------------
+// HUD
+//
+// draw.text is NOT used in the game loop: it rasterizes the TTF font on
+// every call and five labels eat up most of the frame
+// time. The score uses seven-segment digits made of
+// rectangles, and energy and lives are a bar and sprites.
+// ----------------------------------------------------------------
+const SEG_W = 8
+const SEG_H = 14
+const SEG_T = 2
+
+// Which segments each digit lights: top, top-left, top-right,
+// middle, bottom-left, bottom-right, bottom.
+var SEG_MAP = [
+    [1, 1, 1, 0, 1, 1, 1],
+    [0, 0, 1, 0, 0, 1, 0],
+    [1, 0, 1, 1, 1, 0, 1],
+    [1, 0, 1, 1, 0, 1, 1],
+    [0, 1, 1, 1, 0, 1, 0],
+    [1, 1, 0, 1, 0, 1, 1],
+    [1, 1, 0, 1, 1, 1, 1],
+    [1, 0, 1, 0, 0, 1, 0],
+    [1, 1, 1, 1, 1, 1, 1],
+    [1, 1, 1, 1, 0, 1, 1]
+]
+
+func DrawDigit(x, y, d)
+    var s = SEG_MAP[d]
+    var h = SEG_H / 2
+    if (s[0] != 0) then draw.rect(x, y, SEG_W, SEG_T, true) end
+    if (s[1] != 0) then draw.rect(x, y, SEG_T, h, true) end
+    if (s[2] != 0) then draw.rect(x + SEG_W - SEG_T, y, SEG_T, h, true) end
+    if (s[3] != 0) then draw.rect(x, y + h - SEG_T / 2, SEG_W, SEG_T, true) end
+    if (s[4] != 0) then draw.rect(x, y + h, SEG_T, h, true) end
+    if (s[5] != 0) then draw.rect(x + SEG_W - SEG_T, y + h, SEG_T, h, true) end
+    if (s[6] != 0) then draw.rect(x, y + SEG_H - SEG_T, SEG_W, SEG_T, true) end
+end
+
+func DrawNumber(x, y, value, digits)
+    var i = digits - 1
+    var v = value
+    while (i >= 0)
+        DrawDigit(x + i * (SEG_W + 3), y, v % 10)
+        v = v div 10
+        i--
+    end
+end
+
+func DrawHud()
+    // HUD frame, in the strip below the map.
+    draw.color = 0x303848
+    draw.rect(0, HUD_Y, VIEW_W, SCREEN_H - HUD_Y, true)
+    draw.color = 0xC83028
+    draw.rect(0, HUD_Y, VIEW_W, 2, true)
+
+    // Energy bar. It changes color as it drops, which is the only
+    // way to warn without spending a label.
+    var barW = 120
+    draw.color = 0x101820
+    draw.rect(8, HUD_Y + 8, barW, 10, true)
+    var fill = barW * energy / MAX_ENERGY
+    if (energy > 60) then
+        draw.color = 0x40D050
+    elsif (energy > 25) then
+        draw.color = 0xE0C020
+    else
+        draw.color = 0xE03020
+    end
+    if (fill > 0) then draw.rect(8, HUD_Y + 8, fill, 10, true) end
+    draw.color = 0x88A0C0
+    draw.rect(8, HUD_Y + 8, barW, 10, false)
+
+    // Lives: one helmet per remaining life.
+    var i = 0
+    while (i < lives)
+        lifeIcon.flipX = false
+        lifeIcon.x = 142 + i * 15
+        lifeIcon.y = HUD_Y + 13
+        draw.sprite(lifeIcon)
+        i++
+    end
+
+    // Six-digit score on the right.
+    draw.color = 0xE8ECF8
+    DrawNumber(VIEW_W - 6 * (SEG_W + 3) - 6, HUD_Y + 6, score, 6)
+end
+
+// ----------------------------------------------------------------
+// Screens
+// ----------------------------------------------------------------
+// The font takes about 7 px per character, so labels are
+// kept short and in a single column: a label that does not fit runs off
+// the screen without any warning.
+func DrawTitle()
+    DrawStarfield()
+
+    draw.text(66, 46, "J A R U   H A R D E S T", 0xE8ECF8)
+    draw.color = 0xC83028
+    draw.rect(64, 66, 196, 2, true)
+    draw.text(60, 82, "PART ONE: THE MOON OF TERNAT", 0x88A0C0)
+
+    draw.text(26, 118, "ARROWS   move", 0x8890A8)
+    draw.text(26, 132, "DOWN     crouch", 0x8890A8)
+    draw.text(26, 146, "X jump      Z kick", 0x8890A8)
+    draw.text(26, 160, "C laser (crouched)", 0x8890A8)
+    draw.text(26, 174, "D demo      R restart", 0x8890A8)
+
+    if ((clock() div 500) % 2 == 0) then
+        draw.text(91, 208, "PRESS ANY KEY", 0xE0C020)
+    end
+
+    // Freddy standing on the right, outside the label column.
+    // Here he IS flipped on purpose: the portrait sits on the right edge
+    // facing inwards, towards the labels, not off the screen.
+    freddyIcon.flipX = true
+    freddyIcon.x = 250
+    freddyIcon.y = 152
+    draw.sprite(freddyIcon)
+end
+
+func DrawGameOver()
+    draw.text(112, 100, "GAME OVER", 0xE03020)
+    draw.text(83, 124, "MISSION FAILED", 0x88A0C0)
+end
+
+// End of part one. In the original this is where you got the
+// code that part two asked for; it is shown anyway even though part two
+// does not exist yet, because it is the bit of the game people remember.
+func DrawWin()
+    draw.color = 0x101820
+    draw.rect(40, 70, 240, 100, true)
+    draw.color = 0x60E0D8
+    draw.rect(40, 70, 240, 100, false)
+
+    draw.text(59, 84, "ACCESS TO THE KALDAR BASE", 0x60E0D8)
+    draw.text(72, 110, "THE CAPTAIN'S CODE", 0x88A0C0)
+
+    draw.color = 0xE0C020
+    var i = 0
+    while (i < 4)
+        DrawDigit(118 + i * (SEG_W + 8), 128, ACCESS_CODE[i])
+        i++
+    end
+
+    draw.text(99, 152, "PART ONE COMPLETED", 0xE8ECF8)
+end
+
+// Part one ends here. The code screen is no longer the end of the
+// game: it is the link to part two, just as in the original, where that
+// code was literally what you had to type when loading the other tape.
+func EnterBase()
+    gameState = GS.WIN
+    stateUntil = clock() + CLEAR_MUSIC_MS
+    if (not PlayMusicOnce(CLEAR_MUSIC_PATH, MM_END, CLEAR_MUSIC_MS)) then SfxDoor() end
+end
+
+// The handover. The WHOLE surface is freed before requesting anything for the base:
+// on the ESP32 both do not fit, and allocating first and freeing later is the
+// surest way to run out of memory right at the level change.
+func StartPhase2()
+    FreeSurface()
+    phase = 2
+    energy = MAX_ENERGY
+    LoadBase()
+    gameState = GS.PLAY
+    musicOk = StartMusic()
+    Say("KALDAR BASE - LEVEL 1")
+end
+
+// ----------------------------------------------------------------
+// Setup and restart
+// ----------------------------------------------------------------
+func SpawnFoes()
+    foes = []
+    foreach (var s in SPAWNS)
+        foes.append(ObjFoe(s[0], s[1], s[2]))
+    end
+
+    // Freshly created bodies get their first prevX/prevY here.
+    //
+    // hitsGrid works by SWEEPING: it compares where the body is with where
+    // it was. A body born mid-frame has never gone through a
+    // physScene.update(), so its "where it was" is garbage, and the sweep
+    // runs from there to the spawn cell: a path that crosses the
+    // whole map reporting tiles that were never touched.
+    //
+    // And it really happens: RestartLevel() is called from HandlePlayerDeath(), which
+    // runs AFTER the frame's physScene.update() and BEFORE the loop that
+    // updates the foes. So the new foes query collisions
+    // on the very frame they are born, with no valid prev.
+    physScene.update()
+end
+
+func LoadGameplay()
+    LoadLevel()
+
+    // Each graphic ONCE; the instances clone it with Sprite.new().
+    // The table order is that of the E_* constants in JaruHardest_Level.aru.
+    foeTpl = [
+        Sprite.load("Sprites/Ovoidoide.spr"),
+        Sprite.load("Sprites/Kopto.spr"),
+        Sprite.load("Sprites/Hormigoide.spr"),
+        Sprite.load("Sprites/Snakker.spr"),
+        Sprite.load("Sprites/RobotVigia.spr")
+    ]
+    laserTpl = Sprite.load("Sprites/Laser.spr")
+    boomTpl = Sprite.load("Sprites/Boom.spr")
+
+    lifeIcon = Sprite.load("Sprites/LifeIcon.spr")
+    lifeIcon.pivot = [6, 6]
+    freddyIcon = Sprite.load("Sprites/Freddy_Idle.spr")
+    freddyIcon.pivot = [14, 16]
+    freddyIcon.frameRate = 0
+    freddyIcon.loop = true
+
+    player = ObjPlayer()
+    SpawnFoes()
+
+    lasers = []
+    var i = 0
+    while (i < MAX_LASERS)
+        lasers.append(ObjLaser())
+        i++
+    end
+end
+
+// Rebuilds the whole level: foes from scratch (releasing their
+// old collision bodies), shots switched off and Freddy back in place.
+func RestartLevel(full)
+    if (full) then
+        lives = START_LIVES
+        score = 0
+        // Only on a full restart. NOT on the "I lost a life" one,
+        // because the death jingle is still playing when this is called
+        // --it lasts longer than the fall-- and restarting the loop would cut it
+        // short; the MM_BACK mode already takes care of bringing it back.
+        musicOk = StartMusic()
+    end
+    energy = MAX_ENERGY
+    camX = 0
+
+    foreach (var f in foes)
+        f.dispose()
+    end
+    SpawnFoes()
+
+    foreach (var l in lasers)
+        l.active = false
+    end
+
+    player.reset()
+    player.wake()
+    gameState = GS.PLAY
+end
+
+// Dead and already off screen: either a life is left, or it is over.
+func HandlePlayerDeath()
+    player.deadDone = false
+    if (lives > 0) then
+        RestartLevel(false)
+    else
+        gameState = GS.OVER
+        stateUntil = clock() + 4000
+    end
+end
+
+// ----------------------------------------------------------------
+// Main
+// ----------------------------------------------------------------
+println("JaruHardest - mem: ", memUse(), " free: ", memFree())
+SetupSpeed()
+SetupInput()
+// With the JaruCade gamepad the S3 has buttons: the demo hands over control
+// as on Windows instead of being permanent.
+gamepad = GamepadStart()
+if (gamepad != nil) then hasInput = true end
+InitScreen()
+InitSound()
+
+// random() is not seeded: without this the ovoidoides' hops and the
+// starry sky come out identical on every run.
+randomize(clock())
+
+LoadGameplay()
+InitStars()
+musicOk = StartMusic()
+
+// The title screen has its own timer: on boards without buttons nobody will
+// dismiss it, so it moves on to the demo by itself.
+stateUntil = clock() + TITLE_MS
+
+var frameCount = 0
+var lastFpsTime = clock()
+var prevDemoKey = false
+var prevAnyKey = false
+var pasos = 1              // logic steps due: returned by Display.update()
+
+// One logic step. With dibujar = false it is one of the missing steps: the
+// board did not manage to draw in time and the logic catches up without drawing
+// or presenting (see RITMO_FPS). Keys are read on every step: Input.justPressed
+// is not used and edges are done by hand (prev*), so a press
+// counts in a single step even when there are several per frame.
+func Frame(dibujar)
+    if (dibujar) then frameCount++ end
+
+    if (hasInput) then
+        Input.update()
+
+        // Edges by hand once per step (Input.justPressed is not
+        // reliable if Input is queried from several places in the same
+        // frame, which is what happens here).
+        var demoKey = Input.pressed(ACTION.DEMO)
+        var anyKey = Input.pressed(ACTION.LEFT) or Input.pressed(ACTION.RIGHT) or
+                     Input.pressed(ACTION.JUMP) or Input.pressed(ACTION.KICK) or
+                     Input.pressed(ACTION.FIRE) or Input.pressed(ACTION.CROUCH)
+
+        if (Input.pressed(ACTION.RESTART)) then
+            RestartLevel(true)
+            demo = true
+        end
+
+        if (demoKey and not prevDemoKey) then
+            demo = not demo
+            if (demo) then
+                // When handing control back to the autopilot it must be repositioned on
+                // the route: otherwise it would try to jump the chasms already
+                // left behind while the human was playing.
+                player.routeIdx = 0
+                while (player.routeIdx < len(ROUTE) and
+                       ROUTE[player.routeIdx][0] < player.x)
+                    player.routeIdx += 1
+                end
+                player.stuckSince = clock()
+                player.stuckX = player.x
+            end
+        end
+
+        // Any game key turns the demo off and hands control to the human.
+        if (anyKey and not prevAnyKey and gameState == GS.PLAY) then
+            demo = false
+        end
+
+        if (gameState == GS.TITLE and anyKey and not prevAnyKey) then
+            gameState = GS.PLAY
+            demo = false
+            player.wake()
+        end
+
+        prevDemoKey = demoKey
+        prevAnyKey = anyKey
+    end
+
+    if (gameState == GS.TITLE) then
+        // On boards without buttons the title screen moves on by itself and the
+        // demo starts, which is all they will ever see.
+        if (clock() >= stateUntil) then
+            gameState = GS.PLAY
+            demo = true
+            player.wake()
+        end
+        if (not dibujar) then return end
+        DrawTitle()
+        pasos = Display.update()
+        return
+    end
+
+    // From here on the frame belongs to one part or the other. The surface
+    // and the base share neither loop nor character; the only things in common are the
+    // collision helpers, the sound and the score display.
+    if (phase == 2) then
+        if (gameState == GS.PLAY) then
+            if (musicOk) then
+                if (musicMode == MM_LOOP) then
+                    if (not Sound.isMusicPlaying()) then musicOk = StartMusic() end
+                elsif (musicMode == MM_BACK) then
+                    if (clock() >= jingleUntil) then musicOk = StartMusic() end
+                end
+            end
+            UpdateBase()
+        end
+        if (dibujar) then DrawBase() end
+        if (gameState == GS.OVER) then
+            if (dibujar) then DrawGameOver() end
+            if (clock() >= stateUntil) then BackToSurface() end
+        elsif (gameState == GS.WIN) then
+            if (dibujar) then DrawWin() end
+            if (clock() >= stateUntil) then BackToSurface() end
+        end
+        if (not dibujar) then return end
+        pasos = Display.update()
+        if (clock() - lastFpsTime >= 1000) then
+            println("FPS: ", frameCount, " room: ", room, " free: ", memFree())
+            frameCount = 0
+            lastFpsTime = clock()
+        end
+        return
+    end
+
+    if (gameState == GS.PLAY) then
+        // Music player state machine:
+        //   MM_LOOP  keeps the loop alive if it ever stops
+        //   MM_BACK  a one-shot jingle is playing; when it ends, the loop returns
+        //   MM_END   a one-shot jingle is playing and is left to die out
+        // Without the mode, the MM_LOOP safety net would restart the level
+        // theme as soon as the death jingle ended, which is exactly the
+        // opposite of what we want.
+        if (musicOk) then
+            if (musicMode == MM_LOOP) then
+                if (not Sound.isMusicPlaying()) then musicOk = StartMusic() end
+            elsif (musicMode == MM_BACK) then
+                if (clock() >= jingleUntil) then musicOk = StartMusic() end
+            end
+        end
+
+        // At the START of the frame: sets each body's prevX/prevY
+        // to its current position, so that this frame's hitsGrid
+        // sweeps only the small displacement and a restart does not leave a
+        // trail of ghost tiles across the whole map.
+        physScene.update()
+
+        player.update()
+        if (player.deadDone) then HandlePlayerDeath() end
+
+        foreach (var f in foes)
+            f.update()
+        end
+        foreach (var l in lasers)
+            l.update()
+        end
+
+        UpdateLaserHits()
+        UpdateKickHits()
+        UpdatePlayerHits()
+
+        camX = Clamp(player.x - VIEW_W / 2, 0, worldW - VIEW_W)
+        scene.setCamera(camX, 0)
+        scene.update()
+    end
+
+    // Drawing. In GS.WIN and GS.OVER nothing is updated, so the
+    // scene stays frozen in the background while the message is read.
+    if (dibujar) then
+        DrawStarfield()
+        draw.scene(scene)
+        foreach (var f in foes)
+            f.draw()
+        end
+        foreach (var l in lasers)
+            l.draw()
+        end
+        player.draw()
+        DrawHud()
+    end
+
+    if (gameState == GS.OVER) then
+        if (dibujar) then DrawGameOver() end
+        if (clock() >= stateUntil) then
+            RestartLevel(true)
+            demo = true
+            gameState = GS.TITLE
+            stateUntil = clock() + TITLE_MS
+        end
+    elsif (gameState == GS.WIN) then
+        if (dibujar) then DrawWin() end
+        if (clock() >= stateUntil) then StartPhase2() end
+    end
+
+    // The missing steps neither draw nor present: only the real frame
+    // calls Display.update(), which waits until the next step and says
+    // how many are due (1, or more if the frame came in late).
+    if (not dibujar) then return end
+
+    pasos = Display.update()
+
+    if (clock() - lastFpsTime >= 1000) then
+        // On the frame that moves to phase 2, StartPhase2() has already released player.
+        println("FPS: ", frameCount, " x: ", player != nil ? player.x : "-", " free: ", memFree())
+        frameCount = 0
+        lastFpsTime = clock()
+    end
+end
+
+Display.fps = RITMO_FPS
+while (true)
+    // Once per frame, before the steps read Input.
+    GamepadUpdate()
+    // If the previous frame came in late, run the missing steps first.
+    while (pasos > 1)
+        Frame(false)
+        pasos = pasos - 1
+    end
+    Frame(true)
+end

@@ -1,0 +1,1 @@
+{"version": 1, "imageNodeID": 46, "imageRelativePath": "Images\\spr_BaseBoom.bmp", "animation": {"fps": 14, "alignment": 0, "isTransparent": true, "backgroundColor": 16711935, "gridWidth": 20, "gridHeight": 20}, "regions": [{"x": 0, "y": 0, "width": 20, "height": 20}, {"x": 20, "y": 0, "width": 20, "height": 20}, {"x": 40, "y": 0, "width": 20, "height": 20}]}

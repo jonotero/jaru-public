@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "imageNodeID": 108,
+  "imageRelativePath": "Images\\Explosion.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 30,
+    "gridHeight": 30,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 0,
+    "colliderY": 0,
+    "colliderW": 30,
+    "colliderH": 30
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 30,
+      "height": 30
+    },
+    {
+      "x": 30,
+      "y": 0,
+      "width": 30,
+      "height": 30
+    },
+    {
+      "x": 60,
+      "y": 0,
+      "width": 30,
+      "height": 30
+    }
+  ]
+}

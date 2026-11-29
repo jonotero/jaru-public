@@ -1,0 +1,1 @@
+{"version": 1, "imageNodeID": 16, "imageRelativePath": "Images\\spr_Laser.bmp", "animation": {"fps": 20, "alignment": 0, "isTransparent": true, "backgroundColor": 16711935, "gridWidth": 14, "gridHeight": 4}, "regions": [{"x": 0, "y": 0, "width": 14, "height": 4}, {"x": 14, "y": 0, "width": 14, "height": 4}]}

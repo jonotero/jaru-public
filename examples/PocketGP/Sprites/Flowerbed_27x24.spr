@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "imageNodeID": 115,
+  "imageRelativePath": "Images\\Flowerbed_27x24.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 27,
+    "gridHeight": 24,
+    "colliderType": 1,
+    "colliderX": 1,
+    "colliderY": 2,
+    "colliderW": 25,
+    "colliderH": 19
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 27,
+      "height": 24
+    }
+  ]
+}

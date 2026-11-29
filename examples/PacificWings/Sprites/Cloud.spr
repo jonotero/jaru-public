@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 111,
+  "imageRelativePath": "Images\\Cloud.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 58,
+    "gridHeight": 42,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 0,
+    "colliderY": 0,
+    "colliderW": 58,
+    "colliderH": 42
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 58,
+      "height": 42
+    }
+  ]
+}

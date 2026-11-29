@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 111,
+  "imageRelativePath": "Images\\StarTarget.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 22,
+    "gridHeight": 22,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 2,
+    "colliderY": 2,
+    "colliderW": 18,
+    "colliderH": 18
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 22,
+      "height": 22
+    }
+  ]
+}

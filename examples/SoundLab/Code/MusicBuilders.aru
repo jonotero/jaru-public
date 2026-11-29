@@ -1,0 +1,134 @@
+use Bytes
+
+var soundLabMusic = Bytes.new(1200)
+var soundLabMusicPos = 0
+
+func SL_MusicReset(tickMs, volume)
+    soundLabMusic = Bytes.new(1200)
+    soundLabMusicPos = 0
+
+    // Header: version 2, loop flag, tick time, music volume, loop offset.
+    SL_MusicWrite(33)
+    SL_MusicWrite(tickMs)
+    SL_MusicWrite(volume)
+    SL_MusicWrite(0)
+    SL_MusicWrite(0)
+end
+
+func SL_MusicWrite(v)
+    soundLabMusic.write(soundLabMusicPos, v)
+    soundLabMusicPos = soundLabMusicPos + 1
+end
+
+func SL_Patch(ch, wave, vol)
+    SL_MusicWrite(128 + (ch * 16))
+    SL_MusicWrite((wave * 64) + vol)
+end
+
+func SL_Note(ch, note, dur)
+    SL_MusicWrite((ch * 16) + dur)
+    SL_MusicWrite(note)
+end
+
+func SL_Noise(period, dur)
+    SL_MusicWrite(48 + dur)
+    SL_MusicWrite(period)
+end
+
+func SL_Stop(ch, dur)
+    SL_Note(ch, 0, dur)
+end
+
+func SL_Step(mel, bass, arp, noisePeriod, dur)
+    SL_Note(0, mel, 0)
+    SL_Note(1, bass, 0)
+    SL_Note(2, arp, 0)
+    SL_Noise(noisePeriod, dur)
+end
+
+func SL_StepNoDrum(mel, bass, arp, dur)
+    SL_Note(0, mel, 0)
+    SL_Note(1, bass, 0)
+    SL_Note(2, arp, dur)
+end
+
+func BuildSoundLabMusicA()
+    SL_MusicReset(72, 185)
+
+    // wave: 0 square, 1 triangle, 2 saw, 3 pulse.
+    SL_Patch(0, 0, 38)
+    SL_Patch(1, 1, 26)
+    SL_Patch(2, 2, 15)
+    SL_Patch(3, 0, 18)
+
+    SL_Step(64, 48, 72, 10, 4)
+    SL_StepNoDrum(67, 48, 76, 4)
+    SL_Step(72, 48, 79, 34, 4)
+    SL_StepNoDrum(67, 48, 76, 4)
+
+    SL_Step(64, 43, 72, 10, 4)
+    SL_StepNoDrum(67, 43, 76, 4)
+    SL_Step(72, 43, 79, 28, 4)
+    SL_StepNoDrum(76, 43, 84, 4)
+
+    SL_Step(65, 41, 72, 10, 4)
+    SL_StepNoDrum(69, 41, 77, 4)
+    SL_Step(72, 41, 81, 34, 4)
+    SL_StepNoDrum(69, 41, 77, 4)
+
+    SL_Step(67, 43, 74, 10, 4)
+    SL_StepNoDrum(71, 43, 79, 4)
+    SL_Step(74, 43, 83, 34, 4)
+    SL_StepNoDrum(71, 43, 79, 4)
+
+    SL_Stop(0, 0)
+    SL_Stop(1, 0)
+    SL_Stop(2, 0)
+    SL_Noise(8, 2)
+    SL_Noise(14, 2)
+    SL_Noise(22, 2)
+    SL_Noise(0, 4)
+
+    SL_MusicWrite(192)
+    return soundLabMusic
+end
+
+func BuildSoundLabMusicB()
+    SL_MusicReset(95, 175)
+
+    SL_Patch(0, 3, 34)
+    SL_Patch(1, 1, 30)
+    SL_Patch(2, 0, 18)
+    SL_Patch(3, 0, 20)
+
+    SL_Step(69, 45, 76, 12, 3)
+    SL_StepNoDrum(72, 45, 81, 3)
+    SL_Step(76, 45, 84, 38, 6)
+    SL_StepNoDrum(72, 45, 81, 3)
+
+    SL_Step(67, 43, 74, 12, 3)
+    SL_StepNoDrum(71, 43, 79, 3)
+    SL_Step(74, 43, 83, 30, 6)
+    SL_StepNoDrum(71, 43, 79, 3)
+
+    SL_Step(65, 41, 72, 12, 3)
+    SL_StepNoDrum(69, 41, 77, 3)
+    SL_Step(72, 41, 81, 38, 6)
+    SL_StepNoDrum(69, 41, 77, 3)
+
+    SL_Step(64, 40, 72, 9, 3)
+    SL_StepNoDrum(67, 40, 76, 3)
+    SL_Step(72, 40, 79, 26, 6)
+    SL_StepNoDrum(76, 40, 84, 6)
+
+    SL_Stop(0, 0)
+    SL_Stop(1, 0)
+    SL_Stop(2, 0)
+    SL_Noise(40, 2)
+    SL_Noise(24, 2)
+    SL_Noise(12, 2)
+    SL_Noise(0, 4)
+
+    SL_MusicWrite(192)
+    return soundLabMusic
+end

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "imageNodeID": 19,
+  "imageRelativePath": "Images\\Armor.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 20,
+    "gridHeight": 24
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 20,
+      "height": 24
+    }
+  ],
+  "pivotX": 10,
+  "pivotY": 12,
+  "colliderType": 1,
+  "colliderX": 0,
+  "colliderY": 0,
+  "colliderW": 20,
+  "colliderH": 24
+}

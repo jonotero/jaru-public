@@ -16,10 +16,14 @@ ESP32 Controls:
   GPIO 38    : Move up
   GPIO 37    : Shoot
   GPIO 39    : Move Down
+
+Controls (JaruCade gamepad): joystick move ship, A shoot.
 ====================================================================
 */
 
 use Display, Sprite, Input
+use I2C
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
 
 var display = Display
 var draw = Display.draw
@@ -52,6 +56,12 @@ const ENEMY_SHOOT_PROB = 2
 const ENEMY_SPAWN_MS = 2500
 const METEOR_SPAWN_MS = 3500
 const PLAYER_SHOOT_MS = 350
+
+// Game pace on every platform: GAME_FPS logic steps per second (Display.fps).
+// Everything moves a fixed amount per step; before, only Windows slowed the
+// game down, with a pause(32) (about 27 frames per second), and the boards ran
+// as fast as they could draw.
+const GAME_FPS = 30
 
 // Collision radii (adjust according to actual sprite sizes)
 const COL_PLAYER = 8
@@ -102,6 +112,7 @@ var starsColor[NUM_STARS]
 var frameCount = 0
 var lastFpsTime = 0
 var fpsDisplay = 0
+var steps = 1              // logic steps due: returned by Display.update()
 
 // Difficulty
 var diffLevel = 0
@@ -195,7 +206,7 @@ func InitInput()
         Input.map(ACT_UP, 39)
         Input.map(ACT_FIRE, 37)
         Input.map( ACT_DOWN , 38)
-    else
+    elsif (platform() == HW_WIN32) then
         Input.map(ACT_UP, "UP")
         Input.map(ACT_DOWN, "DOWN")
         Input.map(ACT_LEFT, "LEFT")
@@ -203,6 +214,34 @@ func InitInput()
         Input.map(ACT_FIRE, "SPACE")
         Input.map(ACT_EXIT, "ESC")
     end
+end
+
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// there and binds it to the game's actions; on any other board, or with no gamepad
+// plugged in, it returns nil and the game keeps its keys, GPIO buttons or demo.
+// Called once, AFTER the Input.map calls (Input.map clears what the gamepad pushed).
+// On the ESP32S3 UpdatePlayer already reads the full set (the non-ESP32 branch).
+var gamepad = nil
+
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(ACT_LEFT, ACT_RIGHT, ACT_UP, ACT_DOWN, 200)
+    gp.bind(ACT_FIRE, gp.BTN_A)
+    println("Gamepad ready")
+    return gp
+end
+
+// Once per frame, before reading Input (first thing in the main loop).
+func GamepadUpdate()
+    if (gamepad != nil) then gamepad.update() end
 end
 
 // ======================================================
@@ -224,24 +263,28 @@ func InitStars()
 end
 
 // ======================================================
-// Draw star field (simple parallax)
+// Draw star field (simple parallax). The stars move in every logic step;
+// with render = false they are not drawn.
 // ======================================================
-func DrawStars()
+func DrawStars(render)
     for (var i = 0; i < NUM_STARS; i++)
         starsX[i] -= starsSpeed[i]
         if (starsX[i] < 0) then
             starsX[i] = VIEW_W
             starsY[i] = random(0, VIEW_H)
         end
-        draw.color = starsColor[i]
-        draw.setPixel(starsX[i], starsY[i])
+        if (render) then
+            draw.color = starsColor[i]
+            draw.setPixel(starsX[i], starsY[i])
+        end
     end
 end
 
 // ======================================================
-// Update and draw background planet (slow parallax)
+// Update and draw background planet (slow parallax). With render = false it
+// only moves.
 // ======================================================
-func UpdateAndDrawPlanet()
+func UpdateAndDrawPlanet(render)
     // Accumulate fractional movement for smoothness
     planetAccum += PLANET_SPEED
     if (planetAccum >= 1.0) then
@@ -254,7 +297,9 @@ func UpdateAndDrawPlanet()
         planetX = VIEW_W + random(10, 40)
     end
 
-    draw.bitmap(planetX, planetY, bgplanet)
+    if (render) then
+        draw.bitmap(planetX, planetY, bgplanet)
+    end
 end
 
 // ======================================================
@@ -660,14 +705,17 @@ func UpdateDifficulty()
 end
 
 // ======================================================
-// Draw the complete game
+// Draw the complete game. The stars and the planet move here, so it runs in
+// every logic step; with render = false nothing is drawn.
 // ======================================================
-func DrawGame()
+func DrawGame(render)
     // Star background
-    DrawStars()
+    DrawStars(render)
 
     // Background planet (slow parallax, drawn behind everything)
-    UpdateAndDrawPlanet()
+    UpdateAndDrawPlanet(render)
+
+    if (not render) then return end
 
     // Player (blink if invulnerable)
     if (playerInvulnerable > 0) then
@@ -724,8 +772,6 @@ func DrawGame()
         draw.text(VIEW_W / 2 - 36, VIEW_H / 2 - 10, "GAME OVER", 0xFF0000)
         draw.text(VIEW_W / 2 - 42, VIEW_H / 2 + 5, "SCORE:" + PlayerScore.toString(), 0xFFFFFF)
     end
-
-    Display.update()
 end
 
 // ======================================================
@@ -778,6 +824,7 @@ println("================================")
 
 InitScreen()
 InitInput()
+gamepad = GamepadStart()
 InitStars()
 
 var current_time = clock()
@@ -788,8 +835,10 @@ lastFpsTime = current_time
 
 println(">>> Game started! Mem: ", memUse(), "  Free: ", memFree())
 
-// Main loop
-while (gameRunning)
+// One logic step. With render = false it is one of the missing steps: the
+// board did not manage to draw in time and the logic catches up without
+// drawing or presenting.
+func Frame(render)
     current_time = clock()
 
     if (not gameOver) then
@@ -805,13 +854,19 @@ while (gameRunning)
         UpdateDifficulty()
     else
         // Game Over: wait and reset
-        DrawGame()
+        DrawGame(true)
+        Display.update()
         pause(3000)
         ResetGame()
     end
 
     // Draw
-    DrawGame()
+    DrawGame(render)
+    if (not render) then return end
+
+    // Waits until the next step is due and says how many are due (1, or more
+    // if the frame was late)
+    steps = Display.update()
 
     // FPS calculation
     frameCount++
@@ -821,11 +876,18 @@ while (gameRunning)
         lastFpsTime = current_time
         println("FPS: ", fpsDisplay, " | Enemies: ", enemies.size(), " | Score: ", PlayerScore, " | Mem use: ", memUse()," | Mem free: ", memFree())
     end
+end
 
-    // Framerate control
-    if (platform() == HW_WIN32) then
-        pause(32)
+// Main loop
+Display.fps = GAME_FPS
+while (gameRunning)
+    GamepadUpdate()
+    // If the previous frame was late, first the missing steps
+    while (steps > 1)
+        Frame(false)
+        steps = steps - 1
     end
+    Frame(true)
 end
 
 println("================================")

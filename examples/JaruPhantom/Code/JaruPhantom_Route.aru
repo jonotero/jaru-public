@@ -1,14 +1,12 @@
-// Generado por Tools/route.py -- no editar a mano.
+// The whole game, already solved: (mask, ticks) pairs that the engine
+// replays in RouteInput(). It is computed offline with the same physics as
+// the engine, so the replay is exact.
 //
-// La partida entera, ya resuelta: pares (mascara, ticks) que el motor
-// reproduce en RouteInput(). Se calcula fuera con la misma fisica que
-// el motor, asi que la reproduccion es exacta.
+//     bit 0  left           bit 2  high jump
+//     bit 1  right          bit 3  long jump
 //
-//     bit 0  izquierda      bit 2  salto alto
-//     bit 1  derecha        bit 3  salto largo
-//
-// Va en TROZOS porque un literal de lista de JARU no pasa de 254
-// elementos: con 255 la VM se cuelga al cargar y no da ningun error.
+// It comes in CHUNKS because a JARU list literal cannot exceed 254
+// elements: with 255 the VM hangs on load and gives no error at all.
 
 const ROUTE_TICKS = 5475
 const ROUTE = [

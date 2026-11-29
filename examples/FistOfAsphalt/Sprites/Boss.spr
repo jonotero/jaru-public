@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "imageNodeID": 102,
+  "imageRelativePath": "Images\\Boss.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 48,
+    "gridHeight": 56,
+    "loop": true,
+    "pivotX": 24,
+    "pivotY": 54,
+    "colliderType": 1,
+    "colliderX": 17,
+    "colliderY": 8,
+    "colliderW": 14,
+    "colliderH": 46
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 48,
+      "height": 56
+    },
+    {
+      "x": 48,
+      "y": 0,
+      "width": 48,
+      "height": 56
+    },
+    {
+      "x": 96,
+      "y": 0,
+      "width": 48,
+      "height": 56
+    },
+    {
+      "x": 144,
+      "y": 0,
+      "width": 48,
+      "height": 56
+    },
+    {
+      "x": 192,
+      "y": 0,
+      "width": 48,
+      "height": 56
+    },
+    {
+      "x": 240,
+      "y": 0,
+      "width": 48,
+      "height": 56
+    }
+  ]
+}

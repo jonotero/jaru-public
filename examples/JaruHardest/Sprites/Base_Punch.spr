@@ -1,0 +1,1 @@
+{"version": 1, "imageNodeID": 57, "imageRelativePath": "Images\\spr_Base_Punch.bmp", "animation": {"fps": 14, "alignment": 0, "isTransparent": true, "backgroundColor": 16711935, "gridWidth": 32, "gridHeight": 32}, "regions": [{"x": 0, "y": 0, "width": 32, "height": 32}, {"x": 32, "y": 0, "width": 32, "height": 32}]}

@@ -1,0 +1,1222 @@
+// =================================================================
+// SuperJaru - Mario style side-scrolling platformer for JARU
+// Created: 2026-06-12
+// Author : Jon Otero (with Claude)
+// Version: 1.0.0
+//
+// Controls (Windows): LEFT/RIGHT arrows = move, SPACE = jump
+//                     N = skip level (debug), R = restart
+// Controls (JaruCade gamepad): joystick move, A jump, Start start.
+// Everything is drawn with primitives - no bitmap assets needed.
+// =================================================================
+
+use Display, Input, GridMap, Sound, I2C
+
+var draw = Display.draw
+
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "SuperJaru_Levels.aru"
+import "Drivers/DRV_ES8311.aru"
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+
+enum ACTION
+    LEFT, RIGHT, JUMP, FIRE, NEXT_MAP, RESTART
+end
+
+enum DIR
+    LEFT, RIGHT
+end
+
+enum GAME_STATE
+    START, PLAYING, LEVEL_CLEAR, GAME_OVER, WIN
+end
+
+const SCREEN_W = 320
+const SCREEN_H = 240
+const VIEW_W = 256
+const VIEW_H = 240
+
+const PLAYER_HALF_W = 6
+const PLAYER_HALF_H = 8
+const ENEMY_HALF_W = 7
+const ENEMY_HALF_H = 6
+
+// Base physics values, per logic step at TUNED_FPS steps per second
+// (tuned for ~40 FPS on Windows). Every platform runs GAME_FPS steps
+// per second and SetupSpeed() rescales them by speedScale =
+// TUNED_FPS / GAME_FPS, so the game keeps its speed in real time.
+const GRAVITY = 0.30
+const PLAYER_SPEED = 2.0
+const JUMP_SPEED = -6.4
+const MAX_FALL_SPEED = 6.0
+const ENEMY_SPEED = 0.7
+const STOMP_BOUNCE = -4.0
+
+// The pace of the game on every platform: GAME_FPS logic steps per
+// second. The VM keeps it with Display.fps: Display.update() waits
+// until the next step is due and returns how many steps are due; if
+// a frame comes late, the main loop runs the missing steps without
+// drawing. Before, only Windows was held back (pause(16), ~40 FPS)
+// and the boards ran at whatever they managed (~21 FPS, speedScale).
+const GAME_FPS = 30
+
+// Pace the base values were tuned at. Decimal on purpose: in JARU
+// dividing two integers gives a single precision result, and then
+// int(80 / speedScale) comes out as 59 instead of 60.
+const TUNED_FPS = 40.0
+
+// Frame-based timers, in steps at TUNED_FPS (rescaled in SetupSpeed)
+const INVULNERABLE_FRAMES = 90
+const LEVEL_CLEAR_FRAMES = 170
+
+// Effective per-frame physics (set in SetupSpeed)
+var speedScale = 1.0
+var gravity = GRAVITY
+var playerSpeed = PLAYER_SPEED
+var jumpSpeed = JUMP_SPEED
+var maxFallSpeed = MAX_FALL_SPEED
+var enemySpeed = ENEMY_SPEED
+var stompBounce = STOMP_BOUNCE
+var invulnerableFrames = INVULNERABLE_FRAMES
+var levelClearFrames = LEVEL_CLEAR_FRAMES
+
+// Colors
+const COL_SKY = 0x5C94FC
+const COL_GROUND = 0x9C4A00
+const COL_GROUND_TOP = 0xE49A52
+const COL_BRICK = 0xB53120
+const COL_BRICK_DARK = 0x6A1408
+const COL_QBLOCK = 0xE8A000
+const COL_QBLOCK_DARK = 0x885800
+const COL_USED = 0x8A6A4A
+const COL_PIPE = 0x10A010
+const COL_PIPE_DARK = 0x067006
+const COL_PIPE_LIGHT = 0x60D060
+const COL_BLOCK = 0xB8B8B8
+const COL_BLOCK_DARK = 0x707070
+const COL_COIN = 0xF8D820
+const COL_COIN_DARK = 0xB89000
+const COL_CLOUD = 0xFFFFFF
+const COL_HILL = 0x18B018
+
+// Sound channels
+const SND_PRIORITY_SFX = 30
+const SND_CH_PLAYER = 0
+const SND_CH_COIN = 1
+const SND_CH_EVENT = 2
+
+// FNK0104AB (ESP32S3): audio goes through the on-board ES8311 codec.
+// Init sequence and values mirror the verified XnomSound_ESP32S3_FNK0104
+// example (canonical DRV_ES8311 driver, PA pin 1 active HIGH).
+const FNK_I2C_PORT = 0
+const FNK_I2C_SDA = 16
+const FNK_I2C_SCL = 15
+const FNK_I2C_FREQ = 400000
+const FNK_ES8311_ADDR = 0x18
+const FNK_ES8311_PA = 1
+const FNK_CODEC_VOLUME = 60
+const FNK_MASTER_VOLUME = 10
+
+// Background music played in a loop during gameplay.
+const MUSIC_PATH = "Music/JaruGame.jmu"
+const MUSIC_VOLUME_WIN32 = 20
+const MUSIC_VOLUME_ESP = 35
+
+var es8311 = nil
+
+var soundOk = false
+var musicOk = false
+// false on boards with no buttons (FNK0104A / ESP32S3): no key
+// mapping or reading, the game runs in auto-demo mode instead.
+// An ESP32S3 with the JaruCade gamepad counts as a board with buttons.
+var hasInput = true
+
+// Keys, read once per drawn frame by ReadInput(), before the logic
+// steps: a late frame runs several steps in a row, and querying Input
+// in each one would lose a press or see it twice (justPressed). The
+// taps only count in the first step after the read.
+var keyLeft = false
+var keyRight = false
+var tapJump = false
+var tapStart = false
+var tapNext = false
+
+var gameState = GAME_STATE.START
+var currentLevelNum = 1
+var score = 0
+var coins = 0
+var lives = 3
+var camX = 0
+var stateTimer = 0
+var player = nil
+var enemies = []
+
+func Clamp(value, minValue, maxValue)
+    if (value < minValue) then return minValue end
+    if (value > maxValue) then return maxValue end
+    return value
+end
+
+// ----------------------------------------------------------------
+// System init
+// ----------------------------------------------------------------
+
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on SDA 11, SCL 10. Here it goes on I2C port 1, not 0:
+// on ESP32S3 InitCodec opens port 0 on SDA 16, SCL 15 for the ES8311 codec, and
+// a second I2C.init of a port already started keeps its first pins. GamepadStart
+// opens it and binds it to the game's actions; on any other board, or with no
+// gamepad plugged in, it returns nil and the game keeps its keys, GPIO buttons
+// or auto-demo. Called once, from SetupInput (the ESP32S3 has no Input.map calls).
+var gamepad = nil
+
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(1, 11, 10, 400000)
+    var gp = SeesawGamepad(1)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(ACTION.LEFT, ACTION.RIGHT, -1, -1, 200)
+    gp.bind(ACTION.JUMP, gp.BTN_A)
+    gp.bind(ACTION.RESTART, gp.BTN_START)   // starts, like R
+    println("Gamepad ready")
+    return gp
+end
+
+// Once per frame, before reading Input (from ReadInput).
+func GamepadUpdate()
+    if (gamepad != nil) then gamepad.update() end
+end
+
+func SetupInput()
+    if (platform() == HW_ESP32S3) then
+        // FNK0104A: no buttons, and the ESP32 GPIO numbers would
+        // clash with other functions on this board. No input at all,
+        // unless the JaruCade gamepad answers.
+        gamepad = GamepadStart()
+        hasInput = gamepad != nil
+        return
+    end
+
+    if (platform() == HW_WIN32) then
+        Input.map(ACTION.LEFT, "LEFT")
+        Input.map(ACTION.RIGHT, "RIGHT")
+        Input.map(ACTION.JUMP, "SPACE")
+        Input.map(ACTION.FIRE, "Z")
+        Input.map(ACTION.NEXT_MAP, "N")
+        Input.map(ACTION.RESTART, "R")
+    elsif (platform() == HW_ESP32 ) then
+        Input.map(ACTION.LEFT, 38)
+        Input.map(ACTION.RIGHT, 39)
+        Input.map(ACTION.JUMP, 37)
+        Input.map(ACTION.FIRE, 36)
+    end
+end
+
+// Once per drawn frame, before the logic steps (see the main loop)
+func ReadInput()
+    if (not hasInput) then return end
+    GamepadUpdate()
+    Input.update()
+    keyLeft = Input.pressed(ACTION.LEFT)
+    keyRight = Input.pressed(ACTION.RIGHT)
+    tapJump = Input.justPressed(ACTION.JUMP)
+    tapStart = tapJump or Input.justPressed(ACTION.FIRE) or Input.justPressed(ACTION.RESTART)
+    tapNext = Input.justPressed(ACTION.NEXT_MAP)
+end
+
+func SetupSpeed()
+    // The same on every platform: with Display.fps all of them run
+    // GAME_FPS steps per second (it was 1.9, 48 and 90 on ESP32/S3
+    // only, for ~21 FPS against ~40 on Windows).
+    speedScale = TUNED_FPS / GAME_FPS
+
+    // Velocities scale linearly with the timestep; gravity scales with
+    // its square so the jump reaches the same height in pixels.
+    playerSpeed = PLAYER_SPEED * speedScale
+    enemySpeed = ENEMY_SPEED * speedScale
+    maxFallSpeed = MAX_FALL_SPEED * speedScale
+    gravity = GRAVITY * speedScale * speedScale
+
+    // Half-gravity (leapfrog) correction: without it, bigger timesteps
+    // lose jump height to sampling and the same jump reaches a few
+    // pixels less with fewer steps per second.
+    jumpSpeed = JUMP_SPEED * speedScale - gravity / 2
+    stompBounce = STOMP_BOUNCE * speedScale - gravity / 2
+
+    // Fewer frames at lower FPS = same duration in seconds
+    invulnerableFrames = int(INVULNERABLE_FRAMES / speedScale)
+    levelClearFrames = int(LEVEL_CLEAR_FRAMES / speedScale)
+end
+
+func InitScreen()
+    Display.viewWidth = VIEW_W
+    Display.viewHeight = VIEW_H
+    Display.open(SCREEN_W, SCREEN_H)
+    Display.autoClear = false
+    Display.showBG = false
+    Display.mode(2)
+    draw.colorBG = COL_SKY
+    Display.update()
+end
+
+// FNK0104AB: bring up I2C and the ES8311 codec, otherwise the board
+// has no audio output at all. Mirrors XnomSound_ESP32S3_FNK0104.
+func InitCodec()
+    if (not I2C.init(FNK_I2C_PORT, FNK_I2C_SDA, FNK_I2C_SCL, FNK_I2C_FREQ)) then
+        println(">>> FNK0104AB I2C init failed")
+        return false
+    end
+
+    es8311 = ES8311(FNK_I2C_PORT)
+    es8311.configureAddress(FNK_ES8311_ADDR)
+    es8311.configurePA(FNK_ES8311_PA, false)
+    if (not es8311.begin(FNK_CODEC_VOLUME)) then
+        println(">>> ES8311 init error: ", es8311.getLastError())
+        return false
+    end
+
+    println(">>> ES8311 codec init: OK")
+    return true
+end
+
+func InitSound()
+    println(">>> InitSound: before Sound.init()")
+    soundOk = Sound.init()
+    println(">>> Sound init: ", soundOk)
+
+    if (soundOk and platform() == HW_ESP32S3) then
+        soundOk = InitCodec()
+    end
+
+    if (soundOk) then
+        if (platform() == HW_ESP32S3) then
+            Sound.setMasterVolume(FNK_MASTER_VOLUME)
+            Sound.setMusicVolume(MUSIC_VOLUME_ESP)
+        else
+            Sound.setMasterVolume(120)
+            Sound.setMusicVolume(MUSIC_VOLUME_WIN32)
+        end
+        Sound.stopAll()
+    end
+    println(">>> InitSound: exit, soundOk=", soundOk)
+end
+
+// Load JaruGame.jms and start it looping. Returns false (and leaves no
+// music loaded) if the sound system is down or the file can't be played.
+func StartMusic()
+    if (not soundOk) then return false end
+
+    Sound.stopMusic()
+    Sound.unloadMusic()
+
+    if (not Sound.loadMusic(MUSIC_PATH)) then
+        println(">>> Music load failed: ", MUSIC_PATH)
+        return false
+    end
+
+    if (not Sound.playMusic(true)) then
+        println(">>> Music play failed: ", MUSIC_PATH)
+        Sound.unloadMusic()
+        return false
+    end
+
+    println(">>> Music playing: ", MUSIC_PATH)
+    return true
+end
+
+func StopMusic()
+    if (not soundOk) then return end
+    Sound.stopMusic()
+    musicOk = false
+end
+
+func Tone(ch, freq, vol, wave, ms)
+    if (not soundOk) then return end
+    Sound.tone(ch, freq, vol, wave, ms, SND_PRIORITY_SFX)
+end
+
+func PlayJumpSound()
+    Tone(SND_CH_PLAYER, 660, 90, Sound.TRIANGLE, 90)
+end
+
+func PlayCoinSound()
+    Tone(SND_CH_COIN, 1320, 100, Sound.PULSE, 60)
+    Tone(SND_CH_COIN, 1760, 95, Sound.PULSE, 120)
+end
+
+func PlayStompSound()
+    if (not soundOk) then return end
+    Tone(SND_CH_EVENT, 320, 110, Sound.SQUARE, 80)
+    Sound.noise(90, 8, Sound.NOISE_SHORT, 50, SND_PRIORITY_SFX)
+end
+
+func PlayBreakSound()
+    if (not soundOk) then return end
+    Sound.noise(110, 14, Sound.NOISE_WHITE, 90, SND_PRIORITY_SFX)
+end
+
+func PlayBumpSound()
+    Tone(SND_CH_EVENT, 140, 100, Sound.SQUARE, 60)
+end
+
+func PlayDeathSound()
+    if (not soundOk) then return end
+    Tone(SND_CH_EVENT, 200, 120, Sound.SAW, 300)
+    Sound.noise(130, 20, Sound.NOISE_WHITE, 200, SND_PRIORITY_SFX)
+end
+
+func PlayClearSound()
+    Tone(SND_CH_EVENT, 784, 110, Sound.SQUARE, 120)
+    Tone(SND_CH_COIN, 988, 110, Sound.SQUARE, 180)
+    Tone(SND_CH_PLAYER, 1318, 110, Sound.TRIANGLE, 320)
+end
+
+func PlayGameOverSound()
+    if (not soundOk) then return end
+    Tone(SND_CH_EVENT, 110, 150, Sound.TRIANGLE, 500)
+end
+
+// ----------------------------------------------------------------
+// Collision helpers (pixel based, against the tile GridMap)
+// ----------------------------------------------------------------
+
+func IsSolidPixel(px, py)
+    return IsSolidTile(GetTile(px div TILE, py div TILE))
+end
+
+// Called when the player's head hits the tile at the given pixel
+func HitBlockPixel(px, py)
+    var c = px div TILE
+    var r = py div TILE
+    var t = GetTile(c, r)
+    if (t == T_QBLOCK) then
+        SetTile(c, r, T_USED)
+        CollectCoin(200)
+    elsif (t == T_BRICK) then
+        SetTile(c, r, T_EMPTY)
+        score += 50
+        PlayBreakSound()
+    else
+        PlayBumpSound()
+    end
+end
+
+func CollectCoin(points)
+    score += points
+    coins++
+    if (coins >= 100) then
+        coins -= 100
+        lives++
+    end
+    PlayCoinSound()
+end
+
+func ApplyGravity(obj)
+    obj.vy += gravity
+    if (obj.vy > maxFallSpeed) then obj.vy = maxFallSpeed end
+end
+
+func ResolveHorizontal(obj, halfW, halfH)
+    if (obj.vx == 0) then return end
+
+    obj.x += obj.vx
+
+    if (obj.vx > 0) then
+        var right = obj.x + halfW
+        if (IsSolidPixel(right, obj.y - halfH + 2) or
+            IsSolidPixel(right, obj.y) or
+            IsSolidPixel(right, obj.y + halfH - 1)) then
+            var c = right div TILE
+            obj.x = c * TILE - halfW - 1
+            obj.vx = 0
+        end
+    else
+        var left = obj.x - halfW
+        if (IsSolidPixel(left, obj.y - halfH + 2) or
+            IsSolidPixel(left, obj.y) or
+            IsSolidPixel(left, obj.y + halfH - 1)) then
+            var c = left div TILE
+            obj.x = (c + 1) * TILE + halfW
+            obj.vx = 0
+        end
+    end
+end
+
+// hitsBlocks = true only for the player (activates ? blocks / breaks bricks)
+func ResolveVertical(obj, halfW, halfH, hitsBlocks)
+    obj.onGround = false
+    obj.y += obj.vy
+
+    if (obj.vy > 0) then
+        var bottom = obj.y + halfH
+        if (IsSolidPixel(obj.x - halfW + 1, bottom) or
+            IsSolidPixel(obj.x + halfW - 1, bottom)) then
+            var r = bottom div TILE
+            obj.y = r * TILE - halfH
+            obj.vy = 0
+            obj.onGround = true
+        end
+    elsif (obj.vy < 0) then
+        var top = obj.y - halfH
+        var hitCenter = IsSolidPixel(obj.x, top)
+        var hitLeft = IsSolidPixel(obj.x - halfW + 2, top)
+        var hitRight = IsSolidPixel(obj.x + halfW - 2, top)
+        if (hitCenter or hitLeft or hitRight) then
+            var r = top div TILE
+            obj.y = (r + 1) * TILE + halfH
+            obj.vy = 0
+            if (hitsBlocks) then
+                if (hitCenter) then
+                    HitBlockPixel(obj.x, top)
+                elsif (hitLeft) then
+                    HitBlockPixel(obj.x - halfW + 2, top)
+                else
+                    HitBlockPixel(obj.x + halfW - 2, top)
+                end
+            end
+        end
+    end
+end
+
+// ----------------------------------------------------------------
+// PLAYER
+// ----------------------------------------------------------------
+class ObjPlayer
+    def init()
+        this.reset()
+    end
+
+    def reset()
+        this.x = playerStartCol * TILE + 8
+        this.y = 12 * TILE
+        this.vx = 0
+        this.vy = 0
+        this.facing = DIR.RIGHT
+        this.onGround = false
+        this.invulnerable = invulnerableFrames
+        this.walkFrame = 0
+    end
+
+    def update()
+        this.vx = 0
+
+        if (hasInput) then
+            if (keyLeft) then
+                this.vx = -playerSpeed
+                this.facing = DIR.LEFT
+            elsif (keyRight) then
+                this.vx = playerSpeed
+                this.facing = DIR.RIGHT
+            end
+
+            if (tapJump and this.onGround) then
+                this.vy = jumpSpeed
+                this.onGround = false
+                PlayJumpSound()
+            end
+        else
+            this.autoPilot()
+        end
+
+        ApplyGravity(this)
+        ResolveHorizontal(this, PLAYER_HALF_W, PLAYER_HALF_H)
+        ResolveVertical(this, PLAYER_HALF_W, PLAYER_HALF_H, true)
+
+        if (this.x < PLAYER_HALF_W + 1) then this.x = PLAYER_HALF_W + 1 end
+
+        // Collect coins with body
+        this.pickCoinAt(this.x, this.y - 6)
+        this.pickCoinAt(this.x, this.y + 6)
+
+        if (this.vx != 0 and this.onGround) then
+            this.walkFrame++
+        end
+
+        if (this.invulnerable > 0) then this.invulnerable-- end
+
+        // Fell into a pit
+        if (this.y > VIEW_H + 24) then
+            LoseLife()
+        end
+    end
+
+    // Auto-demo mode (boards without buttons): walk right and jump
+    // over walls, pits and enemies.
+    def autoPilot()
+        this.vx = playerSpeed
+        this.facing = DIR.RIGHT
+
+        if (!this.onGround) then
+            // In the air: stop drifting into an enemy unless we are
+            // clearly above it (falling onto it is a stomp, that is fine)
+            foreach (var e in enemies)
+                if (e.alive and e.started and e.squashTimer == 0) then
+                    var dx = e.x - this.x
+                    if (dx > 0 and dx < 28 and this.y > e.y - 16) then
+                        this.vx = 0
+                    end
+                end
+            end
+            return
+        end
+
+        var jump = false
+        var backOff = false
+
+        // Solid wall ahead at body height (pipe, stair, block...)
+        var aheadX = this.x + PLAYER_HALF_W + 6
+        if (IsSolidPixel(aheadX, this.y) or
+            IsSolidPixel(aheadX, this.y + PLAYER_HALF_H - 2)) then
+            jump = true
+        end
+
+        // Pit ahead: nothing solid all the way down in the next column.
+        // If there IS something lower it's just a step down: walk off it.
+        if (!jump) then
+            var checkC = (this.x + PLAYER_HALF_W + 4) div TILE
+            var footR = (this.y + PLAYER_HALF_H + 2) div TILE
+            if (!IsSolidTile(GetTile(checkC, footR))) then
+                var hasFloorBelow = false
+                for (var r = footR;r < MAP_ROWS;r++)
+                    if (IsSolidTile(GetTile(checkC, r))) then
+                        hasFloorBelow = true
+                    end
+                end
+                if (!hasFloorBelow) then
+                    // Jump at the last grounded moment: covers wider
+                    // pits and, when there are bricks overhead, the
+                    // head bump still drops us on the far side.
+                    jump = this.x + PLAYER_HALF_W >= checkC * TILE + 6
+                else
+                    // Step down: if the column right after the landing
+                    // spot is a pit we would fall in while still in the
+                    // air, so jump over both from up here instead.
+                    var floorBeyond = false
+                    for (var r = footR;r < MAP_ROWS;r++)
+                        if (IsSolidTile(GetTile(checkC + 1, r))) then
+                            floorBeyond = true
+                        end
+                    end
+                    jump = !floorBeyond
+                end
+            end
+        end
+
+        // Enemy ahead at similar height: jump over it with enough room.
+        // If it is already inside the collision radius, back away first
+        // (jumping that close would clip it on the way up).
+        foreach (var e in enemies)
+            if (e.alive and e.started and e.squashTimer == 0) then
+                var dx = e.x - this.x
+                if (abs(e.y - this.y) < 14) then
+                    if (dx > 14 and dx < 48) then
+                        jump = true
+                    elsif (dx > -6 and dx <= 14) then
+                        backOff = true
+                    end
+                end
+            end
+        end
+
+        if (backOff) then
+            this.vx = -playerSpeed
+            this.facing = DIR.LEFT
+        elsif (jump) then
+            this.vy = jumpSpeed
+            this.onGround = false
+            PlayJumpSound()
+        end
+    end
+
+    def pickCoinAt(px, py)
+        var c = px div TILE
+        var r = py div TILE
+        if (GetTile(c, r) == T_COIN) then
+            SetTile(c, r, T_EMPTY)
+            CollectCoin(100)
+        end
+    end
+
+    def draw()
+        // Blink while invulnerable
+        if (this.invulnerable > 0 and (int(this.invulnerable * speedScale) mod 6) < 3) then
+            return
+        end
+
+        var sx = this.x - camX
+        var sy = this.y
+        var eyeOff = this.facing == DIR.RIGHT ? 2 : -4
+
+        // Cap
+        draw.color = 0xE03030
+        draw.rect(sx - 6, sy - 8, 12, 3, true)
+        // Face
+        draw.color = 0xF8B888
+        draw.rect(sx - 5, sy - 5, 10, 4, true)
+        // Eye
+        draw.color = 0x202020
+        draw.rect(sx + eyeOff, sy - 5, 2, 2, true)
+        // Body (overalls)
+        draw.color = 0x2048D8
+        draw.rect(sx - 6, sy - 1, 12, 6, true)
+        // Shirt arms
+        draw.color = 0xE03030
+        draw.rect(sx - 6, sy - 1, 2, 3, true)
+        draw.rect(sx + 4, sy - 1, 2, 3, true)
+        // Boots (alternate while walking)
+        draw.color = 0x703008
+        if (this.onGround and this.vx != 0 and ((int(this.walkFrame * speedScale) div 4) mod 2) == 0) then
+            draw.rect(sx - 6, sy + 5, 4, 3, true)
+            draw.rect(sx + 2, sy + 5, 4, 3, true)
+        else
+            draw.rect(sx - 5, sy + 5, 4, 3, true)
+            draw.rect(sx + 1, sy + 5, 4, 3, true)
+        end
+    end
+end
+
+// ----------------------------------------------------------------
+// GOOMBA
+// ----------------------------------------------------------------
+class ObjGoomba
+    def init(col, row)
+        this.x = col * TILE + 8
+        this.y = row * TILE + 8
+        this.vx = -enemySpeed
+        this.vy = 0
+        this.onGround = false
+        this.alive = true
+        this.squashTimer = 0
+        this.started = false
+    end
+
+    def update()
+        if (!this.alive) then return end
+
+        if (this.squashTimer > 0) then
+            this.squashTimer--
+            if (this.squashTimer <= 0) then this.alive = false end
+            return
+        end
+
+        // Activate only when near the camera
+        if (!this.started) then
+            if (this.x - camX < VIEW_W + 24) then
+                this.started = true
+            else
+                return
+            end
+        end
+
+        var oldVx = this.vx
+        ApplyGravity(this)
+        ResolveHorizontal(this, ENEMY_HALF_W, ENEMY_HALF_H)
+        if (this.vx == 0) then
+            this.vx = oldVx > 0 ? -enemySpeed : enemySpeed
+        end
+        ResolveVertical(this, ENEMY_HALF_W, ENEMY_HALF_H, false)
+
+        // Turn around at platform edges
+        if (this.onGround) then
+            var frontX = this.x + (this.vx > 0 ? ENEMY_HALF_W + 2 : -ENEMY_HALF_W - 2)
+            var footY = this.y + ENEMY_HALF_H + 4
+            if (!IsSolidPixel(frontX, footY)) then
+                this.vx = -this.vx
+            end
+        end
+
+        // Fell into a pit
+        if (this.y > VIEW_H + 24) then
+            this.alive = false
+        end
+    end
+
+    def stomp()
+        this.squashTimer = int(20 / speedScale)
+        score += 100
+        PlayStompSound()
+    end
+
+    def draw()
+        if (!this.alive) then return end
+        var sx = this.x - camX
+        if (sx < -16 or sx > VIEW_W + 16) then return end
+        var sy = this.y
+
+        if (this.squashTimer > 0) then
+            draw.color = 0x984818
+            draw.rect(sx - 7, sy + 2, 14, 4, true)
+            return
+        end
+
+        // Body
+        draw.color = 0x984818
+        draw.ellipse(sx, sy - 1, 7, 6, true)
+        // Feet
+        draw.color = 0x502808
+        draw.rect(sx - 7, sy + 4, 5, 3, true)
+        draw.rect(sx + 2, sy + 4, 5, 3, true)
+        // Eyes
+        draw.color = 0xFFFFFF
+        draw.rect(sx - 4, sy - 4, 3, 4, true)
+        draw.rect(sx + 1, sy - 4, 3, 4, true)
+        draw.color = 0x202020
+        draw.rect(sx - 3, sy - 2, 2, 2, true)
+        draw.rect(sx + 1, sy - 2, 2, 2, true)
+    end
+end
+
+// ----------------------------------------------------------------
+// Game flow
+// ----------------------------------------------------------------
+
+func SpawnEnemies()
+    enemies = []
+    foreach (var spawn in enemySpawns)
+        enemies.append(ObjGoomba(spawn[0], spawn[1]))
+    end
+end
+
+func StartLevel(n)
+    currentLevelNum = n
+    BuildLevel(n)
+    SpawnEnemies()
+    player.reset()
+    camX = 0
+    gameState = GAME_STATE.PLAYING
+
+    // Keep the track running across levels: only (re)start it if it's
+    // not already playing (e.g. first level, or after a game over).
+    if (soundOk and not Sound.isMusicPlaying()) then
+        musicOk = StartMusic()
+    end
+end
+
+func ResetAfterDeath()
+    SpawnEnemies()
+    player.reset()
+    camX = 0
+end
+
+func LoseLife()
+    lives--
+    PlayDeathSound()
+    if (lives <= 0) then
+        gameState = GAME_STATE.GAME_OVER
+        stateTimer = levelClearFrames
+        StopMusic()
+        PlayGameOverSound()
+    else
+        ResetAfterDeath()
+    end
+end
+
+func CheckEnemyHits()
+    foreach (var e in enemies)
+        if (!e.alive or e.squashTimer > 0 or !e.started) then continue end
+
+        if (abs(player.x - e.x) < 11 and abs(player.y - e.y) < 12) then
+            if (player.vy > 0.5 * speedScale and player.y < e.y - 2) then
+                // Stomp!
+                e.stomp()
+                player.vy = stompBounce
+            elsif (player.invulnerable == 0) then
+                LoseLife()
+                return
+            end
+        end
+    end
+end
+
+func CheckFlag()
+    if (player.x >= flagCol * TILE + 4) then
+        score += 1000
+        gameState = GAME_STATE.LEVEL_CLEAR
+        stateTimer = levelClearFrames
+        PlayClearSound()
+    end
+end
+
+func UpdateCamera()
+    var target = player.x - 100
+    camX = Clamp(target, 0, levelCols * TILE - VIEW_W)
+end
+
+func UpdatePlaying()
+    if (platform() == HW_WIN32 and tapNext) then
+        var nextLevel = currentLevelNum + 1
+        if (nextLevel > TOTAL_LEVELS) then nextLevel = 1 end
+        StartLevel(nextLevel)
+        return
+    end
+
+    // Safety: if the loop ever drops out, bring the music back.
+    if (musicOk and not Sound.isMusicPlaying()) then
+        musicOk = StartMusic()
+    end
+
+    player.update()
+    if (gameState != GAME_STATE.PLAYING) then return end
+
+    foreach (var e in enemies)
+        e.update()
+    end
+
+    CheckEnemyHits()
+    if (gameState != GAME_STATE.PLAYING) then return end
+
+    CheckFlag()
+    UpdateCamera()
+end
+
+// ----------------------------------------------------------------
+// Drawing
+// ----------------------------------------------------------------
+
+func DrawTile(t, sx, sy, c, r)
+    if (t == T_GROUND) then
+        draw.color = COL_GROUND
+        draw.rect(sx, sy, TILE, TILE, true)
+        draw.color = COL_GROUND_TOP
+        if (GetTile(c, r - 1) != T_GROUND) then
+            draw.rect(sx, sy, TILE, 3, true)
+        end
+        draw.color = COL_BRICK_DARK
+        draw.rect(sx + 7, sy + 6, 2, 2, true)
+        draw.rect(sx + 2, sy + 11, 2, 2, true)
+
+    elsif (t == T_BRICK) then
+        draw.color = COL_BRICK
+        draw.rect(sx, sy, TILE, TILE, true)
+        draw.color = COL_BRICK_DARK
+        draw.rect(sx, sy + 7, TILE, 1, true)
+        draw.rect(sx, sy + 15, TILE, 1, true)
+        draw.rect(sx + 7, sy, 1, 7, true)
+        draw.rect(sx + 3, sy + 8, 1, 7, true)
+        draw.rect(sx + 11, sy + 8, 1, 7, true)
+
+    elsif (t == T_QBLOCK) then
+        draw.color = COL_QBLOCK
+        draw.rect(sx, sy, TILE, TILE, true)
+        draw.color = COL_QBLOCK_DARK
+        draw.rect(sx, sy, TILE, TILE, false)
+        draw.text(sx + 5, sy + 4, "?", 0xFFFFFF)
+
+    elsif (t == T_USED) then
+        draw.color = COL_USED
+        draw.rect(sx, sy, TILE, TILE, true)
+        draw.color = COL_BRICK_DARK
+        draw.rect(sx, sy, TILE, TILE, false)
+
+    elsif (t == T_PIPE) then
+        draw.color = COL_PIPE
+        draw.rect(sx, sy, TILE, TILE, true)
+        draw.color = COL_PIPE_LIGHT
+        draw.rect(sx + 2, sy, 2, TILE, true)
+        draw.color = COL_PIPE_DARK
+        draw.rect(sx + TILE - 2, sy, 2, TILE, true)
+
+    elsif (t == T_PIPETOP) then
+        draw.color = COL_PIPE
+        draw.rect(sx - 1, sy, TILE + 2, TILE, true)
+        draw.color = COL_PIPE_LIGHT
+        draw.rect(sx + 1, sy, 2, TILE, true)
+        draw.color = COL_PIPE_DARK
+        draw.rect(sx - 1, sy, TILE + 2, 2, true)
+        draw.rect(sx - 1, sy + TILE - 2, TILE + 2, 2, true)
+
+    elsif (t == T_COIN) then
+        draw.color = COL_COIN
+        draw.ellipse(sx + 8, sy + 8, 4, 6, true)
+        draw.color = COL_COIN_DARK
+        draw.ellipse(sx + 8, sy + 8, 2, 4, true)
+
+    elsif (t == T_BLOCK) then
+        draw.color = COL_BLOCK
+        draw.rect(sx, sy, TILE, TILE, true)
+        draw.color = COL_BLOCK_DARK
+        draw.rect(sx, sy, TILE, TILE, false)
+        draw.rect(sx + 3, sy + 3, 2, 2, true)
+    end
+end
+
+func DrawBackground()
+    // Sky
+    draw.color = COL_SKY
+    draw.rect(0, 0, VIEW_W, VIEW_H, true)
+
+    // Clouds with 0.5 parallax
+    var cloudCam = camX div 2
+    var firstCloud = cloudCam div 140
+    for (var i = firstCloud;i <= firstCloud + 3;i++)
+        var cx = i * 140 + 40 - cloudCam
+        var cy = 36 + (i mod 3) * 22
+        draw.color = COL_CLOUD
+        draw.ellipse(cx, cy, 16, 8, true)
+        draw.ellipse(cx + 12, cy + 2, 12, 7, true)
+        draw.ellipse(cx - 12, cy + 2, 12, 7, true)
+    end
+
+    // Hills with 0.75 parallax
+    var hillCam = (camX * 3) div 4
+    var firstHill = hillCam div 180
+    for (var i = firstHill;i <= firstHill + 2;i++)
+        var hx = i * 180 + 70 - hillCam
+        draw.color = COL_HILL
+        draw.ellipse(hx, 13 * TILE, 36, 24, true)
+    end
+end
+
+func DrawFlag()
+    var px = flagCol * TILE + 8 - camX
+    if (px < -24 or px > VIEW_W + 24) then return end
+
+    // Pole
+    draw.color = 0xC8C8C8
+    draw.rect(px - 1, 4 * TILE, 3, 9 * TILE, true)
+    // Ball on top
+    draw.color = COL_PIPE
+    draw.ellipse(px, 4 * TILE - 3, 4, 4, true)
+    // Flag
+    draw.color = 0xF8F8F8
+    draw.rect(px - 13, 4 * TILE + 4, 12, 9, true)
+    draw.color = COL_PIPE
+    draw.ellipse(px - 7, 4 * TILE + 8, 3, 3, true)
+    // Base block
+    draw.color = COL_BLOCK
+    draw.rect(px - 8, 13 * TILE - 16, 16, 16, true)
+    draw.color = COL_BLOCK_DARK
+    draw.rect(px - 8, 13 * TILE - 16, 16, 16, false)
+end
+
+func DrawCastle()
+    var cx = castleCol * TILE - camX
+    if (cx < -90 or cx > VIEW_W + 90) then return end
+    var baseY = 13 * TILE
+
+    // Main body
+    draw.color = 0xB0B0B0
+    draw.rect(cx, baseY - 48, 80, 48, true)
+    // Tower
+    draw.rect(cx + 16, baseY - 76, 48, 28, true)
+    // Battlements
+    draw.color = 0x909090
+    for (var i = 0;i < 5;i++)
+        draw.rect(cx + i * 16 + 2, baseY - 56, 10, 8, true)
+    end
+    for (var i = 0;i < 3;i++)
+        draw.rect(cx + 18 + i * 16, baseY - 84, 10, 8, true)
+    end
+    // Door
+    draw.color = 0x303030
+    draw.rect(cx + 30, baseY - 24, 20, 24, true)
+    draw.ellipse(cx + 40, baseY - 24, 10, 8, true)
+    // Windows
+    draw.rect(cx + 8, baseY - 40, 8, 10, true)
+    draw.rect(cx + 64, baseY - 40, 8, 10, true)
+end
+
+func DrawLevel()
+    DrawBackground()
+
+    var firstCol = camX div TILE - 1
+    var lastCol = firstCol + (VIEW_W div TILE) + 2
+    if (firstCol < 0) then firstCol = 0 end
+    if (lastCol >= levelCols) then lastCol = levelCols - 1 end
+
+    DrawCastle()
+    DrawFlag()
+
+    for (var c = firstCol;c <= lastCol;c++)
+        for (var r = 0;r < MAP_ROWS;r++)
+            var t = level.get(c, r)
+            if (t != T_EMPTY) then
+                DrawTile(t, c * TILE - camX, r * TILE, c, r)
+            end
+        end
+    end
+
+    foreach (var e in enemies)
+        e.draw()
+    end
+
+    player.draw()
+    DrawHUD()
+end
+
+func DrawHUD()
+    draw.text(4, 2, "SCORE " + score.toString(), 0xFFFFFF)
+    draw.text(110, 2, "C " + coins.toString(), 0xFFE020)
+    draw.text(150, 2, "W 1-" + currentLevelNum.toString(), 0xFFFFFF)
+    draw.text(204, 2, "LIVES " + lives.toString(), 0xFFFFFF)
+end
+
+func DrawCenteredText(text, y, color)
+    var x = (VIEW_W / 2) - (text.size() * 3)
+    draw.text(x, y, text, color)
+end
+
+func DrawTitle()
+    draw.color = COL_SKY
+    draw.rect(0, 0, VIEW_W, VIEW_H, true)
+
+    // Decorative ground strip
+    draw.color = COL_GROUND
+    draw.rect(0, 208, VIEW_W, 32, true)
+    draw.color = COL_GROUND_TOP
+    draw.rect(0, 208, VIEW_W, 3, true)
+
+    // Decorative clouds
+    draw.color = COL_CLOUD
+    draw.ellipse(48, 40, 16, 8, true)
+    draw.ellipse(60, 42, 12, 7, true)
+    draw.ellipse(200, 60, 16, 8, true)
+    draw.ellipse(212, 62, 12, 7, true)
+
+    // Logo panel made of "bricks"
+    draw.color = COL_BRICK
+    draw.rect(48, 76, 160, 40, true)
+    draw.color = COL_BRICK_DARK
+    draw.rect(48, 76, 160, 40, false)
+    draw.rect(48, 95, 160, 1, true)
+    DrawCenteredText("SUPER JARU", 84, 0xFFFFFF)
+    DrawCenteredText("BROS", 102, 0xFFE020)
+
+    // Decorative ? block
+    DrawTile(T_QBLOCK, 120, 140, -10, -10)
+
+    if (hasInput) then
+        DrawCenteredText("PRESS SPACE TO START", 176, 0xFFFF80)
+        DrawCenteredText("ARROWS MOVE - SPACE JUMP", 190, 0xE0E0FF)
+    else
+        DrawCenteredText("AUTO DEMO MODE", 176, 0xFFFF80)
+    end
+end
+
+func IsStartPressed()
+    if (!hasInput) then
+        // Auto-demo mode: act as if start were pressed when the
+        // state timer runs out (set on entering each state).
+        stateTimer--
+        return stateTimer <= 0
+    end
+    return tapStart
+end
+
+func StartTitle()
+    score = 0
+    coins = 0
+    lives = 3
+    currentLevelNum = 1
+    stateTimer = levelClearFrames
+    gameState = GAME_STATE.START
+end
+
+// One logic step (the keys come from ReadInput)
+func UpdateGame()
+    switch (gameState)
+        case GAME_STATE.START :
+            if (IsStartPressed()) then
+                score = 0
+                coins = 0
+                lives = 3
+                StartLevel(1)
+            end
+
+        case GAME_STATE.PLAYING :
+            UpdatePlaying()
+
+        case GAME_STATE.LEVEL_CLEAR :
+            stateTimer--
+            if (stateTimer <= 0) then
+                if (currentLevelNum >= TOTAL_LEVELS) then
+                    gameState = GAME_STATE.WIN
+                    stateTimer = levelClearFrames
+                    StopMusic()
+                else
+                    StartLevel(currentLevelNum + 1)
+                end
+            end
+
+        case GAME_STATE.GAME_OVER :
+            if (IsStartPressed()) then
+                StartTitle()
+            end
+
+        case GAME_STATE.WIN :
+            if (IsStartPressed()) then
+                StartTitle()
+            end
+    end
+
+    // A tap counts once: not again in the catch-up steps
+    tapJump = false
+    tapStart = false
+    tapNext = false
+end
+
+// Logic steps due, as returned by Display.update() (see the main loop)
+var steps = 1
+
+func DrawGame()
+    if (gameState == GAME_STATE.START) then
+        DrawTitle()
+    else
+        DrawLevel()
+
+        if (gameState == GAME_STATE.LEVEL_CLEAR) then
+            DrawCenteredText("LEVEL CLEAR!", 104, 0xFFFF00)
+        elsif (gameState == GAME_STATE.GAME_OVER) then
+            DrawCenteredText("GAME OVER", 96, 0xFF4040)
+            DrawCenteredText("PRESS SPACE", 112, 0xFFFFFF)
+        elsif (gameState == GAME_STATE.WIN) then
+            DrawCenteredText("YOU WIN!", 88, 0xFFE020)
+            DrawCenteredText("THANK YOU JARU!", 104, 0xFFFFFF)
+            DrawCenteredText("PRESS SPACE", 128, 0xE0E0FF)
+        end
+    end
+
+    steps = Display.update()
+end
+
+// ================================================================
+// Main
+// ================================================================
+println("SuperJaru - mem use: ", memUse(), " free: ", memFree())
+SetupSpeed()
+SetupInput()
+InitScreen()
+InitSound()
+
+player = ObjPlayer()
+BuildLevel(1)
+StartTitle()
+
+var frameCount = 0
+var lastFpsTime = clock()
+
+Display.fps = GAME_FPS
+
+while (true)
+    ReadInput()
+
+    // If the last frame came late, first the steps it missed (no drawing)
+    while (steps > 1)
+        UpdateGame()
+        steps = steps - 1
+    end
+
+    frameCount++
+    UpdateGame()
+    DrawGame()
+
+    if (clock() - lastFpsTime >= 1000) then
+        println("FPS: ", frameCount, " Score: ", score, " Mem: ", memUse())
+        frameCount = 0
+        lastFpsTime = clock()
+    end
+end

@@ -1,78 +1,78 @@
 // =================================================================
-// JaruMoves - Construccion de las fases
+// JaruMoves - Building the phases
 //
-// Las cuatro fases comparten un unico modelo de escenario: dos
-// arrays de una entrada por columna de 8 px.
+// All four phases share a single scenery model: two
+// arrays with one entry per 8 px column.
 //
-//   surfY[c]  Y de la superficie solida (suelo, cubierta del puente,
-//             lecho del rio). NO_GROUND = vacio (hueco, agua abierta).
-//   overY[c]  Y de la plataforma superior atravesable desde abajo
-//             (piso alto del puente, troncos y rocas de la jungla).
-//             NO_GROUND = no hay.
+//   surfY[c]  Y of the solid surface (ground, bridge deck,
+//             river bed). NO_GROUND = empty (gap, open water).
+//   overY[c]  Y of the upper platform that can be passed through from below
+//             (bridge upper level, jungle logs and rocks).
+//             NO_GROUND = none.
 //
-// Con eso valen tanto el puente con huecos como el perfil de colinas
-// que el helicoptero no puede tocar o el lecho del rio.
+// That covers the bridge with gaps as well as the hill profile
+// the helicopter must not touch, or the river bed.
 //
-// Las oleadas son una lista ordenada de [pxDisparo, tipo, y] y los
-// objetos recogibles otra igual. El nivel se recorre por scrollX, asi
-// que basta comparar contra el primer elemento pendiente.
+// Waves are a sorted list of [pxTrigger, type, y] and the
+// pickup objects another one just like it. The level advances by scrollX, so
+// it is enough to compare against the first pending element.
 // =================================================================
 
 const TOTAL_PHASES = 4
 
-const PH_BRIDGE = 1     // Fase 1: el jeep sobre el puente
-const PH_HELI   = 2     // Fase 2: el helicoptero
-const PH_RIVER  = 3     // Fase 3: el rio a nado
-const PH_JUNGLE = 4     // Fase 4: la jungla y el cuartel enemigo
+const PH_BRIDGE = 1     // Phase 1: the jeep on the bridge
+const PH_HELI   = 2     // Phase 2: the helicopter
+const PH_RIVER  = 3     // Phase 3: swimming the river
+const PH_JUNGLE = 4     // Phase 4: the jungle and the enemy headquarters
 
 
-const TCOL = 8          // ancho de columna del escenario en px
-const PLAY_TOP = 0      // primera fila del campo de juego
-const PLAY_BOT = 214    // ultima fila (debajo va el panel)
+const TCOL = 8          // scenery column width in px
+const PLAY_TOP = 0      // first row of the playfield
+const PLAY_BOT = 214    // last row (the panel goes below)
 const HUD_Y = 214
 const HUD_H = 26
 
 const NO_GROUND = 9999
 
-// Geometria de la fase 1
-const DECK_LOW  = 160   // cubierta baja del puente
-const DECK_HIGH = 120   // pasarela alta
+// Phase 1 geometry
+const DECK_LOW  = 160   // low deck of the bridge
+const DECK_HIGH = 120   // high walkway
 
-// Alturas de pasada de los helicopteros de la fase 1. El canon del jeep
-// tira en horizontal a la altura DECK_LOW - 13, asi que la baja se barre
-// desde la cubierta y la alta obliga a saltar. Se alternan para que la fase
-// no sea siempre el mismo gesto.
+// Pass heights of the phase 1 helicopters. The jeep's cannon
+// fires horizontally at height DECK_LOW - 13, so the low one is swept
+// from the deck and the high one forces a jump. They alternate so the phase
+// is not always the same move.
 const CHOP_LOW  = 138
 const CHOP_HIGH = 114
-const WATER_Y   = 192   // lamina de agua bajo el puente (multiplo de 8: cae
-                        // en frontera de tile)
+const WATER_Y   = 192   // water surface under the bridge (multiple of 8: it falls
+                        // on a tile boundary)
 
-// Geometria de la fase 3
-const RIVER_TOP = 40    // superficie del rio (multiplo de 8)
+// Phase 3 geometry
+const RIVER_TOP = 40    // river surface (multiple of 8)
 
-// Tipos de enemigo
-const FK_CHOPPER = 0    // helicoptero enemigo (fases 1 y 2)
-const FK_JEEP    = 1    // jeep enemigo sobre la cubierta
-const FK_PLANE   = 2    // caza rasante (fase 2)
-const FK_AA      = 3    // bateria antiaerea anclada al suelo
-const FK_MINE    = 4    // mina fondeada (fase 3)
-const FK_FISH    = 5    // torpedo humano (fase 3)
-const FK_SOLDIER = 6    // soldado a pie (fase 4)
-const FK_MORTAR  = 7    // nido de mortero atrincherado (fase 4)
+// Enemy types
+const FK_CHOPPER = 0    // enemy helicopter (phases 1 and 2)
+const FK_JEEP    = 1    // enemy jeep on the deck
+const FK_PLANE   = 2    // low-flying fighter (phase 2)
+const FK_AA      = 3    // anti-aircraft battery anchored to the ground
+const FK_MINE    = 4    // moored mine (phase 3)
+const FK_FISH    = 5    // human torpedo (phase 3)
+const FK_SOLDIER = 6    // foot soldier (phase 4)
+const FK_MORTAR  = 7    // entrenched mortar nest (phase 4)
 
-// Objetos recogibles
-const PK_AMMO  = 0      // caja de municion: +score
-const PK_MEDAL = 1      // botiquin: +1 de energia
+// Pickup objects
+const PK_AMMO  = 0      // ammo box: +score
+const PK_MEDAL = 1      // medkit: +1 energy
 
-// ---------------- Datos de la fase en curso ----------------
+// ---------------- Current phase data ----------------
 var surfY = []
 var overY = []
 var phaseCols = 0
-var phaseEndPx = 0      // scrollX (o worldX del heroe) que cierra la fase
+var phaseEndPx = 0      // scrollX (or the hero's worldX) that ends the phase
 var waves = []
 var drops = []
 
-// Paleta de la fase
+// Phase palette
 var colSky1 = 0x102848
 var colSky2 = 0x1C4470
 var colSky3 = 0x2C6098
@@ -81,7 +81,7 @@ var colFar  = 0x243C58
 var colNear = 0x1A2C40
 var colWater = 0x184C70
 
-// Perfil de la sierra del fondo: 24 alturas que se repiten.
+// Background mountain range profile: 24 repeating heights.
 const FAR_N = 24
 var farH[FAR_N]
 
@@ -95,7 +95,7 @@ func BuildFarRidge(base, amp)
     end
 end
 
-// ---------------- Acceso al escenario ----------------
+// ---------------- Scenery access ----------------
 func SurfAt(c)
     if (c < 0) then return surfY[0] end
     if (c >= phaseCols) then return surfY[phaseCols - 1] end
@@ -108,7 +108,7 @@ func OverAt(c)
     return overY[c]
 end
 
-// Superficie solida bajo una X del mundo (en px)
+// Solid surface under a world X (in px)
 func SurfAtPx(wx)
     return SurfAt(int(wx) div TCOL)
 end
@@ -117,7 +117,7 @@ func OverAtPx(wx)
     return OverAt(int(wx) div TCOL)
 end
 
-// ---------------- Oleadas ----------------
+// ---------------- Waves ----------------
 func AddWave(trigPx, kind, y)
     waves.append([trigPx, kind, y])
 end
@@ -139,13 +139,13 @@ func SortPairs(lst)
 end
 
 // =================================================================
-// Fase 1 - El puente
+// Phase 1 - The bridge
 //
-// Cubierta baja continua rota por huecos de 2 a 4 columnas (16-32 px,
-// siempre por debajo de los 52 px que alcanza el salto del jeep) y
-// pasarelas altas sobre los tramos largos. La pasarela nunca llega a
-// menos de cinco columnas de un hueco: asi el jeep que baja de ella
-// siempre cae sobre suelo firme.
+// Continuous low deck broken by gaps of 2 to 4 columns (16-32 px,
+// always under the 52 px the jeep's jump reaches) and
+// high walkways over the long stretches. A walkway never ends
+// less than five columns from a gap: that way the jeep coming down from it
+// always lands on solid ground.
 // =================================================================
 func BuildBridge()
     phaseCols = 460
@@ -165,13 +165,13 @@ func BuildBridge()
     waves = []
     drops = []
 
-    // --- cubierta baja: tramos solidos separados por huecos ---
+    // --- low deck: solid stretches separated by gaps ---
     var c = 0
-    var run = 26            // arranque solido y largo
+    var run = 26            // long solid start
     var gap = 0
     while (c < phaseCols)
         if (c >= phaseCols - 30) then
-            surfY.append(DECK_LOW)      // final solido
+            surfY.append(DECK_LOW)      // solid ending
         elsif (run > 0) then
             surfY.append(DECK_LOW)
             run--
@@ -185,7 +185,7 @@ func BuildBridge()
         c++
     end
 
-    // --- pasarelas altas sobre los tramos largos ---
+    // --- high walkways over the long stretches ---
     var runStart = 0
     for (c = 1;c <= phaseCols;c++)
         var solid = c < phaseCols and surfY[c] != NO_GROUND
@@ -199,22 +199,22 @@ func BuildBridge()
                 for (var k = from;k < from + span;k++)
                     overY[k] = DECK_HIGH
                 end
-                // un botiquin en mitad de la pasarela
+                // a medkit in the middle of the walkway
                 AddDrop((from + span / 2) * TCOL, PK_MEDAL, DECK_HIGH - 10)
             end
         end
         if (not wasSolid and solid) then runStart = c end
     end
 
-    // --- oleadas ---
+    // --- waves ---
     var px = 340
     var n = 0
     while (px < phaseEndPx - 200)
         if (n mod 3 == 0) then
             AddWave(px, FK_JEEP, 0)
         else
-            // La y de la oleada es la ALTURA DE PASADA a la que baja el
-            // helicoptero, no donde aparece: entra por arriba y desciende.
+            // The wave's y is the PASS HEIGHT the helicopter drops down
+            // to, not where it appears: it comes in from the top and descends.
             AddWave(px, FK_CHOPPER, n mod 2 == 0 ? CHOP_LOW : CHOP_HIGH)
         end
         if (n mod 4 == 3) then
@@ -230,10 +230,10 @@ func BuildBridge()
 end
 
 // =================================================================
-// Fase 2 - El helicoptero
+// Phase 2 - The helicopter
 //
-// Aqui el escenario es solo silueta: tocar la copa de los arboles o
-// salirse por arriba mata. No hay plataformas.
+// Here the scenery is only a silhouette: touching the treetops or
+// going off the top kills you. There are no platforms.
 // =================================================================
 func BuildHeli()
     phaseCols = 440
@@ -293,11 +293,11 @@ func BuildHeli()
 end
 
 // =================================================================
-// Fase 3 - El rio
+// Phase 3 - The river
 //
-// El buzo nada entre la superficie y el lecho. Las minas estan
-// fondeadas (no se mueven con el scroll mas que por el propio
-// desplazamiento) y los torpedos humanos persiguen en vertical.
+// The diver swims between the surface and the bed. The mines are
+// moored (they do not move other than through the scrolling
+// itself) and the human torpedoes chase vertically.
 // =================================================================
 func BuildRiver()
     phaseCols = 360
@@ -353,11 +353,11 @@ func BuildRiver()
 end
 
 // =================================================================
-// Fase 4 - La jungla y el cuartel
+// Phase 4 - The jungle and the headquarters
 //
-// Suelo plano a una sola altura con fosos de 3 a 5 columnas (24-40 px,
-// contra los ~56 px que salta el soldado) y troncos suspendidos. Las
-// ultimas columnas son explanada: ahi se levanta el cuartel.
+// Flat ground at a single height with pits of 3 to 5 columns (24-40 px,
+// against the ~56 px the soldier jumps) and hanging logs. The
+// last columns are open ground: that is where the headquarters stands.
 // =================================================================
 const JUNGLE_GROUND = 176
 
@@ -398,16 +398,16 @@ func BuildJungle()
         c++
     end
 
-    // troncos: plataformas cortas sobre los tramos largos
+    // logs: short platforms over the long stretches
     var runStart = 0
     for (c = 1;c <= phaseCols;c++)
         var solid = c < phaseCols and surfY[c] != NO_GROUND
         var wasSolid = surfY[c - 1] != NO_GROUND
         if (wasSolid and not solid) then
             var runLen = c - runStart
-            // El tronco arranca siete columnas despues del borde: el
-            // soldado que acaba de saltar el foso cae unos 24 px dentro
-            // del tramo y no debe quedarse subido encima.
+            // The log starts seven columns after the edge: the
+            // soldier who has just jumped the pit lands about 24 px into
+            // the stretch and must not end up standing on top of it.
             if (runLen >= 16) then
                 var from = runStart + 7
                 var span = runLen - 12

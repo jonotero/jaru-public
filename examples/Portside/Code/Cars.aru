@@ -1,0 +1,708 @@
+// Vehicles and Dani: driving, walking, getting in and out, and the collisions
+// of both with the city and with each other.
+use Math, Sprite, Draw, Sound
+
+const KIND_TOW = 0
+const KIND_SEDAN = 1
+const KIND_VAN = 2
+const KIND_SPORTS = 3
+
+// One value per kind of vehicle. Speeds in px/s, turning in rad/s.
+var K_MAX = [75.0, 110.0, 85.0, 145.0]
+var K_ACC = [70.0, 115.0, 80.0, 185.0]
+var K_BRAKE = [150.0, 210.0, 160.0, 150.0]
+var K_TURN = [1.9, 2.4, 1.8, 2.7]
+var K_GRIP = [20.0, 22.0, 18.0, 12.0]
+var K_OFF = [8.5, 5.5, 6.5, 5.0]         // from the centre to each of its two circles
+var K_RAD = [6.5, 6.0, 6.5, 6.0]
+var K_HP = [140.0, 100.0, 160.0, 80.0]
+var K_NAME = ["tow truck", "sedan", "van", "sports car"]
+
+// Frames of the vehicle sheet: one per vehicle, looking north.
+const ROW_TOW = 0
+const ROW_TOW_LOADED = 1
+const ROW_BLUE = 2
+const ROW_RED = 3
+const ROW_GREY = 4
+const ROW_GREEN = 5
+const ROW_TAXI = 6
+const ROW_VAN = 7
+const ROW_VAN_GREEN = 8
+const ROW_SPORTS = 9
+const ROW_POLICE = 10
+
+const MODE_PARKED = 0
+const MODE_PLAYER = 1
+const MODE_TRAFFIC = 2
+const MODE_POLICE = 3
+
+struct Car
+    var active = false
+    var kind = 1
+    var row = 2
+    var x = 0.0, y = 0.0
+    var a = 0.0
+    var vx = 0.0, vy = 0.0
+    var hp = 100.0
+    var mode = 0
+    var owned = false       // Dani may take it without it being a theft
+    var locked = false
+    var loaded = false      // the tow truck carries a car
+    var mission = false     // reserved by a job: never recycled
+    var parkedCop = false   // a patrol that waits until there is a search
+    // driving by itself
+    var nFrom = 0, nTo = 0
+    var wx = 0.0, wy = 0.0, w2x = 0.0, w2y = 0.0
+    var wstage = 0
+    var spd = 0.0
+    var stuck = 0.0
+    var ghost = 0.0
+    var offroad = false
+    var fire = 0.0          // a patrol: seconds until its next shot
+    var wasTraffic = false  // it drove by itself until its engine died
+    // the officer of a patrol
+    var oOut = 0            // 0 = at the wheel, 1 = on foot after Dani, 2 = walking back to the car, 3 = down
+    var ox = 0.0, oy = 0.0
+    var oDir = 4
+    var oPhase = 0
+    var oWalk = false
+    var oHp = 2             // the bullets he takes
+    var oLost = 0.0         // seconds without seeing Dani
+    var oStall = 0.0        // seconds held up by something
+    var oTired = 0.0        // seconds until he tries on foot again, after giving up
+    var oWayX = 0.0, oWayY = 0.0    // where he walks to next, on a way round something
+    var oWayLen = 0         // cells of that way: 0 = straight there, -1 = there is no way
+    var oPlan = 0.0         // seconds until he looks for the way again
+    var oAim = 0.0          // seconds left with the pistol up
+    var oDown = 0.0         // seconds left lying on the street
+    // who is near, for when it drives by itself (AiLookAround)
+    var nearCars = nil
+    var nearPeds = nil
+    var nearAt = -1000      // the step it last looked around
+    var nearEpoch = -1
+end
+
+const MAX_CARS = 30
+var cars = []
+// Goes up whenever a car or a person is put somewhere at once: who drives
+// by itself then looks around again before trusting who was near.
+var nearEpoch = 0
+// The places in cars that are, or have been, a patrol.
+var copIdx = []
+var sprCars = Sprite.load("Sprites/Vehicles.spr")
+var sprPeople = Sprite.load("Sprites/People.spr")
+var sprSmoke = Sprite.load("Sprites/Smoke.spr")
+var sprBeam = Sprite.load("Sprites/Beam.spr")
+var sprFlash = Sprite.load("Sprites/Flash.spr")
+sprBeam.frameRate = 0
+sprFlash.frameRate = 0
+sprCars.frameRate = 0
+sprPeople.frameRate = 0
+sprSmoke.frameRate = 0
+
+var frameCount = 0
+
+// ---- Dani --------------------------------------------------------------------
+var daniX = 0.0
+var daniY = 0.0
+var daniDir = 4
+var daniPhase = 0
+var daniMoving = false
+var daniVX = 0.0
+var daniVY = 0.0
+var inCar = -1
+var aimTime = 0.0           // seconds left with the pistol up, after a shot
+
+// What happened this step, for the police and the jobs to read.
+var evEntered = -1
+var evExited = -1
+var evTheft = false
+var evCrash = 0.0
+var evHitCar = -1
+var evRam = 0.0           // how fast Dani himself drove into another car
+var hitCool = 0.0
+var copLights = false
+
+func NewCar(kind, row, x, y, a16, mode)
+    var idx = -1
+    for (var i = 0; i < cars.size(); i++)
+        var q = cars[i]
+        if ((not q.active) and idx < 0) then idx = i end
+    end
+    if (idx < 0) then
+        if (cars.size() >= MAX_CARS) then return -1 end
+        cars.append(Car())
+        idx = cars.size() - 1
+    end
+    var c = cars[idx]
+    c.active = true
+    nearEpoch = nearEpoch + 1
+    if (mode == MODE_POLICE) then
+        var known = false
+        for (var k = 0; k < copIdx.size(); k++)
+            if (copIdx[k] == idx) then known = true end
+        end
+        if (not known) then copIdx.append(idx) end
+    end
+    c.kind = kind
+    c.row = row
+    c.x = x
+    c.y = y
+    c.a = a16 * PI2 / 16.0
+    c.vx = 0.0
+    c.vy = 0.0
+    c.hp = K_HP[kind]
+    c.mode = mode
+    c.owned = false
+    c.locked = false
+    c.loaded = false
+    c.mission = false
+    c.parkedCop = false
+    c.spd = 0.0
+    c.stuck = 0.0
+    c.ghost = 0.0
+    c.offroad = false
+    c.wstage = 0
+    c.fire = 0.7
+    c.wasTraffic = false
+    c.oOut = 0
+    c.oHp = 2
+    c.oTired = 0.0
+    c.oWayLen = 0
+    c.oPlan = 0.0
+    c.oAim = 0.0
+    c.oDown = 0.0
+    return idx
+end
+
+func CarSpeed(c)
+    return sqrt(c.vx * c.vx + c.vy * c.vy)
+end
+
+func PlayerX()
+    if (inCar >= 0) then
+        var c = cars[inCar]
+        return c.x
+    end
+    return daniX
+end
+
+func PlayerY()
+    if (inCar >= 0) then
+        var c = cars[inCar]
+        return c.y
+    end
+    return daniY
+end
+
+func PlayerSpeed()
+    if (inCar >= 0) then return CarSpeed(cars[inCar]) end
+    if (daniMoving) then return 50.0 end
+    return 0.0
+end
+
+// ---- collisions ------------------------------------------------------------------
+var hitImpact = 0.0
+var slideAssist = true      // off while the player is steering: the wheel decides
+
+// One of the two circles of a car (side = 1 front, -1 rear) against the city.
+func CarCircleVsTiles(c, side)
+    var ofs = K_OFF[c.kind] * side
+    var r = K_RAD[c.kind]
+    var px = c.x + Math.sin(c.a) * ofs
+    var py = c.y - Math.cos(c.a) * ofs
+    ResolveCircle(px, py, r, CAR_BLOCK)
+    if (rcHit) then
+        c.x = c.x + (rcX - px)
+        c.y = c.y + (rcY - py)
+        var vn = c.vx * rcNX + c.vy * rcNY
+        if (vn < 0) then
+            var before = sqrt(c.vx * c.vx + c.vy * c.vy)
+            c.vx = c.vx - rcNX * vn
+            c.vy = c.vy - rcNY * vn
+            var after = sqrt(c.vx * c.vx + c.vy * c.vy)
+            if (0 - vn < 40 and after > before * 0.3 and after > 0.5) then
+                // a glancing touch: the car keeps most of its speed along the wall
+                var keep = before * 0.85 / after
+                c.vx = c.vx * keep
+                c.vy = c.vy * keep
+            elsif (0 - vn >= 40) then
+                // a real crash bounces back a little
+                c.vx = c.vx - rcNX * vn * 0.25
+                c.vy = c.vy - rcNY * vn * 0.25
+            end
+            if (0 - vn > hitImpact) then hitImpact = 0 - vn end
+            // the nose slides along the wall instead of stopping dead against it
+            if (side == 1 and slideAssist) then
+                var fx = Math.sin(c.a)
+                var fy = 0 - Math.cos(c.a)
+                var along = fx * rcNX + fy * rcNY
+                var tx = fx - rcNX * along
+                var ty = fy - rcNY * along
+                if (tx * tx + ty * ty > 0.04) then
+                    c.a = WrapAngle(c.a + Clamp(AngleDiff(HeadingOf(tx, ty), c.a), -0.08, 0.08))
+                end
+            end
+        end
+    end
+end
+
+func CarVsTiles(c)
+    hitImpact = 0.0
+    CarCircleVsTiles(c, 1)
+    CarCircleVsTiles(c, -1)
+    return hitImpact
+end
+
+// The car of the player against every other car: it is pushed out, and the
+// speed it had towards the other one is the strength of the hit.
+func CarVsCars(i)
+    var c = cars[i]
+    var impact = 0.0
+    evHitCar = -1
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var o = cars[j]
+        if (j == i or (not o.active)) then continue end
+        if (Math.abs(o.x - c.x) > 40 or Math.abs(o.y - c.y) > 40) then continue end
+        var minD = K_RAD[c.kind] + K_RAD[o.kind]
+        for (var s1 = 0; s1 < 2; s1++)
+            var off1 = K_OFF[c.kind] * (s1 * 2 - 1)
+            for (var s2 = 0; s2 < 2; s2++)
+                var off2 = K_OFF[o.kind] * (s2 * 2 - 1)
+                var ax = c.x + Math.sin(c.a) * off1
+                var ay = c.y - Math.cos(c.a) * off1
+                var bx = o.x + Math.sin(o.a) * off2
+                var by = o.y - Math.cos(o.a) * off2
+                var dx = ax - bx
+                var dy = ay - by
+                var d2 = dx * dx + dy * dy
+                if (d2 < minD * minD and d2 > 0.01) then
+                    var d = sqrt(d2)
+                    var nx = dx / d
+                    var ny = dy / d
+                    c.x = c.x + nx * (minD - d)
+                    c.y = c.y + ny * (minD - d)
+                    var vn = (c.vx - o.vx) * nx + (c.vy - o.vy) * ny
+                    var own = 0 - (c.vx * nx + c.vy * ny)
+                    if (own > evRam) then evRam = own end
+                    if (vn < 0) then
+                        c.vx = c.vx - nx * vn * 1.25
+                        c.vy = c.vy - ny * vn * 1.25
+                        if (0 - vn > impact) then
+                            impact = 0 - vn
+                            evHitCar = j
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return impact
+end
+
+func DamageCar(c, impact)
+    if (impact < 38) then
+        if (impact > 14) then Sfx(140, 50, Sound.SQUARE, 0.25) end
+        return
+    end
+    c.hp = c.hp - (impact - 38) * 0.45
+    if (c.hp < 0) then c.hp = 0.0 end
+    SfxCrash(0.7)
+    camShake = 4.0
+end
+
+// Is this spot clear of every car? (For getting out.)
+func FreeOfCars(px, py, r, except)
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var o = cars[j]
+        if (j == except or (not o.active)) then continue end
+        if (Math.abs(o.x - px) > 30 or Math.abs(o.y - py) > 30) then continue end
+        for (var s = 0; s < 2; s++)
+            var ofs = K_OFF[o.kind] * (s * 2 - 1)
+            var bx = o.x + Math.sin(o.a) * ofs
+            var by = o.y - Math.cos(o.a) * ofs
+            var m = K_RAD[o.kind] + r
+            if ((px - bx) * (px - bx) + (py - by) * (py - by) < m * m) then return false end
+        end
+    end
+    return true
+end
+
+// ---- driving ---------------------------------------------------------------------
+// The keys drive the classic way: up drives, down brakes and backs up, left and
+// right turn the wheel. The stick of the gamepad says where to go on the screen,
+// as on foot: the car turns towards it and drives. Pushed against the way the
+// car looks, it brakes, and then backs up with its tail that way.
+const STICK_BACK = 1.75        // further than this from the nose (radians, 100 degrees) is behind
+const STICK_BACK_KEEP = 1.15   // once backing up, it goes on backing up while further than this
+const STICK_STEP = 0.785398    // the stick points one of eight ways (45 degrees)
+
+func DriveCar(c)
+    var k = c.kind
+    var fx = Math.sin(c.a)
+    var fy = 0 - Math.cos(c.a)
+    var rx = 0 - fy
+    var ry = fx
+    var vf = c.vx * fx + c.vy * fy
+    var vr = c.vx * rx + c.vy * ry
+    var thr = 0 - AxisY()
+    var steer = AxisX()
+    var stick = false      // the stick is pushed: it turns the car by itself
+    var want = 0.0         // the turn the stick asks for, radians, + clockwise
+    if (gamepad != nil) then
+        var sx = gamepad.axisX() - 512
+        var sy = gamepad.axisY() - 512
+        if (sx * sx + sy * sy > STICK_DEAD * STICK_DEAD) then
+            stick = true
+            // eight ways, as on foot: a thumb a little off the line still
+            // drives straight down the street instead of into the kerb
+            var aim = WrapAngle(int(HeadingOf(sx, sy) / STICK_STEP + 0.5) * STICK_STEP)
+            var offNose = AngleDiff(aim, c.a)
+            var backAt = STICK_BACK
+            if (vf < -1) then backAt = STICK_BACK_KEEP end
+            if (Math.abs(offNose) > backAt) then
+                thr = -1
+                // the tail turns to the stick only once the car is not going forward
+                if (vf < 4) then want = AngleDiff(WrapAngle(aim + PI), c.a) end
+            else
+                thr = 1
+                want = offNose
+            end
+        end
+    end
+    var hand = Held(K_SPACE)
+    var top = K_MAX[k]
+    if (c.hp <= 0) then thr = 0 end
+    if (thr > 0) then
+        if (vf < -4) then
+            vf = vf + K_BRAKE[k] * DT
+        else
+            vf = vf + K_ACC[k] * DT * (1.0 - vf / top * 0.6)
+        end
+        if (vf > top) then vf = top end
+    elsif (thr < 0) then
+        if (vf > 4) then
+            vf = vf - K_BRAKE[k] * DT
+        else
+            vf = vf - K_ACC[k] * 0.7 * DT
+            if (vf < 0 - top * 0.4) then vf = 0 - top * 0.4 end
+        end
+    else
+        vf = vf * (1.0 - 0.8 * DT)
+        if (Math.abs(vf) < 2) then vf = 0.0 end
+    end
+    var grip = K_GRIP[k]
+    if (hand) then
+        vf = vf * (1.0 - 1.8 * DT)
+        grip = 2.5
+    end
+    vr = vr * Math.max(0.0, 1.0 - grip * DT)
+    // the steering needs some speed, and it is reversed going backwards
+    var sp = Math.abs(vf)
+    // with the throttle down the car can still be pointed, even held by a wall
+    var spTurn = sp
+    if (thr != 0 and spTurn < 24) then spTurn = 24.0 end
+    var turn = K_TURN[k] * Clamp(spTurn / 60.0, 0.0, 1.0)
+    if (sp > top * 0.7) then turn = turn * 0.8 end
+    if (hand) then turn = turn * 1.4 end
+    if (stick) then
+        // as fast as the wheel turns, and no further than where the stick points
+        var most = turn * DT
+        c.a = WrapAngle(c.a + Clamp(want, 0 - most, most))
+        slideAssist = (Math.abs(want) < 0.01)
+    else
+        if (vf < -1 or (thr < 0 and vf < 4)) then steer = 0 - steer end
+        c.a = WrapAngle(c.a + steer * turn * DT)
+        slideAssist = (steer == 0)
+    end
+    c.vx = fx * vf + rx * vr
+    c.vy = fy * vf + ry * vr
+    c.x = c.x + c.vx * DT
+    c.y = c.y + c.vy * DT
+    var impact = CarVsTiles(c)
+    var impact2 = CarVsCars(inCar)
+    if (impact2 > impact) then impact = impact2 end
+    // a second pass, so that a car pushed by another one does not end inside a wall
+    CarVsTiles(c)
+    if (hitCool > 0) then hitCool = hitCool - DT end
+    if (impact > 0 and hitCool <= 0) then
+        DamageCar(c, impact)
+        if (impact > 38) then hitCool = 0.5 end
+        if (impact > evCrash) then evCrash = impact end
+    end
+    slideAssist = true
+    if (hand and sp > 50 and (frameCount mod 4) == 0) then Sfx(1300 + random(0, 300), 40, Sound.SAW, 0.12) end
+end
+
+// ---- on foot ---------------------------------------------------------------------
+var DIR8 = [7, 0, 1, 6, -1, 2, 5, 4, 3]
+
+func WalkDani()
+    var ix = AxisX()
+    var iy = AxisY()
+    var speed = 52.0
+    if (Held(K_SPACE)) then speed = 90.0 end
+    daniMoving = (ix != 0 or iy != 0)
+    daniVX = 0.0
+    daniVY = 0.0
+    if (daniMoving) then
+        var m = 1.0
+        if (ix != 0 and iy != 0) then m = 0.7071 end
+        daniVX = ix * speed * m
+        daniVY = iy * speed * m
+        daniX = daniX + daniVX * DT
+        daniY = daniY + daniVY * DT
+        daniDir = DIR8[(ix + 1) + (iy + 1) * 3]
+        daniPhase++
+        if (Held(K_SPACE)) then daniPhase++ end
+    end
+    // parked and moving cars are solid for someone on foot
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var o = cars[j]
+        if (not o.active) then continue end
+        if (Math.abs(o.x - daniX) > 30 or Math.abs(o.y - daniY) > 30) then continue end
+        for (var s = 0; s < 2; s++)
+            var ofs = K_OFF[o.kind] * (s * 2 - 1)
+            var bx = o.x + Math.sin(o.a) * ofs
+            var by = o.y - Math.cos(o.a) * ofs
+            var m2 = K_RAD[o.kind] + 4.0
+            var dx = daniX - bx
+            var dy = daniY - by
+            var d2 = dx * dx + dy * dy
+            if (d2 < m2 * m2 and d2 > 0.01) then
+                var d = sqrt(d2)
+                daniX = daniX + dx / d * (m2 - d)
+                daniY = daniY + dy / d * (m2 - d)
+            end
+        end
+    end
+    ResolveCircle(daniX, daniY, 4.0, FOOT_BLOCK)
+    daniX = rcX
+    daniY = rcY
+end
+
+// Someone on foot at (px, py) is pushed out of the cars he walks into. The
+// place he ends at is left in rcX, rcY.
+func FootVsCars(px, py, r)
+    rcX = px
+    rcY = py
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var o = cars[j]
+        if (not o.active) then continue end
+        if (Math.abs(o.x - rcX) > 30 or Math.abs(o.y - rcY) > 30) then continue end
+        for (var s = 0; s < 2; s++)
+            var ofs = K_OFF[o.kind] * (s * 2 - 1)
+            var bx = o.x + Math.sin(o.a) * ofs
+            var by = o.y - Math.cos(o.a) * ofs
+            var m = K_RAD[o.kind] + r
+            var dx = rcX - bx
+            var dy = rcY - by
+            var d2 = dx * dx + dy * dy
+            if (d2 < m * m and d2 > 0.01) then
+                var d = sqrt(d2)
+                rcX = rcX + dx / d * (m - d)
+                rcY = rcY + dy / d * (m - d)
+            end
+        end
+    end
+end
+
+// The nearest car Dani could get into, or -1. The distance is to the body
+// of the car (its two circles), so a long truck is reached from its ends too.
+func NearestCar(reach)
+    var best = -1
+    var bestD = reach
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var o = cars[j]
+        if (not o.active) then continue end
+        if (Math.abs(o.x - daniX) > 50 or Math.abs(o.y - daniY) > 50) then continue end
+        var ofs = K_OFF[o.kind]
+        var fx = Math.sin(o.a) * ofs
+        var fy = 0 - Math.cos(o.a) * ofs
+        var d = Dist(daniX, daniY, o.x, o.y)
+        var d1 = Dist(daniX, daniY, o.x + fx, o.y + fy)
+        var d2 = Dist(daniX, daniY, o.x - fx, o.y - fy)
+        if (d1 < d) then d = d1 end
+        if (d2 < d) then d = d2 end
+        if (d < bestD) then
+            bestD = d
+            best = j
+        end
+    end
+    return best
+end
+
+func EnterCar(idx)
+    var c = cars[idx]
+    if (c.locked) then
+        Toast("It's locked.", COL_RED)
+        Sfx(180, 90, Sound.SQUARE, 0.3)
+        return false
+    end
+    if (c.mode == MODE_POLICE) then
+        Toast("Not that one.", COL_RED)
+        return false
+    end
+    if (CarSpeed(c) > 20) then return false end
+    if (not c.owned) then evTheft = true end
+    c.mode = MODE_PLAYER
+    c.owned = true
+    c.vx = 0.0
+    c.vy = 0.0
+    c.spd = 0.0
+    inCar = idx
+    evEntered = idx
+    Sfx(320, 50, Sound.SQUARE, 0.3)
+    if (soundOn) then Sound.tone(CH_ENGINE, 60, int(VOL * 0.10), Sound.SAW, 0, 1) end
+    return true
+end
+
+// Dani gets out by the driver's side, or by the other one if that is blocked.
+func ExitCar()
+    var c = cars[inCar]
+    if (CarSpeed(c) > 10) then
+        Toast("Stop the car first.", COL_WHITE)
+        return false
+    end
+    var rx = Math.cos(c.a)
+    var ry = Math.sin(c.a)
+    var done = false
+    for (var s = 0; s < 2; s++)
+        var side = -1
+        if (s == 1) then side = 1 end
+        var px = c.x + rx * 14 * side
+        var py = c.y + ry * 14 * side
+        if ((not done) and CircleFree(px, py, 4.5, FOOT_BLOCK) and FreeOfCars(px, py, 4.0, inCar)) then
+            daniX = px
+            daniY = py
+            done = true
+        end
+    end
+    if (not done) then
+        Toast("Move the car to a clear spot.", COL_WHITE)
+        return false
+    end
+    c.mode = MODE_PARKED
+    c.vx = 0.0
+    c.vy = 0.0
+    evExited = inCar
+    inCar = -1
+    daniDir = 4
+    Sfx(260, 50, Sound.SQUARE, 0.3)
+    if (soundOn) then Sound.stop(CH_ENGINE) end
+    return true
+end
+
+// ---- drawing ---------------------------------------------------------------------
+// People are drawn tilted, a little from the front. There are three drawings
+// (looking down, right and up) for the eight headings: to the left it is the
+// right one mirrored, and on a diagonal they look to the side.
+var PERSON_VIEW = [2, 1, 1, 1, 0, 1, 1, 1]
+var PERSON_FLIP = [false, false, false, false, false, true, true, true]
+var WALK_CYCLE = [1, 0, 2, 0]
+// Each person has a row of the sheet: nine frames walking (down, right and up,
+// three each), one lying on the street and three aiming the pistol.
+const PERSON_FRAMES = 13
+const FRAME_LYING = 9
+const FRAME_AIM = 10
+const SKIN_POLICE = 5
+
+// (wx, wy) is where the person stands: the feet go there and the body rises
+// up the screen, like the walls of the buildings.
+func DrawPerson(wx, wy, skin, dir, frame)
+    if (not OnScreen(wx, wy, 16)) then return end
+    var sx = int(wx) - camX
+    var sy = int(wy) - camY
+    FillRect(sx - 5, sy + 4, 10, 1, 0x0E1018)       // the shadow under the feet
+    if (frame >= FRAME_AIM) then
+        sprPeople.frame = skin * PERSON_FRAMES + FRAME_AIM + PERSON_VIEW[dir]
+    else
+        sprPeople.frame = skin * PERSON_FRAMES + PERSON_VIEW[dir] * 3 + frame
+    end
+    sprPeople.flipX = PERSON_FLIP[dir]
+    sprPeople.x = sx
+    sprPeople.y = sy - 3
+    Draw.sprite(sprPeople)
+end
+
+func DrawDani()
+    if (inCar >= 0) then return end
+    var f = 0
+    if (daniMoving) then f = WALK_CYCLE[(daniPhase div 4) mod 4] end
+    if (aimTime > 0) then f = FRAME_AIM end
+    DrawPerson(daniX, daniY, 0, daniDir, f)
+end
+
+// Frames 12 to 15 of the vehicle sheet are the shadows of the four shapes.
+const FRAME_SHADOW = 12
+
+// What the cars throw on the street, drawn before the buildings so that a
+// wall cuts it: their shadow, the headlights of the ones that are moving and
+// the turning light of a patrol in a search.
+func DrawCarLights()
+    var n = cars.size()
+    var x0 = camX - 60
+    var x1 = camX + SCREEN_W + 60
+    var y0 = camY - 60
+    var y1 = camY + SCREEN_H + 60
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if (not c.active) then continue end
+        if (c.x <= x0 or c.x >= x1 or c.y <= y0 or c.y >= y1) then continue end
+        var deg = c.a * 180.0 / PI
+        var sx = int(c.x) - camX
+        var sy = int(c.y) - camY
+        if (c.mode != MODE_PARKED and c.hp > 0) then
+            sprBeam.angle = deg
+            sprBeam.x = sx
+            sprBeam.y = sy
+            Draw.sprite(sprBeam)
+        end
+        if (c.mode == MODE_POLICE and copLights and c.hp > 0) then
+            sprFlash.frame = (frameCount div 5) mod 2
+            sprFlash.x = sx
+            sprFlash.y = sy
+            Draw.sprite(sprFlash)
+        end
+        sprCars.frame = FRAME_SHADOW + c.kind
+        sprCars.angle = deg
+        sprCars.x = sx + 2
+        sprCars.y = sy + 3
+        Draw.sprite(sprCars)
+    end
+end
+
+func DrawCars()
+    var n = cars.size()
+    var x0 = camX - 24
+    var x1 = camX + SCREEN_W + 24
+    var y0 = camY - 24
+    var y1 = camY + SCREEN_H + 24
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if (not c.active) then continue end
+        if (c.x <= x0 or c.x >= x1 or c.y <= y0 or c.y >= y1) then continue end
+        var row = c.row
+        if (c.kind == KIND_TOW and c.loaded) then row = ROW_TOW_LOADED end
+        if (c.mode == MODE_POLICE and copLights and c.hp > 0 and ((frameCount div 5) mod 2) == 1) then row = ROW_POLICE + 1 end
+        // one drawing per vehicle, looking north: the engine turns it
+        sprCars.frame = row
+        sprCars.angle = c.a * 180.0 / PI
+        sprCars.x = int(c.x) - camX
+        sprCars.y = int(c.y) - camY
+        Draw.sprite(sprCars)
+        // a beaten engine smokes from the hood
+        if (c.hp < K_HP[c.kind] * 0.35) then
+            var t = (frameCount + j * 7) mod 24
+            sprSmoke.frame = t div 8
+            sprSmoke.x = int(c.x + Math.sin(c.a) * 7) - camX + (t div 6)
+            sprSmoke.y = int(c.y - Math.cos(c.a) * 7) - camY - (t div 3)
+            Draw.sprite(sprSmoke)
+        end
+    end
+end

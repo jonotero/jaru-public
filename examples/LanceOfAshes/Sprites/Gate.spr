@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "imageNodeID": 11,
+  "imageRelativePath": "Images\\Actors.bmp",
+  "animation": {
+    "fps": 8,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 40,
+    "gridHeight": 56
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 206,
+      "width": 40,
+      "height": 56
+    }
+  ],
+  "pivotX": 20,
+  "pivotY": 56,
+  "colliderType": 1,
+  "colliderX": 4,
+  "colliderY": 0,
+  "colliderW": 32,
+  "colliderH": 56
+}

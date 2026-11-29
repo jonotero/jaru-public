@@ -1,0 +1,1184 @@
+// =============================================================================
+// BunnyKeep - a siege with a catapult, made with the physics engine of JARU
+//
+// A gang of bunnies has taken over the keep. Knock them out of their wooden
+// fort with three stones from your catapult.
+//
+// Controls (Windows):
+//   LEFT / RIGHT   angle of the shot
+//   UP / DOWN      power of the shot
+//   SPACE          fire
+//   R              restart the level
+//   D              demo mode on / off
+//
+// Controls (JaruCade and JaruGear, I2C gamepad):
+//   stick left / right   angle        stick up / down   power
+//   A fire               START restart                 SELECT demo on / off
+//
+// Controls (LilyGo T4 V1.3):
+//   GPIO 38 / 39         angle
+//   hold 37 + 38 / 39    power
+//   release 37           fire
+//   37                   restart while the stone flies or at the end
+//
+// Demo mode: like the other JARU example games, the level starts playing on
+// its own. Touching any control gives it to the player; after ATTRACT_MS with
+// nothing touched the autopilot takes over again. The pilot does not write the
+// angle or the power: it presses the same buttons as the player and leaves the
+// rest to updateAim, so there are not two ways of aiming that could drift apart.
+//
+// The level is the room Keep of the Scene Editor (Scenes/Keep.scn): the two
+// tilemaps of the landscape, the catapult, the fort and the bunnies, each piece
+// with its body, mass, friction and bounce, and in its PROPERTIES the impulse
+// that breaks it (breakImpulse). The game loads it by its name, as data, and
+// Spawn() below gives every piece its part in the game. The physics is the JARU
+// engine: dynamic bodies, circle and rectangle colliders, rotation and impact
+// callbacks. The catapult, its stone and the HUD are drawn by this code.
+// =============================================================================
+
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Screen.aru"       // first: it opens the display
+import "SceneRuntime.gen.aru"   // the loader of the rooms, written by JARU IDE
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+use Display, Bitmap, Sprite, Scene, Input, Math, Sound, I2C
+
+// -----------------------------------------------------------------------------
+// Screen and physics
+// -----------------------------------------------------------------------------
+const SCREEN_W = 320
+const SCREEN_H = 240
+const GROUND_Y = 220
+const ROOM = "Keep"           // Scenes/Keep.scn
+const MUSIC_GAMEPLAY = "Music/GamePlay.jmu"
+
+const STATE_AIMING = 0
+const STATE_FLYING = 1
+const STATE_WON = 2
+const STATE_LOST = 3
+const STATE_SETTLING = 4
+const STATE_SWING = 5
+
+const ACTION_ANGLE_DOWN = 0
+const ACTION_ANGLE_UP = 1
+const ACTION_POWER_UP = 2
+const ACTION_POWER_DOWN = 3
+const ACTION_FIRE = 4
+const ACTION_RESTART = 5
+const ACTION_DEMO = 6
+
+const T4_BUTTON_LEFT = 38
+const T4_BUTTON_ACTION = 37
+const T4_BUTTON_RIGHT = 39
+
+const MIN_ANGLE = 18.0
+const MAX_ANGLE = 68.0
+const MIN_POWER = 300.0
+const MAX_POWER = 500.0
+const STONE_RADIUS = 10
+const STONES_PER_LEVEL = 3
+const CHAR_W = 7              // width of a letter of font 0, to right-align and centre texts
+
+// The catapult. Its arm turns around the axle at catX, catY: the place of the
+// catapult in the room (its pivot is the axle). The angle of the arm (phi) is
+// in degrees, counted like in maths: 0 points right, 90 up. The stone leaves
+// at right angles to the arm, so for a shot at angle a the arm stops at a + 90,
+// against the iron stop. The power is how far back the winch pulls the arm
+// down before the shot.
+const ARM_LEN = 26.0         // from the axle to the cup
+const CUP_OFFSET = 8.0       // from the arm to the centre of the stone
+const STOP_R = 14.0          // where the stop sits on the quadrant
+const SWING_MS = 120.0       // the swing, from wound down to the stop
+const WIND_SPEED = 140.0     // degrees per second of the winch
+
+// Bunny faces: the frames of Sprites/Bunny_<Colour>.spr. The last two are the
+// scared face one pixel to the right and the mocking face one pixel up: by
+// switching between them and the face itself the bunny shakes or laughs.
+const FACE_IDLE = 0
+const FACE_BLINK = 1
+const FACE_EAR = 2
+const FACE_SCARED = 3
+const FACE_MOCK = 4
+const FACE_DIZZY = 5
+const FACE_SCARED_SHAKE = 6
+const FACE_MOCK_BOB = 7
+
+// Autopilot.
+const ATTRACT_MS = 10000     // with nothing touched, the level plays itself again
+const DEMO_THINK_MS = 550    // it thinks a moment before it starts aiming
+const DEMO_SETTLE_MS = 420   // and waits a moment with the shot aimed
+const DEMO_RESTART_MS = 2800 // end of the level -> new game
+const DEMO_ANGLE_TOL = 0.8   // about one frame of turning (44 degrees/s): no bouncing
+const DEMO_POWER_TOL = 3.0   // the same with 150 units/s
+const DEMO_AIM_HIT = 4.0     // pixels of error that already count as a hit
+
+// The display is opened by Screen.aru, imported first.
+var draw = Display.draw
+
+// -----------------------------------------------------------------------------
+// Controls
+// -----------------------------------------------------------------------------
+// Keys by name only exist on Windows: on a board Input.map() takes a pin. The
+// LilyGo T4 has three buttons on GPIO 37, 38 and 39; the JaruCade and the
+// JaruGear (ESP32-S3) have no buttons, only the I2C gamepad.
+var onT4 = platform() == HW_ESP32
+var gamepad = nil
+
+func startGamepad()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(ACTION_ANGLE_DOWN, ACTION_ANGLE_UP, ACTION_POWER_UP, ACTION_POWER_DOWN, 200)
+    gp.bind(ACTION_FIRE, gp.BTN_A)
+    gp.bind(ACTION_RESTART, gp.BTN_START)
+    gp.bind(ACTION_DEMO, gp.BTN_SELECT)
+    println("Gamepad ready")
+    return gp
+end
+
+if (onT4) then
+    // Input sets these GPIO as pull-up and gives true while they are pressed.
+    Input.map(ACTION_ANGLE_DOWN, T4_BUTTON_LEFT)
+    Input.map(ACTION_ANGLE_UP, T4_BUTTON_RIGHT)
+    Input.map(ACTION_FIRE, T4_BUTTON_ACTION)
+elsif (platform() == HW_WIN32) then
+    Input.map(ACTION_ANGLE_DOWN, "LEFT")
+    Input.map(ACTION_ANGLE_UP, "RIGHT")
+    Input.map(ACTION_POWER_UP, "UP")
+    Input.map(ACTION_POWER_DOWN, "DOWN")
+    Input.map(ACTION_FIRE, "SPACE")
+    Input.map(ACTION_RESTART, "R")
+    Input.map(ACTION_DEMO, "D")
+else
+    gamepad = startGamepad()
+end
+
+// -----------------------------------------------------------------------------
+// Art. Magenta is the transparent colour of every image. The fort, the bunnies
+// and the catapult are sprites of the room, drawn by SceneDraw; what is drawn
+// here is what moves with the catapult and the HUD.
+// -----------------------------------------------------------------------------
+func loadArt(name)
+    return Bitmap.load("Images/" + name + ".bmp", 0xFF00FF)
+end
+
+var armImage = loadArt("Arm")
+var stopImage = loadArt("Stop")
+var starImage = loadArt("Star")
+var stoneImage = loadArt("Stone")
+var stoneIcon = loadArt("StoneIcon")
+
+// -----------------------------------------------------------------------------
+// Things that break when they are hit hard enough
+// -----------------------------------------------------------------------------
+class Block
+    def init(sprite, breakImpulse, points)
+        this.sprite = sprite
+        this.breakImpulse = breakImpulse
+        this.points = points
+        this.pendingBreak = false
+        this.broken = false
+        this.brokenAt = 0
+
+        if (breakImpulse > 0) then
+            sprite.onCollision(this.onImpact, breakImpulse)
+        end
+    end
+
+    def onImpact(me, other, impulse, nx, ny)
+        if (this.broken == false) then
+            this.pendingBreak = true
+        end
+    end
+
+    // The damage is applied here, once per frame, and not inside the callback:
+    // the callback runs in the middle of the physics step.
+    def settleDamage()
+        if (this.pendingBreak and this.broken == false) then
+            this.broken = true
+            this.brokenAt = clock()
+            this.sprite.onCollision(nil)
+            this.sprite.bodyType = Sprite.VISUAL
+            this.sprite.active = false
+            return this.points
+        end
+        return 0
+    end
+
+    def releaseCallback()
+        this.sprite.onCollision(nil)
+    end
+end
+
+class Bunny
+    def init(sprite, hitImpulse, points)
+        this.sprite = sprite
+        this.hitImpulse = hitImpulse
+        this.points = points
+        this.pendingHit = false
+        this.alive = true
+        this.hitAt = 0
+        this.phase = random(0, 3000)   // so the three do not blink together
+        this.flyX = 0.0
+        this.flyY = 0.0
+        this.flyVx = 0.0
+        this.flyVy = 0.0
+        sprite.onCollision(this.onImpact, hitImpulse)
+    end
+
+    def onImpact(me, other, impulse, nx, ny)
+        if (this.alive) then
+            this.pendingHit = true
+        end
+    end
+
+    // A hit bunny leaves the physics and flies off the screen, dizzy: its
+    // sprite is still drawn by the room, and flyAway() moves it.
+    def settleDamage()
+        if (this.pendingHit and this.alive) then
+            this.alive = false
+            this.hitAt = clock()
+            this.flyX = this.sprite.x
+            this.flyY = this.sprite.y
+            this.flyVx = random(50, 100)
+            this.flyVy = -190.0
+            this.sprite.onCollision(nil)
+            this.sprite.bodyType = Sprite.VISUAL
+            this.sprite.velocity = [0, 0]
+            this.sprite.frame = FACE_DIZZY
+            return this.points
+        end
+        return 0
+    end
+
+    def releaseCallback()
+        this.sprite.onCollision(nil)
+    end
+end
+
+// -----------------------------------------------------------------------------
+// State of the level
+// -----------------------------------------------------------------------------
+var room = nil               // the room Keep, as SceneLoad gives it
+var scene = nil              // room.scene: its physics
+var stone = nil
+var blocks = []
+var bunnies = []
+var catX = 58.0              // the axle of the catapult: where it is in the room
+var catY = 190.0
+var gravity = 500.0          // the gravity of the room, for the trajectory
+
+var gameState = STATE_AIMING
+var score = 0
+var stonesLeft = STONES_PER_LEVEL
+var aimAngle = 38.0
+var launchPower = 420.0
+var armPhi = 210.0
+var swingFrom = 210.0
+var swingStartedAt = 0
+var mockUntil = 0
+var shotStartedAt = 0
+var restStartedAt = 0
+var settleStartedAt = 0
+var previousFire = false
+var previousRestart = false
+var previousDemoKey = false
+var t4ChordUsed = false
+
+// -----------------------------------------------------------------------------
+// Autopilot
+// -----------------------------------------------------------------------------
+var demoMode = true          // it starts playing on its own, like the other demos
+var lastHumanAt = 0
+var previousInputMask = -1   // -1 = no reading yet to compare with
+
+var demoPrevState = -1
+var demoStateAt = 0
+var demoPlanned = false
+var demoGoalAngle = 0.0
+var demoGoalPower = 0.0
+var demoReadyAt = 0
+
+// What the pilot wants: exactly the same buttons as the player.
+var demoAngleDown = false
+var demoAngleUp = false
+var demoPowerUp = false
+var demoPowerDown = false
+var demoFire = false
+var demoRestart = false
+
+// -----------------------------------------------------------------------------
+// Music
+// -----------------------------------------------------------------------------
+func startGameplayMusic()
+    if (not Sound.init()) then
+        println(">>> Sound init failed")
+        return
+    end
+
+    if (not Sound.loadMusic(MUSIC_GAMEPLAY)) then
+        println(">>> Music load failed: ", MUSIC_GAMEPLAY)
+        return
+    end
+
+    if (not Sound.playMusic(true)) then
+        println(">>> Music play failed: ", MUSIC_GAMEPLAY)
+    end
+end
+
+// -----------------------------------------------------------------------------
+// The room
+// -----------------------------------------------------------------------------
+// The loader calls Spawn for every object placed in the Scene Editor, before
+// it creates it. The sprite made here is the one the loader then puts in its
+// place, with the body, mass, friction and bounce set in the editor. The tag
+// says what each object is in the game, and the property breakImpulse the
+// impulse that breaks a piece or knocks a bunny out (0: it never breaks).
+var roomSprites = {}
+
+// A sprite of the room, loaded from its file the first time it is asked for.
+func RoomSprite(path)
+    if (not roomSprites.contains(path)) then
+        roomSprites[path] = Sprite.load(path)
+    end
+    return Sprite.new(roomSprites[path])
+end
+
+func BreakImpulse(e)
+    if (e.props != nil) then
+        if (e.props.contains("breakImpulse")) then return e.props["breakImpulse"] end
+    end
+    return 0
+end
+
+func Spawn(e)
+    if (e.tag == "catapult") then
+        catX = e.x
+        catY = e.y
+        return nil
+    end
+    if (e.tag == "wood" or e.tag == "stone") then
+        var s = RoomSprite(e.res)
+        s.angularDamping = 0.8
+        var points = 150
+        if (e.tag == "stone") then points = 250 end
+        blocks.append(Block(s, BreakImpulse(e), points))
+        return s
+    end
+    if (e.tag == "bunny" or e.tag == "king") then
+        var s = RoomSprite(e.res)
+        s.frameRate = 0
+        s.rotates = false
+        s.angularDamping = 0.4
+        var points = 1000
+        if (e.tag == "king") then points = 2000 end    // the king, in the cage, is worth twice as much
+        bunnies.append(Bunny(s, BreakImpulse(e), points))
+        return s
+    end
+    return nil    // the floor: the room makes it as it is
+end
+
+func countBunniesLeft()
+    var n = 0
+    foreach (var bunny in bunnies)
+        if (bunny.alive) then
+            n += 1
+        end
+    end
+    return n
+end
+
+// -----------------------------------------------------------------------------
+// Catapult and shot
+// -----------------------------------------------------------------------------
+func angleRadians()
+    return aimAngle * Math.PI / 180.0
+end
+
+func launchVelocity()
+    var radians = angleRadians()
+    return [
+        Math.cos(radians) * launchPower,
+        -Math.sin(radians) * launchPower
+    ]
+end
+
+// The centre of the stone in the cup, with the arm at the angle phi.
+func cupPoint(phi)
+    var r = phi * Math.PI / 180.0
+    var c = Math.cos(r)
+    var s = Math.sin(r)
+    return [
+        catX + ARM_LEN * c + CUP_OFFSET * s,
+        catY - ARM_LEN * s + CUP_OFFSET * c
+    ]
+end
+
+// Where the arm stops for a shot at that angle.
+func stopPhi(angle)
+    return angle + 90.0
+end
+
+// How far down the winch holds the arm for that power.
+func woundPhi(power)
+    var ratio = (power - MIN_POWER) / (MAX_POWER - MIN_POWER)
+    return 195.0 + 30.0 * ratio
+end
+
+// Where the stone leaves the cup for a shot at that angle. The trajectory dots
+// and the autopilot start here.
+func releasePoint(angle)
+    return cupPoint(stopPhi(angle))
+end
+
+func placeStoneInCup()
+    stone.pos = cupPoint(armPhi)
+end
+
+// The stone is a kinematic body while it is in the cup: it goes where the arm
+// takes it and nothing pushes it. It goes into the room after everything the
+// room has, so it is drawn in front of the catapult and of the fort.
+func prepareStone()
+    stone = Sprite.new(stoneImage)
+    stone.pivot = [STONE_RADIUS, STONE_RADIUS]
+    stone.collider = [STONE_RADIUS, STONE_RADIUS, STONE_RADIUS]
+    stone.pos = [catX, catY]
+    stone.bodyType = Sprite.KINEMATIC
+    stone.mass = 4.0
+    stone.friction = 0.58
+    stone.elasticity = 0.22
+    stone.rotates = true
+    stone.angularDamping = 0.35
+    scene.addSprite(stone)
+    stone.velocity = [0, 0]
+    stone.angle = 0
+    placeStoneInCup()
+end
+
+func fire()
+    swingFrom = armPhi
+    swingStartedAt = clock()
+    gameState = STATE_SWING
+end
+
+// At the stop the stone becomes a dynamic body and gets the impulse of the shot.
+func releaseStone()
+    armPhi = stopPhi(aimAngle)
+    stone.pos = releasePoint(aimAngle)
+    var velocity = launchVelocity()
+
+    stone.bodyType = Sprite.DYNAMIC
+    stone.velocity = [0, 0]
+    stone.angularVel = 0
+    stone.applyImpulse(
+        velocity[0] * stone.mass,
+        velocity[1] * stone.mass
+    )
+
+    stonesLeft -= 1
+    shotStartedAt = clock()
+    restStartedAt = 0
+    gameState = STATE_FLYING
+end
+
+// The arm swings from where the winch held it to the stop, faster and faster,
+// with the stone in the cup.
+func updateSwing(now)
+    var t = (now - swingStartedAt) / SWING_MS
+    if (t >= 1.0) then
+        releaseStone()
+        return
+    end
+    armPhi = swingFrom + (stopPhi(aimAngle) - swingFrom) * t * t
+    stone.pos = cupPoint(armPhi)
+end
+
+func finishShot()
+    if (countBunniesLeft() == 0) then
+        return
+    end
+    mockUntil = clock() + 1800      // they made it: they laugh at you
+
+    stone.bodyType = Sprite.VISUAL
+    stone.active = false
+    if (stonesLeft > 0) then
+        prepareStone()
+        gameState = STATE_AIMING
+    else
+        settleStartedAt = clock()
+        gameState = STATE_SETTLING
+    end
+end
+
+// With no stones left, the fort may still fall on its own: wait a little.
+func updateSettling()
+    if (countBunniesLeft() == 0) then return end
+
+    if (clock() - settleStartedAt >= 2000) then
+        gameState = STATE_LOST
+        scene.physics = false
+    end
+end
+
+func updateFlyingStone()
+    var elapsed = clock() - shotStartedAt
+    var velocity = stone.velocity
+    var speed = sqrt(
+        velocity[0] * velocity[0] + velocity[1] * velocity[1]
+    )
+
+    if (stone.x > SCREEN_W + 70 or stone.x < -70 or
+        stone.y > SCREEN_H + 70 or stone.y < -140 or elapsed > 7500) then
+        finishShot()
+        return
+    end
+
+    if (elapsed > 1200 and speed < 24) then
+        if (restStartedAt == 0) then
+            restStartedAt = clock()
+        elsif (clock() - restStartedAt > 650) then
+            finishShot()
+        end
+    else
+        restStartedAt = 0
+    end
+end
+
+func updateAim(dt, angleDown, angleUp, powerUp, powerDown)
+    if (angleDown) then
+        aimAngle -= 44.0 * dt
+    end
+    if (angleUp) then
+        aimAngle += 44.0 * dt
+    end
+    if (powerUp) then
+        launchPower += 150.0 * dt
+    end
+    if (powerDown) then
+        launchPower -= 150.0 * dt
+    end
+
+    if (aimAngle < MIN_ANGLE) then aimAngle = MIN_ANGLE end
+    if (aimAngle > MAX_ANGLE) then aimAngle = MAX_ANGLE end
+    if (launchPower < MIN_POWER) then launchPower = MIN_POWER end
+    if (launchPower > MAX_POWER) then launchPower = MAX_POWER end
+
+    // The winch takes the arm down to the power that is set.
+    var target = woundPhi(launchPower)
+    if (armPhi < target) then
+        armPhi += WIND_SPEED * dt
+        if (armPhi > target) then armPhi = target end
+    elsif (armPhi > target) then
+        armPhi -= WIND_SPEED * dt
+        if (armPhi < target) then armPhi = target end
+    end
+    placeStoneInCup()
+end
+
+// -----------------------------------------------------------------------------
+// Autopilot: the level plays itself
+// -----------------------------------------------------------------------------
+
+// Height of the flight when it reaches the column tx, for an angle and a
+// power. It is the same parabola the trajectory dots draw, with t taken from
+// x: y = y0 - P sin(a) t + g t^2 / 2,  t = dx / (P cos a).
+//
+// The angle is not solved in closed form because that needs an arc tangent,
+// and the Math module of the VM does not have one (it has sin, cos and tan).
+func shotHeightAt(angle, power, tx)
+    var origin = releasePoint(angle)
+    var radians = angle * Math.PI / 180.0
+    var vx = Math.cos(radians) * power
+    var dx = tx - origin[0]
+    if (dx <= 0.0 or vx <= 0.0) then return 100000.0 end
+
+    var t = dx / vx
+    return origin[1] - Math.sin(radians) * power * t + 0.5 * gravity * t * t
+end
+
+// Best angle for that power: [angle, error in pixels]. It goes from low to
+// high and only swaps when it improves, so on a tie the flat shot wins, the one
+// that arrives first and hits hardest; the lob only comes out when the flat one
+// does not reach. One pass of one degree and a fine pass of two tenths: about
+// 60 sums per power, and this is done once per shot, not once per frame.
+func demoScanAngle(tx, ty, power)
+    var bestAngle = MIN_ANGLE
+    var bestError = 1000000.0
+
+    var angle = MIN_ANGLE
+    while (angle <= MAX_ANGLE)
+        var miss = abs(shotHeightAt(angle, power, tx) - ty)
+        if (miss < bestError) then
+            bestError = miss
+            bestAngle = angle
+        end
+        angle += 1.0
+    end
+
+    var fine = bestAngle - 1.0
+    var fineEnd = bestAngle + 1.0
+    while (fine <= fineEnd)
+        if (fine >= MIN_ANGLE and fine <= MAX_ANGLE) then
+            var fineMiss = abs(shotHeightAt(fine, power, tx) - ty)
+            if (fineMiss < bestError) then
+                bestError = fineMiss
+                bestAngle = fine
+            end
+        end
+        fine += 0.2
+    end
+
+    return [bestAngle, bestError]
+end
+
+// From the top down: what is on top holds up the rest, and when it falls it
+// takes what is below with it. That is how anyone plays this.
+func demoTarget()
+    var best = nil
+    foreach (var bunny in bunnies)
+        if (bunny.alive) then
+            if (best == nil or bunny.sprite.y < best.sprite.y) then
+                best = bunny
+            end
+        end
+    end
+    return best
+end
+
+func demoPlanShot()
+    demoPlanned = true
+    demoReadyAt = 0
+    demoGoalAngle = MIN_ANGLE
+    demoGoalPower = MAX_POWER
+
+    var target = demoTarget()
+    if (target == nil) then return end
+
+    // A few pixels of spread so two games in a row do not come out the same:
+    // the collapse makes any difference at the start bigger.
+    var tx = target.sprite.x + random(-4, 4)
+    var ty = target.sprite.y + random(-3, 3)
+
+    // The power goes from high to low and stops at the first one that hits:
+    // more power, flatter shot, less time in the air and more energy in the
+    // impact. If none hits it keeps the one that misses least, which is all it
+    // can do when the target is so close that no parabola reaches it (a bunny
+    // that has rolled towards the catapult, for instance).
+    var bestError = 1000000.0
+    var power = MAX_POWER
+    var found = false
+    while (power >= MIN_POWER and found == false)
+        var shot = demoScanAngle(tx, ty, power)
+        if (shot[1] < bestError) then
+            bestError = shot[1]
+            demoGoalAngle = shot[0]
+            demoGoalPower = power
+        end
+        if (shot[1] <= DEMO_AIM_HIT) then found = true end
+        power -= 10.0
+    end
+end
+
+func updateDemo(now)
+    demoAngleDown = false
+    demoAngleUp = false
+    demoPowerUp = false
+    demoPowerDown = false
+    demoFire = false
+    demoRestart = false
+
+    if (demoMode == false) then
+        demoPrevState = -1
+        demoPlanned = false
+        return
+    end
+
+    if (gameState != demoPrevState) then
+        demoPrevState = gameState
+        demoStateAt = now
+        demoPlanned = false
+    end
+
+    if (gameState == STATE_WON or gameState == STATE_LOST) then
+        if (now - demoStateAt > DEMO_RESTART_MS) then
+            demoRestart = true
+        end
+        return
+    end
+
+    // While the stone flies and the fort settles there is nothing to do: watch.
+    if (gameState != STATE_AIMING) then return end
+    if (now - demoStateAt < DEMO_THINK_MS) then return end
+    if (demoPlanned == false) then demoPlanShot() end
+
+    var angleError = demoGoalAngle - aimAngle
+    var powerError = demoGoalPower - launchPower
+
+    if (angleError > DEMO_ANGLE_TOL) then
+        demoAngleUp = true
+    elsif (angleError < -DEMO_ANGLE_TOL) then
+        demoAngleDown = true
+    end
+
+    if (powerError > DEMO_POWER_TOL) then
+        demoPowerUp = true
+    elsif (powerError < -DEMO_POWER_TOL) then
+        demoPowerDown = true
+    end
+
+    if (demoAngleUp or demoAngleDown or demoPowerUp or demoPowerDown) then
+        demoReadyAt = 0
+        return
+    end
+
+    if (demoReadyAt == 0) then
+        demoReadyAt = now
+    elsif (now - demoReadyAt > DEMO_SETTLE_MS) then
+        demoFire = true
+    end
+end
+
+// -----------------------------------------------------------------------------
+// Building and restarting the level
+// -----------------------------------------------------------------------------
+func releaseOldLevel()
+    foreach (var block in blocks)
+        block.releaseCallback()
+    end
+    foreach (var bunny in bunnies)
+        bunny.releaseCallback()
+    end
+    if (scene != nil) then
+        scene.clearSprites()
+    end
+end
+
+func resetLevel()
+    releaseOldLevel()
+
+    blocks = []
+    bunnies = []
+    // The room as data: its landscape, the catapult, the floor and the fort
+    // with its bunnies (Spawn sorts them). The gravity and the 60 physics steps
+    // a second come from the room; the rest of the physics is set here, because
+    // the Scene Editor does not have it.
+    room = SceneLoad(ROOM, Spawn)
+    scene = room.scene
+    gravity = scene.gravity
+    scene.iters = 8
+    scene.maxDelta = 0.033
+    scene.sleeping = true
+
+    score = 0
+    stonesLeft = STONES_PER_LEVEL
+    aimAngle = 38.0
+    launchPower = 420.0
+    shotStartedAt = 0
+    restStartedAt = 0
+    settleStartedAt = 0
+    gameState = STATE_AIMING
+    armPhi = woundPhi(launchPower)
+    mockUntil = 0
+
+    demoPrevState = -1
+    demoPlanned = false
+
+    // Every piece is placed 0.5 px into what holds it (the joints and the
+    // floor), so the contact exists from the first frame: the solver holds the
+    // fort up from the start instead of dropping it and letting it settle in a
+    // cascade. Asleep, it stays just where it was placed until something hits it.
+    prepareStone()
+    scene.sleepAll()
+end
+
+func processDamage()
+    foreach (var block in blocks)
+        score += block.settleDamage()
+    end
+    foreach (var bunny in bunnies)
+        if (bunny.alive and (
+            bunny.sprite.x < -40 or bunny.sprite.x > SCREEN_W + 40 or
+            bunny.sprite.y < -80 or bunny.sprite.y > SCREEN_H + 50
+        )) then
+            bunny.pendingHit = true
+        end
+        score += bunny.settleDamage()
+    end
+
+    if (countBunniesLeft() == 0 and
+        gameState != STATE_WON and gameState != STATE_LOST) then
+        score += stonesLeft * 500
+        gameState = STATE_WON
+    end
+end
+
+// -----------------------------------------------------------------------------
+// Drawing
+// -----------------------------------------------------------------------------
+// The fort and the bunnies are sprites of the room: SceneDraw draws them,
+// turned with their bodies. What a broken piece leaves is drawn here.
+func drawSplinters(block)
+    if (block.broken == false) then return end
+    // Splinters that jump out and fall.
+    var t = (clock() - block.brokenAt) / 1000.0
+    if (t < 0.6) then
+        for (var k = 0; k < 4; k++)
+            var px = block.sprite.x + (k - 1.5) * 70.0 * t
+            var py = block.sprite.y - (90.0 + k * 25.0) * t + 420.0 * t * t
+            if (k mod 2 == 0) then
+                draw.color = 0xB66D55
+            else
+                draw.color = 0x6D4900
+            end
+            draw.rect(px, py, 3, 2, true)
+        end
+    end
+end
+
+// Which face a bunny makes: scared while the stone flies close, mocking after
+// a shot that missed them (and when you lose), and otherwise idle, blinking now
+// and then and twitching an ear.
+func bunnyFace(bunny, now)
+    if (gameState == STATE_FLYING or gameState == STATE_SWING) then
+        var dx = stone.x - bunny.sprite.x
+        var dy = stone.y - bunny.sprite.y
+        if (dx * dx + dy * dy < 6400) then return FACE_SCARED end
+    end
+    if (now < mockUntil or gameState == STATE_LOST) then return FACE_MOCK end
+    if (((now + bunny.phase) mod 3300) < 140) then return FACE_BLINK end
+    if (((now + bunny.phase * 3) mod 4700) < 300) then return FACE_EAR end
+    return FACE_IDLE
+end
+
+// Before the room is drawn: the face of each bunny is a frame of its sprite,
+// and a hit bunny flies off spinning, out of the physics.
+func poseBunny(bunny, now)
+    if (bunny.alive == false) then
+        if (bunny.sprite.active == false) then return end
+        var t = (now - bunny.hitAt) / 1000.0
+        if (t >= 1.8) then
+            bunny.sprite.active = false
+            return
+        end
+        bunny.sprite.pos = [bunny.flyX + bunny.flyVx * t, bunny.flyY + bunny.flyVy * t + 260.0 * t * t]
+        bunny.sprite.angle = t * 600.0
+        return
+    end
+
+    var face = bunnyFace(bunny, now)
+    if (face == FACE_SCARED and (int(now / 50) mod 2) == 0) then face = FACE_SCARED_SHAKE end
+    if (face == FACE_MOCK and (int(now / 140) mod 2) == 0) then face = FACE_MOCK_BOB end
+    bunny.sprite.frame = face
+end
+
+// After the room is drawn: two stars around the head of a bunny that flies off.
+func drawStars(bunny)
+    if (bunny.alive or bunny.sprite.active == false) then return end
+    var x = bunny.sprite.x
+    var y = bunny.sprite.y
+    var a = (clock() - bunny.hitAt) / 1000.0 * 9.0
+    draw.bitmap(x - 2 + Math.cos(a) * 9.0, y - 20 + Math.sin(a) * 3.0, starImage)
+    draw.bitmap(x - 2 - Math.cos(a) * 9.0, y - 20 - Math.sin(a) * 3.0, starImage)
+end
+
+func drawTrajectory()
+    if (gameState != STATE_AIMING) then return end
+
+    var origin = releasePoint(aimAngle)
+    var velocity = launchVelocity()
+    for (var i = 1; i <= 10; i++)
+        var t = i * 0.13
+        var x = origin[0] + velocity[0] * t
+        var y = origin[1] + velocity[1] * t + 0.5 * gravity * t * t
+        if (x < SCREEN_W and y < GROUND_Y) then
+            draw.color = 0xFFFFFF
+            draw.rect(x - 1, y - 1, 2, 2, true)
+        end
+    end
+end
+
+// The catapult itself is a sprite of the room; its stop and its rope move
+// with the aim, so they are drawn here.
+func drawCatapult()
+    // The iron stop on the quadrant, just ahead of where the arm lets the stone go.
+    var stop = (stopPhi(aimAngle) - 8.0) * Math.PI / 180.0
+    draw.bitmap(
+        catX + STOP_R * Math.cos(stop) - 3,
+        catY - STOP_R * Math.sin(stop) - 3,
+        stopImage
+    )
+
+    // The rope of the winch, tight while it holds the arm down.
+    if (gameState == STATE_AIMING) then
+        var r = armPhi * Math.PI / 180.0
+        draw.color = 0xDBB655
+        draw.line(
+            catX - 19, catY + 12,
+            catX + 15.0 * Math.cos(r), catY - 15.0 * Math.sin(r)
+        )
+    end
+end
+
+// The arm goes in front of the stone, so the cup holds it. draw.bitmap turns
+// clockwise and phi is counted the other way, hence the minus.
+func drawArm()
+    draw.bitmap(catX - 34, catY - 7, armImage, -armPhi)
+end
+
+func controlsHelp()
+    if (onT4) then
+        return "38/39 ANGLE  37+38/39 POWER  RELEASE 37 FIRE"
+    end
+    if (gamepad != nil) then
+        return "STICK AIM   A FIRE   START RESTART"
+    end
+    return "ARROWS AIM   SPACE FIRE   R RESTART"
+end
+
+func restartHelp()
+    if (onT4) then return "37 RESTART" end
+    if (gamepad != nil) then return "START RESTART" end
+    return "R RESTART"
+end
+
+func drawHud()
+    draw.font(0)
+    draw.color = 0x002455
+    draw.text(6, 5, "SCORE " + score.toString())
+    for (var i = 0; i < stonesLeft; i++)
+        draw.bitmap(304 - i * 11, 5, stoneIcon)
+    end
+
+    // It blinks like an arcade machine in attract mode: what you see is the
+    // machine playing, not somebody playing very badly.
+    if (demoMode and (clock() mod 1200) < 800) then
+        draw.color = 0xFFFFFF
+        draw.text(143, 5, "DEMO")
+    end
+
+    if (gameState == STATE_AIMING) then
+        var ratio = (launchPower - MIN_POWER) / (MAX_POWER - MIN_POWER)
+        draw.color = 0x002455
+        draw.text(6, 17, "ANGLE " + int(aimAngle).toString())
+        draw.text(74, 17, "POWER")
+        draw.rect(112, 18, 52, 7, false)
+        draw.color = 0xFFDB00
+        draw.rect(113, 19, 1 + int(49 * ratio), 5, true)
+
+        draw.color = 0xFFDBAA
+        draw.text(5, 229, controlsHelp())
+    elsif (gameState != STATE_WON and gameState != STATE_LOST) then
+        var help = restartHelp()
+        draw.color = 0xFFDBAA
+        draw.text(316 - CHAR_W * help.size(), 229, help)
+    end
+
+    if (gameState == STATE_WON or gameState == STATE_LOST) then
+        draw.color = 0x002455
+        draw.rect(58, 76, 204, 82, true)
+        draw.color = 0xFFDBAA
+        draw.rect(58, 76, 204, 82, false)
+
+        draw.font(2)
+        if (gameState == STATE_WON) then
+            draw.color = 0x92DB55
+            draw.text(96, 91, "KEEP TAKEN!")
+        else
+            draw.color = 0xFF9255
+            draw.text(84, 91, "OUT OF STONES")
+        end
+
+        draw.font(0)
+        draw.color = 0xFFFFFF
+        draw.text(110, 123, "SCORE " + score.toString())
+        var press = "PRESS " + restartHelp()
+        draw.text(160 - (CHAR_W * press.size()) / 2, 141, press)
+    end
+end
+
+// The room draws the sky, the land and its sprites (the catapult, the fort,
+// the bunnies and the stone, which went in last); on top go the rest of the
+// catapult, what the shot leaves and the HUD.
+func renderGame()
+    var now = clock()
+    foreach (var bunny in bunnies)
+        poseBunny(bunny, now)
+    end
+    SceneDraw(room)
+
+    drawTrajectory()
+    drawCatapult()
+    foreach (var block in blocks)
+        drawSplinters(block)
+    end
+    foreach (var bunny in bunnies)
+        drawStars(bunny)
+    end
+    drawArm()
+    drawHud()
+end
+
+// -----------------------------------------------------------------------------
+// Main loop
+// -----------------------------------------------------------------------------
+// Without a seed, random() repeats the same sequence on every start and the
+// demo games would all come out the same.
+randomize(clock())
+
+resetLevel()
+startGameplayMusic()
+
+lastHumanAt = clock()
+
+var fpsCounter = 0
+var lastFpsTime = clock()
+
+// The VM keeps the pace: Display.update() waits for the next frame of 1/30 s,
+// and Display.dt gives how long the last one took.
+Display.fps = 30
+
+while (true)
+    var now = clock()
+    var dt = Display.dt
+    if (dt > 0.05) then dt = 0.05 end
+
+    // The gamepad is read first: it feeds the same Input actions as the keys.
+    if (gamepad != nil) then gamepad.update() end
+
+    // The edges are worked out here from pressed(), so every action shares the
+    // very same logical frame.
+    var fireDown = Input.pressed(ACTION_FIRE)
+    var restartDown = false
+    if (onT4 == false) then
+        restartDown = Input.pressed(ACTION_RESTART)
+    end
+
+    var fireJustPressed = fireDown and previousFire == false
+    var fireJustReleased = fireDown == false and previousFire
+    var restartJustPressed = restartDown and previousRestart == false
+
+    if (onT4 and fireJustPressed) then
+        t4ChordUsed = false
+    end
+
+    previousFire = fireDown
+    previousRestart = restartDown
+
+    var angleDown = Input.pressed(ACTION_ANGLE_DOWN)
+    var angleUp = Input.pressed(ACTION_ANGLE_UP)
+    var powerUp = false
+    var powerDown = false
+
+    if (onT4) then
+        // The middle button is a modifier while it is held: 37+38/39 changes the
+        // power without changing the angle or firing on release.
+        if (gameState == STATE_AIMING and fireDown) then
+            powerDown = angleDown
+            powerUp = angleUp
+            if (powerDown or powerUp) then
+                t4ChordUsed = true
+            end
+            angleDown = false
+            angleUp = false
+        end
+    else
+        powerUp = Input.pressed(ACTION_POWER_UP)
+        powerDown = Input.pressed(ACTION_POWER_DOWN)
+    end
+
+    var t4RestartJustPressed = (
+        onT4 and fireJustPressed and gameState != STATE_AIMING
+    )
+
+    // -------------------------------------------------------------------------
+    // Who has the controls. The demo button is not in the mask: releasing it
+    // would be a change and would switch off the demo it has just switched on.
+    // -------------------------------------------------------------------------
+    var demoKeyDown = false
+    if (onT4 == false) then
+        demoKeyDown = Input.pressed(ACTION_DEMO)
+    end
+    var demoToggleJustPressed = demoKeyDown and previousDemoKey == false
+    previousDemoKey = demoKeyDown
+
+    var inputMask = 0
+    if (fireDown) then inputMask += 1 end
+    if (angleDown) then inputMask += 2 end
+    if (angleUp) then inputMask += 4 end
+    if (powerUp) then inputMask += 8 end
+    if (powerDown) then inputMask += 16 end
+    if (restartDown) then inputMask += 32 end
+
+    if (demoToggleJustPressed) then
+        demoMode = demoMode == false
+        lastHumanAt = now
+    elsif (previousInputMask >= 0 and inputMask != previousInputMask) then
+        // It looks at the CHANGE, not the level. On a T4 without the buttons
+        // wired, GPIO 34-39 float and read as pressed for ever: by level, the
+        // demo would switch off in the first frame and never come back.
+        demoMode = false
+        lastHumanAt = now
+    end
+    previousInputMask = inputMask
+
+    if (demoMode == false and now - lastHumanAt > ATTRACT_MS) then
+        demoMode = true
+    end
+
+    updateDemo(now)
+
+    if (demoMode) then
+        angleDown = demoAngleDown
+        angleUp = demoAngleUp
+        powerUp = demoPowerUp
+        powerDown = demoPowerDown
+    end
+
+    if (restartJustPressed or t4RestartJustPressed or demoRestart) then
+        resetLevel()
+        if (t4RestartJustPressed) then
+            // So releasing the same button does not fire the new stone.
+            t4ChordUsed = true
+        end
+    else
+        if (gameState == STATE_AIMING) then
+            updateAim(dt, angleDown, angleUp, powerUp, powerDown)
+
+            var launchRequested = fireJustPressed
+            if (onT4) then
+                launchRequested = fireJustReleased and t4ChordUsed == false
+            end
+            if (demoMode) then
+                launchRequested = demoFire
+            end
+
+            if (launchRequested) then
+                fire()
+            end
+        end
+    end
+
+    scene.update()
+    processDamage()
+
+    if (gameState == STATE_FLYING) then
+        updateFlyingStone()
+    elsif (gameState == STATE_SETTLING) then
+        updateSettling()
+    elsif (gameState == STATE_SWING) then
+        updateSwing(now)
+    end
+
+    renderGame()
+    Display.update()
+
+    fpsCounter += 1
+    if (now - lastFpsTime >= 1000) then
+        println("FPS: ", fpsCounter)
+        fpsCounter = 0
+        lastFpsTime = now
+    end
+end

@@ -1,0 +1,400 @@
+// PACIFIC WINGS: original vertical arcade shooter for 320 x 240.
+// All hit detection is JARU Sprite.hits(). No custom collision geometry.
+// Controls (JaruCade gamepad): joystick fly (fire is automatic), A roll, Start start/pause, Select demo.
+use Display,Draw,Sprite,Scene,Bitmap,GridMap,Input,Sound,Math,GC
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+import "Lagoon.gen.aru"
+import "Archipelago.gen.aru"
+import "Sunset.gen.aru"
+enum MODE
+    TITLE,PLAY,CLEAR,OVER,VICTORY
+end
+struct Enemy
+    var s=nil,kind=0,hp=0,age=0.0,baseX=0.0,phase=0.0,fire=0.0
+end
+struct Shot
+    var s=nil,vx=0.0,vy=0.0
+end
+struct Effect
+    var s=nil,age=0.0
+end
+struct Pickup
+    var s=nil,kind=0,age=0.0,baseX=0.0
+end
+const PI=3.14159265359
+const INK=0x0B1A2B
+const WHITE=0xF4EDCE
+const GOLD=0xF8BF54
+const CYAN=0x8BDDDC
+var draw=Display.draw,room=nil,player=nil,templates=[]
+var enemies=[],enemySprites=[],shots=[],hostile=[],effects=[],pickups=[],clouds=[]
+var state=MODE.TITLE,sector=1,score=0,highScore=0,lives=3,power=1,rolls=3
+var stateTime=0.0,flightTime=0.0,scroll=0.0,fireTime=0.0,waveTime=0.0,wave=0
+var invulnerable=0.0,rollTime=0.0,shield=0,combo=0,kills=0,sectorKills=0
+var bossSpawned=false,bossDefeated=false,paused=false,quit=false,demo=false
+var moveX=0.0,moveY=0.0,notice="",noticeTime=0.0
+var sectorNames=["CORAL PATROL","ISLAND STRIKE","LAST LIGHT"]
+
+func Clamp(v,a,b)
+    if (v<a) then return a end
+    if (v>b) then return b end
+    return v
+end
+func Str(v)
+    return v.toString()
+end
+func Tone(hz,duration)
+    if (audioReady) then Sound.tone(3,hz,duration,Sound.SQUARE,65,30) end
+end
+func Music(name)
+    if (not audioReady) then return end
+    Sound.stopMusic() Sound.unloadMusic()
+    if (Sound.loadMusic("Music/"+name+".jmu")) then Sound.playMusic(true) end
+end
+func Tell(text)
+    notice=text noticeTime=2.0
+end
+func Clone(t)
+    var s=Sprite.new(t) s.frameRate=0 s.bodyType=Sprite.VISUAL s.active=false
+    return s
+end
+func Initialize()
+    Display.viewWidth=320 Display.viewHeight=240 Display.open(320,240) Display.mode(2)
+    Display.autoClear=false Display.showBG=false draw.font(0) SetupHardware()
+    var names=["Player","RedFighter","GreenFighter","Bomber","Destroyer","Fortress","PlayerShot","EnemyShot","Explosion","Power","Shield","Cloud"]
+    foreach (var name in names) templates.append(Sprite.load("Sprites/"+name+".spr")) end
+    player=Clone(templates[0]) player.active=true
+    for (var i=0;i<16;i++)
+        var e=Enemy() e.kind=i%4 e.s=Clone(templates[1+e.kind]) enemies.append(e) enemySprites.append(e.s)
+    end
+    var boss=Enemy() boss.kind=4 boss.s=Clone(templates[5]) enemies.append(boss) enemySprites.append(boss.s)
+    for (var i=0;i<24;i++) var b=Shot() b.s=Clone(templates[6]) shots.append(b) end
+    for (var i=0;i<32;i++) var b=Shot() b.s=Clone(templates[7]) hostile.append(b) end
+    for (var i=0;i<12;i++) var f=Effect() f.s=Clone(templates[8]) effects.append(f) end
+    for (var i=0;i<4;i++) var p=Pickup() p.kind=i%2 p.s=Clone(templates[9+p.kind]) pickups.append(p) end
+    for (var i=0;i<2;i++) var s=Clone(templates[11]) s.active=true s.x=65+i*195 s.y=30+i*155 clouds.append(s) end
+    LoadSector(1) state=MODE.TITLE Music("Hangar")
+    println("PACIFIC READY memory=",memUse())
+end
+func ClearActors()
+    foreach (var e in enemies) e.s.active=false end
+    foreach (var b in shots) b.s.active=false end
+    foreach (var b in hostile) b.s.active=false end
+    foreach (var f in effects) f.s.active=false end
+    foreach (var p in pickups) p.s.active=false end
+end
+func LoadSector(n)
+    room=nil GC.collect() sector=n
+    if (n==1) then room=LagoonLoad(nil)
+    elsif (n==2) then room=ArchipelagoLoad(nil)
+    else room=SunsetLoad(nil) end
+    room.grids[0].wrapY=true
+    ClearActors() player.active=true player.x=160 player.y=192 player.frame=0 player.angle=0
+    flightTime=0.0 stateTime=0.0 scroll=0.0 fireTime=.2 waveTime=1.0 wave=0
+    rollTime=0.0 invulnerable=2.5 bossSpawned=false bossDefeated=false sectorKills=0
+    rolls=3 combo=0 paused=false state=MODE.PLAY
+    Music("Sortie") Tell(sectorNames[n-1])
+end
+func NewGame()
+    score=0 lives=3 power=1 shield=0 kills=0 LoadSector(1)
+end
+func SpawnEnemy(kind,x,y,phase)
+    foreach (var e in enemies)
+        if (e.kind==kind and not e.s.active) then
+            e.s.active=true e.s.x=x e.s.y=y e.baseX=x e.phase=phase e.age=0 e.fire=1.2+phase*.12
+            e.s.angle=180 e.hp=2
+            if (kind==1) then e.hp=3 elsif (kind==2) then e.hp=8 elsif (kind==3) then e.hp=12 e.s.angle=0 end
+            if (kind==4) then e.hp=90+sector*25 e.s.angle=180 Music("Fortress") Tell("BOMBER INBOUND") end
+            return true
+        end
+    end
+    return false
+end
+func Wave()
+    var pattern=wave%5
+    if (pattern==0) then
+        for (var i=0;i<4;i++) SpawnEnemy(0,55+i*68,-18-i*22,i) end
+    elsif (pattern==1) then
+        for (var i=0;i<4;i++) SpawnEnemy(1,70+i*55,-20-i*27,i+1) end
+    elsif (pattern==2) then
+        SpawnEnemy(2,90,-30,0) SpawnEnemy(2,230,-68,2)
+    elsif (pattern==3) then
+        SpawnEnemy(3,62+((wave*43)%195),-30,0)
+        SpawnEnemy(0,100,-60,0) SpawnEnemy(0,215,-90,2)
+    else
+        for (var i=0;i<4;i++) SpawnEnemy(i%2,60+i*65,-25-i*30,i*2) end
+    end
+    wave++
+end
+func Shoot(x,y,vx,vy,enemy)
+    var pool=shots
+    if (enemy) then pool=hostile end
+    foreach (var b in pool)
+        if (not b.s.active) then
+            b.s.active=true b.s.x=x b.s.y=y b.vx=vx b.vy=vy
+            return true
+        end
+    end
+    return false
+end
+func AimedShot(e,offset)
+    var dx=player.x-e.s.x+offset,dy=player.y-e.s.y
+    var length=Math.sqrt(dx*dx+dy*dy)
+    if (length<1) then length=1 end
+    // This vector only aims a projectile. JARU detects all impacts.
+    Shoot(e.s.x,e.s.y+9,dx/length*(65+sector*8),dy/length*(65+sector*8),true)
+end
+func Explode(x,y)
+    foreach (var f in effects)
+        if (not f.s.active) then f.s.active=true f.s.x=x f.s.y=y f.s.frame=0 f.age=0 return end
+    end
+end
+func Drop(kind,x,y)
+    foreach (var p in pickups)
+        if (p.kind==kind and not p.s.active) then p.s.active=true p.s.x=x p.s.y=y p.baseX=x p.age=0 return end
+    end
+end
+func Destroy(e)
+    e.s.active=false Explode(e.s.x,e.s.y) Tone(160,55)
+    kills++ sectorKills++ combo=Clamp(combo+1,0,10)
+    score+=100+e.kind*100+combo*10
+    if (e.kind==4) then
+        score+=2000 bossDefeated=true Tell("AIRSPACE SECURED")
+        foreach (var b in hostile) b.s.active=false end
+        foreach (var foe in enemies) foe.s.active=false end
+        state=MODE.CLEAR stateTime=0 Music("Victory")
+    elsif (kills%5==0) then Drop(0,e.s.x,e.s.y)
+    elsif (kills%7==0) then Drop(1,e.s.x,e.s.y) end
+    if (score>highScore) then highScore=score end
+end
+func DamagePlayer()
+    if (invulnerable>0 or rollTime>0 or state!=MODE.PLAY) then return end
+    if (shield>0) then shield=0 invulnerable=.8 Tell("SHIELD ABSORBED") Tone(340,90) return end
+    lives-- power=1 combo=0 Explode(player.x,player.y) Tone(90,160)
+    if (lives<=0) then state=MODE.OVER stateTime=0 player.active=false Music("Hangar")
+    else invulnerable=2.5 player.x=160 player.y=192 Tell("GET BACK IN THERE") end
+end
+func Roll()
+    if (state!=MODE.PLAY or rolls<=0 or rollTime>0) then return end
+    rolls-- rollTime=1.0 invulnerable=1.1 Tone(620,120)
+end
+func ResolveHits()
+    // Native JARU collider queries only: no distance/rectangle/SAT collision code.
+    foreach (var b in shots)
+        if (b.s.active) then
+            var hits=b.s.hits(enemySprites)
+            if (hits!=nil) then
+                foreach (var e in enemies)
+                    if (e.s==hits[0] and e.s.active) then
+                        e.hp-- b.s.active=false
+                        if (e.hp<=0) then Destroy(e) end
+                        break
+                    end
+                end
+            end
+        end
+    end
+    if (state!=MODE.PLAY or not player.active) then return end
+    foreach (var b in hostile)
+        if (b.s.active and player.hits(b.s)!=nil) then b.s.active=false DamagePlayer() end
+    end
+    if (invulnerable<=0 and rollTime<=0) then
+        var hits=player.hits(enemySprites)
+        if (hits!=nil) then DamagePlayer() end
+    end
+    foreach (var p in pickups)
+        if (p.s.active and player.hits(p.s)!=nil) then
+            p.s.active=false score+=250 Tone(880,90)
+            if (p.kind==0) then power=Clamp(power+1,1,3) Tell("FIREPOWER UP")
+            else shield=1 Tell("SHIELD READY") end
+            if (score>highScore) then highScore=score end
+        end
+    end
+end
+func MoveShots(pool,dt)
+    foreach (var b in pool)
+        if (b.s.active) then
+            b.s.x+=b.vx*dt b.s.y+=b.vy*dt
+            if (b.s.x<0 or b.s.x>320 or b.s.y<8 or b.s.y>246) then b.s.active=false end
+        end
+    end
+end
+func Tick(dt)
+    if (paused) then return end
+    stateTime+=dt scroll=(scroll+24*dt)%480 room.grids[0].y=int(scroll)-480
+    foreach (var s in room.sprites)
+        s.y+=17*dt
+        if (s.y>285) then s.y=-75 end
+    end
+    foreach (var s in clouds)
+        s.y+=38*dt
+        if (s.y>280) then s.y=-40 s.x=40+(int(s.x)+137)%240 end
+    end
+    foreach (var f in effects)
+        if (f.s.active) then
+            f.age+=dt f.s.frame=Clamp(int(f.age/.1),0,2)
+            if (f.age>=.3) then f.s.active=false end
+        end
+    end
+    noticeTime=Clamp(noticeTime-dt,0,3)
+    if (state==MODE.TITLE) then
+        if (stateTime>9) then demo=true NewGame() end
+        return
+    end
+    if (state==MODE.CLEAR) then
+        if (stateTime>3.5) then
+            if (sector<3) then power=Clamp(power+1,1,3) LoadSector(sector+1)
+            else state=MODE.VICTORY stateTime=0 end
+        end
+        return
+    end
+    if (state==MODE.OVER or state==MODE.VICTORY) then
+        if (demo and stateTime>6) then NewGame() end
+        return
+    end
+    flightTime+=dt waveTime-=dt fireTime-=dt invulnerable=Clamp(invulnerable-dt,0,3)
+    rollTime=Clamp(rollTime-dt,0,1)
+    if (demo) then
+        var targetX=160+Math.sin(flightTime*.8)*85
+        foreach (var e in enemies)
+            if (e.s.active and e.s.y<150) then targetX=e.s.x break end
+        end
+        moveX=Clamp((targetX-player.x)*.12,-1,1) moveY=0
+        if (int(flightTime)%14==12 and rolls>0) then Roll() end
+    end
+    player.x=Clamp(player.x+moveX*126*dt,16,304) player.y=Clamp(player.y+moveY*108*dt,112,216)
+    player.frame=0
+    if (moveX<-.2) then player.frame=1 elsif (moveX>.2) then player.frame=2 end
+    player.angle=0
+    if (rollTime>0) then player.angle=(1-rollTime)*360 end
+    if (fireTime<=0) then
+        fireTime=.16
+        if (power==1) then Shoot(player.x,player.y-13,0,-205,false)
+        else Shoot(player.x-6,player.y-9,-12,-205,false) Shoot(player.x+6,player.y-9,12,-205,false) end
+        if (power>=3) then Shoot(player.x,player.y-14,0,-225,false) end
+    end
+    if (flightTime<42 and waveTime<=0) then Wave() waveTime=4.0-sector*.25 end
+    if (flightTime>=46 and not bossSpawned) then
+        bossSpawned=SpawnEnemy(4,160,-45,0)
+    end
+    foreach (var e in enemies)
+        if (e.s.active) then
+            e.age+=dt e.fire-=dt
+            if (e.kind==0) then e.s.x=e.baseX+Math.sin(e.age*2.1+e.phase)*24 e.s.y+=(49+sector*3)*dt
+            elsif (e.kind==1) then e.s.x=e.baseX+Math.sin(e.age*1.4+e.phase)*48 e.s.y+=41*dt e.s.angle=180+Math.sin(e.age*1.4+e.phase)*22
+            elsif (e.kind==2) then e.s.x=e.baseX+Math.sin(e.age*.9+e.phase)*15 e.s.y+=27*dt
+            elsif (e.kind==3) then e.s.y+=15*dt
+            else e.s.y=Clamp(e.s.y+25*dt,-45,66) e.s.x=160+Math.sin(e.age*.9)*95 end
+            if (e.fire<=0 and e.s.y>25 and e.s.y<175) then
+                e.fire=2.2-sector*.22+e.kind*.12 AimedShot(e,0)
+                if (e.kind>=2) then AimedShot(e,-65) AimedShot(e,65) end
+                if (e.kind==4) then e.fire=.85 Shoot(e.s.x-24,e.s.y+12,-30,85,true) Shoot(e.s.x+24,e.s.y+12,30,85,true) end
+            end
+            if (e.s.y>270) then e.s.active=false combo=0 end
+        end
+    end
+    MoveShots(shots,dt) MoveShots(hostile,dt)
+    foreach (var p in pickups)
+        if (p.s.active) then
+            p.age+=dt p.s.y+=35*dt p.s.x=p.baseX+Math.sin(p.age*3)*9
+            if (p.s.y>240) then p.s.active=false end
+        end
+    end
+    ResolveHits()
+end
+func Label(x,y,text,color)
+    draw.color=color draw.text(x,y,text)
+end
+func Panel(x,y,w,h)
+    draw.color=INK draw.rect(x,y,w,h,true) draw.color=GOLD draw.rect(x,y,w,h,false)
+end
+// Tiny pixel lettering keeps the title crisp without another bitmap allocation.
+var glyphs=[[30,17,17,30,16,16,16],[14,17,17,31,17,17,17],[15,16,16,16,16,16,15],[31,4,4,4,4,4,31],[31,16,16,30,16,16,16],[17,17,17,21,21,21,10],[17,25,25,21,19,19,17],[15,16,16,23,17,17,15],[15,16,16,14,1,1,30]]
+func Logo(ids,x,y)
+    for (var n=0;n<len(ids);n++)
+        var glyph=glyphs[ids[n]]
+        for (var row=0;row<7;row++)
+            var bits=glyph[row]
+            draw.color=WHITE
+            if (row>2) then draw.color=GOLD end
+            for (var col=0;col<5;col++)
+                if (bits%2==1) then draw.rect(x+n*18+(4-col)*3,y+row*3,3,3,true) end
+                bits=int(bits/2)
+            end
+        end
+    end
+end
+func Render()
+    draw.tilemap(room.grids[0]) draw.sprite(room.sprites) draw.sprite(clouds)
+    foreach (var e in enemies) if (e.kind==3 and e.s.active) then draw.sprite(e.s) end end
+    foreach (var p in pickups) if (p.s.active) then draw.sprite(p.s) end end
+    foreach (var e in enemies) if (e.kind!=3 and e.s.active) then draw.sprite(e.s) end end
+    foreach (var b in shots) if (b.s.active) then draw.sprite(b.s) end end
+    foreach (var b in hostile) if (b.s.active) then draw.sprite(b.s) end end
+    if (player.active and (invulnerable<=0 or int(invulnerable*12)%2==0 or rollTime>0)) then draw.sprite(player) end
+    if (shield>0 and player.active) then draw.color=CYAN draw.circle(int(player.x),int(player.y),18,false) end
+    foreach (var f in effects) if (f.s.active) then draw.sprite(f.s) end end
+    draw.color=INK draw.rect(0,0,320,20,true) draw.rect(0,226,320,14,true)
+    Label(6,6,"1UP "+Str(score),WHITE) Label(173,6,"HI "+Str(highScore),GOLD)
+    Label(5,229,"LIFE "+Str(lives)+"  P"+Str(power)+"  ROLL "+Str(rolls),WHITE)
+    Label(263,229,"0"+Str(sector),GOLD)
+    if (state==MODE.TITLE) then
+        Panel(26,43,268,151)
+        Label(65,59,"JARU AIR COMMAND",CYAN)
+        Logo([0,1,2,3,4,3,2],98,83)
+        Logo([5,3,6,7,8],116,110)
+        Label(60,146,"PRESS FIRE TO FLY",WHITE)
+        if (windows) then Label(53,173,"AUTO FIRE / SPACE ROLL",CYAN)
+        else Label(68,173,"LEFT RIGHT / ROLL",CYAN) end
+    elsif (state==MODE.OVER) then
+        Panel(53,77,214,82) Label(108,91,"GAME OVER",GOLD) Label(76,113,"SCORE "+Str(score),WHITE) Label(76,140,"PRESS TO RETRY",CYAN)
+    elsif (state==MODE.CLEAR) then
+        Panel(47,86,226,62) Label(66,99,"SECTOR "+Str(sector)+" COMPLETE",GOLD) Label(75,122,"ENEMIES DOWN "+Str(sectorKills),WHITE)
+    elsif (state==MODE.VICTORY) then
+        Panel(40,66,240,106) Label(76,81,"MISSION COMPLETE",GOLD) Label(73,106,"THE PACIFIC IS SAFE",WHITE) Label(92,129,"SCORE "+Str(score),CYAN) Label(68,154,"PRESS TO FLY AGAIN",WHITE)
+    elsif (paused) then Panel(102,100,116,30) Label(124,111,"PAUSED",GOLD)
+    elsif (bossSpawned and enemies[16].s.active) then
+        draw.color=INK draw.rect(63,23,194,8,true) draw.color=GOLD draw.rect(65,25,int(190*enemies[16].hp/(90+sector*25)),4,true)
+    elsif (noticeTime>0) then Label(160-int(len(notice)*4),28,notice,GOLD) end
+    if (demo and state==MODE.PLAY) then Label(138,211,"DEMO",GOLD) end
+end
+func HandleInput()
+    GamepadUpdate() Input.update() moveX=0 moveY=0
+    if (Input.pressed(KEY.LEFT)) then moveX=-1 end
+    if (Input.pressed(KEY.RIGHT)) then moveX=1 end
+    var action=Input.justPressed(KEY.ROLL)
+    if (windows or gamepad!=nil) then
+        if (Input.pressed(KEY.UP)) then moveY=-1 end
+        if (Input.pressed(KEY.DOWN)) then moveY=1 end
+        // The gamepad's Start also pauses: in flight it must not roll as well.
+        if (Input.justPressed(KEY.START) and (windows or state!=MODE.PLAY)) then action=true end
+        if (Input.justPressed(KEY.QUIT)) then quit=true end
+        if (Input.justPressed(KEY.PAUSE) and state==MODE.PLAY) then paused=not paused end
+        if (Input.justPressed(KEY.DEMO)) then demo=not demo end
+    end
+    if (action and (state==MODE.TITLE or state==MODE.OVER or state==MODE.VICTORY)) then demo=false NewGame()
+    elsif (state==MODE.PLAY) then
+        if (demo and (moveX!=0 or moveY!=0 or action)) then demo=false end
+        if (action and not paused) then Roll() end
+    end
+end
+
+// ENTRY POINT
+Initialize()
+// The VM keeps the pace: Display.update() waits until the next 1/30 s frame is
+// due, and Display.dt is the length of the previous frame, in microseconds.
+Display.fps=30
+var perfSince=clock(),perfFrames=0
+while (not quit)
+    var start=clock()
+    var dt=Clamp(Display.dt,.001,.05)
+    HandleInput() Tick(dt) Render() Display.update()
+    perfFrames++
+    if (start-perfSince>=5000) then
+        println("PERF fps=",perfFrames*1000.0/(start-perfSince)," memory=",memUse()," free=",memFree())
+        perfFrames=0 perfSince=start
+    end
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

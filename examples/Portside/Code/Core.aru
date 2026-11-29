@@ -1,0 +1,441 @@
+// Core of Portside: constants, keys, angles, the city map and the
+// collision of a circle against its solid cells. Everything else builds on it.
+use Display, Draw, Input, Math, Sound, Sprite, GridMap, Bitmap, Scene, GC
+use I2C
+
+const SCREEN_W = 320
+const SCREEN_H = 240
+const TILE = 16
+const WORLD_W = 2048
+const WORLD_H = 1536
+const DT = 0.0333333          // one step, at 30 steps per second
+const PI = 3.14159265
+const PI2 = 6.2831853
+
+// ---- keys ------------------------------------------------------------------
+const K_LEFT = 0
+const K_RIGHT = 1
+const K_UP = 2
+const K_DOWN = 3
+const K_A = 4
+const K_D = 5
+const K_W = 6
+const K_S = 7
+const K_USE = 8
+const K_SPACE = 9
+const K_MAP = 10
+const K_ENTER = 11
+const K_ESC = 12
+const K_M = 13
+const K_FIRE = 14
+const KEY_COUNT = 15
+
+var KEY_NAMES = ["LEFT", "RIGHT", "UP", "DOWN", "A", "D", "W", "S", "E", "SPACE", "TAB", "ENTER", "ESC", "M", "CTRL"]
+var keyNow = []
+var keyOld = []
+
+// Keys by name only exist on Windows: on a board Input.map() takes a pin, and
+// with a name the game would stop right at the start. On the JaruCade the
+// controls are its gamepad instead (GamepadStart).
+func MapKeys()
+    for (var i = 0; i < KEY_COUNT; i++)
+        if (platform() == HW_WIN32) then Input.map(i, KEY_NAMES[i]) end
+        keyNow.append(false)
+        keyOld.append(false)
+    end
+    gamepad = GamepadStart()
+end
+
+// ---- JaruCade gamepad ---------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// and binds it to the same actions as the keys; on any other board, or with no
+// gamepad plugged in, it returns nil. The M key (music) has no button.
+var gamepad = nil
+const STICK_DEAD = 200     // how far from the center (512) the stick counts as pushed
+
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(K_LEFT, K_RIGHT, K_UP, K_DOWN, STICK_DEAD)
+    gp.bind(K_USE, gp.BTN_A)          // use things, get in and out of a car
+    gp.bind(K_SPACE, gp.BTN_B)        // run on foot, handbrake at the wheel
+    gp.bind(K_FIRE, gp.BTN_X)         // shoot
+    gp.bind(K_MAP, gp.BTN_Y)          // city map
+    gp.bind(K_ENTER, gp.BTN_START)
+    gp.bind(K_ESC, gp.BTN_SELECT)     // pause
+    println("Gamepad ready")
+    return gp
+end
+
+// Keys are read once per step and the edges are worked out here: asking
+// Input twice in a step loses them. The gamepad is read first.
+func ReadKeys()
+    if (gamepad != nil) then gamepad.update() end
+    for (var i = 0; i < KEY_COUNT; i++)
+        keyOld[i] = keyNow[i]
+        keyNow[i] = Input.pressed(i)
+    end
+end
+
+func Held(k)
+    return keyNow[k]
+end
+
+func Tapped(k)
+    return keyNow[k] and (not keyOld[k])
+end
+
+func AxisX()
+    var v = 0
+    if (keyNow[K_RIGHT] or keyNow[K_D]) then v = v + 1 end
+    if (keyNow[K_LEFT] or keyNow[K_A]) then v = v - 1 end
+    return v
+end
+
+func AxisY()
+    var v = 0
+    if (keyNow[K_DOWN] or keyNow[K_S]) then v = v + 1 end
+    if (keyNow[K_UP] or keyNow[K_W]) then v = v - 1 end
+    return v
+end
+
+// ---- angles ----------------------------------------------------------------
+// A heading is an angle in radians: 0 looks north and it grows clockwise, so
+// the way forward is (sin a, -cos a).
+func Atan2(y, x)
+    var ax = Math.abs(x)
+    var ay = Math.abs(y)
+    if (ax < 0.00001 and ay < 0.00001) then return 0.0 end
+    var lo = ax
+    var hi = ay
+    if (ay < ax) then
+        lo = ay
+        hi = ax
+    end
+    var q = lo / hi
+    var s = q * q
+    var r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * q + q
+    if (ay > ax) then r = 1.57079637 - r end
+    if (x < 0) then r = 3.14159274 - r end
+    if (y < 0) then r = 0 - r end
+    return r
+end
+
+func WrapAngle(a)
+    while (a < 0)
+        a = a + PI2
+    end
+    while (a >= PI2)
+        a = a - PI2
+    end
+    return a
+end
+
+func HeadingOf(dx, dy)
+    return WrapAngle(Atan2(dx, 0 - dy))
+end
+
+// The shortest turn from one heading to another, between -PI and PI.
+func AngleDiff(target, from)
+    var d = target - from
+    while (d > PI)
+        d = d - PI2
+    end
+    while (d < 0 - PI)
+        d = d + PI2
+    end
+    return d
+end
+
+func Frame16(a)
+    var f = int(WrapAngle(a) / PI2 * 16 + 0.5)
+    if (f >= 16) then f = f - 16 end
+    return f
+end
+
+func Clamp(v, lo, hi)
+    if (v < lo) then return lo end
+    if (v > hi) then return hi end
+    return v
+end
+
+func Dist(x1, y1, x2, y2)
+    var dx = x2 - x1
+    var dy = y2 - y1
+    return sqrt(dx * dx + dy * dy)
+end
+
+func Rand01()
+    return random(0, 10000) / 10000.0
+end
+
+// ---- the city ----------------------------------------------------------------
+const V_ROAD = 0
+const V_SOLID = 1
+const V_WATER = 2
+const V_WALK = 3
+const V_BOLLARD = 4
+const V_YARD = 5
+const V_DECK = 6
+const V_RAISED = 7
+const V_BARRIER = 8
+const V_LOW = 9             // solid, but low: it does not hide anything
+
+// What stops a vehicle and what stops someone on foot, by cell value.
+var CAR_BLOCK = [false, true, true, false, true, false, false, true, true, true]
+var FOOT_BLOCK = [false, true, true, false, false, false, false, true, true, true]
+var SIGHT_BLOCK = [V_SOLID]
+
+// The city is two layers of tiles: the ground and what stands on it. The
+// ground has two tilesets that differ only in the water: swapping them makes
+// it move.
+var tilesetA = Bitmap.load("Images/CityTiles.bmp")
+var tilesetB = Bitmap.load("Images/CityTilesB.bmp")
+var topTileset = Bitmap.load("Images/TopTiles.bmp")
+var cityTiles = GridMap.load("Maps/City_tiles.gmap")
+cityTiles.tileset = tilesetA
+cityTiles.tSize(TILE, TILE)
+var cityCells = GridMap.load("Maps/City_cells.gmap")
+// What nobody walks through. The map finds the way round these for who goes
+// on foot after Dani; it is FOOT_BLOCK as a list of values.
+var FOOT_SOLIDS = [V_SOLID, V_WATER, V_RAISED, V_BARRIER, V_LOW]
+cityCells.solids = FOOT_SOLIDS
+var cityTop = GridMap.load("Maps/CityTop_tiles.gmap")
+cityTop.tileset = topTileset
+cityTop.tSize(TILE, TILE)
+var scene = Scene.new()
+scene.physics = false
+scene.setGridMap(cityTiles)
+var sceneTop = Scene.new()
+sceneTop.physics = false
+sceneTop.setGridMap(cityTop)
+var waterFrame = false
+
+func CellAt(cx, cy)
+    if (cx < 0 or cy < 0 or cx >= CITY_W or cy >= CITY_H) then return V_SOLID end
+    return cityCells.get(cx, cy)
+end
+
+func CellAtPx(px, py)
+    return CellAt(int(px / TILE), int(py / TILE))
+end
+
+func SetCell(cx, cy, tileIndex, value)
+    cityTiles.set(cx, cy, tileIndex)
+    cityCells.set(cx, cy, value)
+end
+
+// Can one point see another over the roofs? Buildings block the view.
+func CanSee(x1, y1, x2, y2)
+    return cityCells.see(int(x1 / TILE), int(y1 / TILE), int(x2 / TILE), int(y2 / TILE), SIGHT_BLOCK)
+end
+
+// Pushes a circle out of the solid cells it overlaps. The result is left in
+// rcX, rcY; rcHit says whether it touched and (rcNX, rcNY) is the way out.
+var rcX = 0.0
+var rcY = 0.0
+var rcNX = 0.0
+var rcNY = 0.0
+var rcHit = false
+
+func ResolveCircle(px, py, r, table)
+    rcHit = false
+    var x0 = int((px - r) / TILE)
+    var x1 = int((px + r) / TILE)
+    var y0 = int((py - r) / TILE)
+    var y1 = int((py + r) / TILE)
+    for (var cy = y0; cy <= y1; cy++)
+        for (var cx = x0; cx <= x1; cx++)
+            if (table[CellAt(cx, cy)]) then
+                var left = cx * TILE
+                var top = cy * TILE
+                var nx = Clamp(px, left, left + TILE)
+                var ny = Clamp(py, top, top + TILE)
+                var dx = px - nx
+                var dy = py - ny
+                var d2 = dx * dx + dy * dy
+                if (d2 < r * r) then
+                    if (d2 > 0.0001) then
+                        var d = sqrt(d2)
+                        rcNX = dx / d
+                        rcNY = dy / d
+                        px = px + rcNX * (r - d)
+                        py = py + rcNY * (r - d)
+                    else
+                        // the centre is inside the cell: leave by the nearest side
+                        var dl = px - left
+                        var dr = left + TILE - px
+                        var du = py - top
+                        var dd = top + TILE - py
+                        if (dl <= dr and dl <= du and dl <= dd) then
+                            px = left - r
+                            rcNX = -1.0
+                            rcNY = 0.0
+                        elsif (dr <= du and dr <= dd) then
+                            px = left + TILE + r
+                            rcNX = 1.0
+                            rcNY = 0.0
+                        elsif (du <= dd) then
+                            py = top - r
+                            rcNX = 0.0
+                            rcNY = -1.0
+                        else
+                            py = top + TILE + r
+                            rcNX = 0.0
+                            rcNY = 1.0
+                        end
+                    end
+                    rcHit = true
+                end
+            end
+        end
+    end
+    rcX = px
+    rcY = py
+end
+
+// Is a circle free of solid cells? (No push: just the question.)
+func CircleFree(px, py, r, table)
+    var x0 = int((px - r) / TILE)
+    var x1 = int((px + r) / TILE)
+    var y0 = int((py - r) / TILE)
+    var y1 = int((py + r) / TILE)
+    for (var cy = y0; cy <= y1; cy++)
+        for (var cx = x0; cx <= x1; cx++)
+            if (table[CellAt(cx, cy)]) then
+                var nx = Clamp(px, cx * TILE, cx * TILE + TILE)
+                var ny = Clamp(py, cy * TILE, cy * TILE + TILE)
+                if ((px - nx) * (px - nx) + (py - ny) * (py - ny) < r * r) then return false end
+            end
+        end
+    end
+    return true
+end
+
+// ---- camera ------------------------------------------------------------------
+var camX = 0
+var camY = 0
+var camFX = 0.0
+var camFY = 0.0
+var camLookX = 0.0
+var camLookY = 0.0
+var camShake = 0.0
+
+// Follows a point and looks up to 32 px ahead, the way it is moving.
+func CameraFollow(fx, fy, vx, vy, snap)
+    var speed = sqrt(vx * vx + vy * vy)
+    var lx = 0.0
+    var ly = 0.0
+    if (speed > 20) then
+        var k = Clamp(speed / 110.0, 0.0, 1.0) * 32.0
+        lx = vx / speed * k
+        ly = vy / speed * k
+    end
+    camLookX = camLookX + (lx - camLookX) * 0.08
+    camLookY = camLookY + (ly - camLookY) * 0.08
+    var tx = fx + camLookX - SCREEN_W / 2
+    var ty = fy + camLookY - SCREEN_H / 2
+    if (snap) then
+        camFX = tx
+        camFY = ty
+    else
+        camFX = camFX + (tx - camFX) * 0.25
+        camFY = camFY + (ty - camFY) * 0.25
+    end
+    camFX = Clamp(camFX, 0, WORLD_W - SCREEN_W)
+    camFY = Clamp(camFY, 0, WORLD_H - SCREEN_H)
+    camX = int(camFX)
+    camY = int(camFY)
+    if (camShake > 0.2) then
+        camX = camX + random(0, 2) - 1
+        camY = camY + random(0, 2) - 1
+        camShake = camShake * 0.7
+    end
+end
+
+func OnScreen(wx, wy, margin)
+    return wx > camX - margin and wx < camX + SCREEN_W + margin and wy > camY - margin and wy < camY + SCREEN_H + margin
+end
+
+// ---- sound ---------------------------------------------------------------------
+// Channels: 0 and 1 belong to the music, 2 to the effects, 3 to the engine.
+const CH_SFX = 2
+const CH_ENGINE = 3
+var VOL = Sound.MAX_VOLUME
+var soundOn = true
+
+func Sfx(freq, ms, wave, level)
+    if (soundOn) then Sound.tone(CH_SFX, freq, int(VOL * level), wave, ms, 2) end
+end
+
+func SfxSlide(freq, toFreq, ms, wave, level)
+    if (soundOn) then
+        Sound.tone(CH_SFX, freq, int(VOL * level), wave, ms, 3)
+        Sound.slideFreq(CH_SFX, toFreq, ms)
+    end
+end
+
+func SfxCrash(level)
+    if (soundOn) then Sound.noise(int(VOL * level), 40, Sound.NOISE_DARK, 160, 3) end
+end
+
+// Music: 0 = none, 1 = the harbour at night, 2 = a patrol on your tail.
+var musicNow = 0
+
+func PlayMusic(which)
+    if (which == musicNow or (not soundOn)) then return end
+    musicNow = which
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    if (which == 0) then return end
+    // 1 = the title and the endings, 2 = a police chase, 3 = the street
+    var path = "Music/Harbour.jmu"
+    if (which == 2) then path = "Music/Chase.jmu" end
+    if (which == 3) then path = "Music/Street.jmu" end
+    // On a board the internal RAM is full while playing, and reading a file
+    // needs a little of it: collect first, so the music finds room to load.
+    GC.collect()
+    if (Sound.loadMusic(path)) then
+        Sound.setMusicVolume(int(VOL * 0.45))
+        Sound.playMusic(true)
+    end
+end
+
+// ---- messages --------------------------------------------------------------------
+// A toast is a short notice in the middle of the screen. The radio keeps its
+// last two lines so they can be read again when stopped.
+var toastText = ""
+var toastTime = 0.0
+var toastCol = 0
+var radioWho = ["", ""]
+var radioText = ["", ""]
+var radioTime = 0.0
+
+func Toast(s, col)
+    toastText = s
+    toastCol = col
+    toastTime = 3.0
+end
+
+func Radio(who, s)
+    radioWho[0] = radioWho[1]
+    radioText[0] = radioText[1]
+    radioWho[1] = who
+    radioText[1] = s
+    radioTime = 7.0
+    Sfx(990, 60, Sound.TRIANGLE, 0.35)
+end
+
+func RadioClear()
+    radioWho[0] = ""
+    radioWho[1] = ""
+    radioText[0] = ""
+    radioText[1] = ""
+    radioTime = 0.0
+end

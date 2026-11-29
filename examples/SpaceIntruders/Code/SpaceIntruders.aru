@@ -1,17 +1,18 @@
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
 /*
 ====================================================================
-Archivo: SpaceIntruders.aru
-Nuevo Nombre : Galaxy Intruders
+File: SpaceIntruders.aru
+New Name : Galaxy Intruders
 
-Descripcion: Implementacion del juego tipo Space Invaders en JARU
+Description: Space Invaders-style game implemented in JARU
 
-Autor: Jon Otero Fernandez
+Author: Jon Otero Fernandez
 
-Año: 2023
+Year: 2023
 ====================================================================
 */
 
-// Importando los modulos necesarias
+// Importing the required modules
 use Display, Sprite, GC;
 
 //GC.factor(1.2);
@@ -20,65 +21,65 @@ var Plataforma=platform();
 println ("********************************")
 
 if (Plataforma==HW_ESP32) then
-    println ("Plataforma : ESP32")
+    println ("Platform : ESP32")
 elsif (Plataforma==HW_WIN32) then
-    println ("Plataforma : WIN32")
+    println ("Platform : WIN32")
 end;
 
 println ("********************************")
 
-// Referenciando el modulo de dibujo
+// Referencing the drawing module
 var draw = Display.draw;
 
 // ======================================================
-// Definicion de las constantes del juego
+// Game constants
 // ======================================================
 
-const ANCHO = 320;              // Ancho de la ventana del juego
-const ALTO = 240;               // Altura de la ventana del juego
-const SHIP_SPEED = 2;           // Velocidad de la nave espacial
-const PBULLET_SPEED=-5          // Velocidad de la bala del jugador
-var INVADER_SPEED = 2;          // Velocidad inicial de los invasores
-const TOTAL_INVADERS = 55;      // Número total de invasores
-const INVADER_MILLIS_MAX = 900; // Intervalo mÃ¡ximo (ms) con todos los invaders vivos
-const INVADER_MILLIS_MIN = 60;  // Intervalo mÃ­nimo (ms) con 1 invader vivo
-var INVADER_MILLIS = INVADER_MILLIS_MAX;  // Intervalo actual, se recalcula con cada kill
-var invaderDirection = 1;       // DirecciÃ³n inicial de los invasores
-var ufoDirection = 1;           // DirecciÃ³n en la que se moverÃ¡ la nave UFO
+const ANCHO = 320;              // Game window width
+const ALTO = 240;               // Game window height
+const SHIP_SPEED = 2;           // Spaceship speed
+const PBULLET_SPEED=-5          // Player bullet speed
+var INVADER_SPEED = 2;          // Initial invader speed
+const TOTAL_INVADERS = 55;      // Total number of invaders
+const INVADER_MILLIS_MAX = 900; // Maximum interval (ms) with all invaders alive
+const INVADER_MILLIS_MIN = 60;  // Minimum interval (ms) with 1 invader alive
+var INVADER_MILLIS = INVADER_MILLIS_MAX;  // Current interval, recalculated on every kill
+var invaderDirection = 1;       // Initial direction of the invaders
+var ufoDirection = 1;           // Direction the UFO will move in
 
-// Lista de posibles puntuaciones del UFO
+// List of possible UFO scores
 const UFO_SCORES = [50, 100, 150, 300];
 
-// Variables para la probabilidad de disparo de los invaders
-const INVADER_SHOOT_PROBABILITY = 1;    // 1% de probabilidad de disparar
-const PROJECTILE_INVADERS_SPEED= 4;     // Velocidad de los proyectiles de los invaders
-var MAX_PROJECTILE_INVADERS=1;          // NÃºmero mÃ¡ximo de proyectiles de los invaders, cambia con la dificultad
+// Variables for the invaders' firing probability
+const INVADER_SHOOT_PROBABILITY = 1;    // 1% chance of firing
+const PROJECTILE_INVADERS_SPEED= 4;     // Speed of the invaders' projectiles
+var MAX_PROJECTILE_INVADERS=1;          // Maximum number of invader projectiles, changes with the difficulty
 var MSG_GAME_OVER=false;
 var MSG_PLAYER_DEAD=false;
 
-var HiScore=0;      // PuntuaciÃ³n mÃ¡s alta
-var PlayerScore=0;  // PuntuaciÃ³n del jugador
-var PlayerLives=3;  // Vidas del usuario.
+var HiScore=0;      // Highest score
+var PlayerScore=0;  // Player score
+var PlayerLives=3;  // Player lives.
 
 
 // ======================================================
-// Carga de las imÃ¡genes para los sprites
+// Loading the images for the sprites
 // ======================================================
-println (">>> Inicio <<<",memUse() )
+println (">>> Start <<<",memUse() )
 const imgGameOver=Bitmap.load("Images/gameover.bmp")
 println ("  | Mem : ",memUse() )
-var imgPlayer = [Bitmap.load("Images/Player.bmp")];                  // Imagen de la nave espacial del jugador
+var imgPlayer = [Bitmap.load("Images/Player.bmp")];                  // Image of the player's spaceship
 println ("  | Mem : ",memUse() )
-var imgProjectile_Player = [Bitmap.load("Images/BulletPlayer.bmp")];  // Imagen del proyectil del jugador
+var imgProjectile_Player = [Bitmap.load("Images/BulletPlayer.bmp")];  // Image of the player's projectile
 println ("  | Mem : ",memUse() )
 var imgProjectile_Invaders = [
     Bitmap.load("Images/BulletA1.bmp"),
     Bitmap.load("Images/BulletA2.bmp"),
     Bitmap.load("Images/BulletA3.bmp"),
     Bitmap.load("Images/BulletA4.bmp")
-];  // ImÃ¡genes de los proyectiles de los invaders
+];  // Images of the invaders' projectiles
 println ("  | Mem : ",memUse() )
-// ImÃ¡genes de los invasores y de la explosiÃ³n de estos
+// Images of the invaders and of their explosion
 var imgInvaders = [
     Bitmap.load("Images/A1.bmp"),
     Bitmap.load("Images/A2.bmp"),
@@ -90,7 +91,7 @@ var imgInvaders = [
 ];
 println ("  | Mem : ",memUse() )
 
-// ImÃ¡genes de los shelters
+// Shelter images
 var imgShelter=[
     Bitmap.load("Images/Shelter0.bmp"),
     Bitmap.load("Images/Shelter1.bmp"),
@@ -111,18 +112,18 @@ println ("  | Mem : ",memUse() )
 
 
 // ==============================================================================================
-// DefiniciÃ³n de las clases del juego
+// Game class definitions
 // ==============================================================================================
 
 // =======================================================
-// Clase para la nave del player
+// Class for the player's ship
 // =======================================================
 class PlayerShip
     def init()
         this.speed=0.0;
         this.sprite=Sprite.new(160,220,imgPlayer[0])
 
-        // Sprite con la explosion del player.
+        // Sprite with the player's explosion.
         this.explosionSprite=Sprite.new(160,220,imgPlayerExplosion[0]);
         this.explosionSprite.addImage(imgPlayerExplosion[1]);
         this.explosionSprite.frameRate=100;
@@ -130,7 +131,7 @@ class PlayerShip
 end
 
 // =======================================================
-// Clase para los proyectiles del player
+// Class for the player's projectiles
 // =======================================================
 class ProjectilePlayer
     def init(pos_x, pos_y, direction, spriteImage)
@@ -144,7 +145,7 @@ class ProjectilePlayer
 end
 
 // =======================================================
-// Clase para las explosiones de los invader
+// Class for the invader explosions
 // =======================================================
 class InvaderExplosion
     def init(x,y)
@@ -154,7 +155,7 @@ class InvaderExplosion
 end
 
 // =======================================================
-// Clase para las construcciones que protegen al player
+// Class for the buildings that protect the player
 // =======================================================
 class ShelterBuild
     def init(x,y)
@@ -176,7 +177,7 @@ class ShelterBuild
         this.sprites=arraySprites
     end
 
-    // Reinicia el estado de las protecciones
+    // Resets the state of the shelters
     def reset()
         for (var i=0;i<3;i++)
             this.sprites[0][i].active=true;
@@ -188,7 +189,7 @@ class ShelterBuild
 end
 
 // =======================================================
-// Clase para la explosion del UFO
+// Class for the UFO explosion
 // =======================================================
 class UfoExplosion
     def init(x,y)
@@ -198,31 +199,31 @@ class UfoExplosion
 end
 
 // =======================================================
-// Imagen del UFO y de su explosiÃ³n
+// UFO image and its explosion
 // =======================================================
 var imgUFO = Bitmap.load("Images/space_ufo.bmp");
 var imgUFOExplosion=Bitmap.load("Images/ufoExplosion.bmp");
 
 // ======================================================
-// CreaciÃ³n de los sprites
+// Creating the sprites
 // ======================================================
-var UFO = Sprite.new(0,40,imgUFO);  // Sprite de la nave UFO
-UFO.active=false;                  // UFO inicialmente inactivo
-var ufoExplosion=UfoExplosion(0,0); // Sprite de la explosiÃ³n de la nave UFO
+var UFO = Sprite.new(0,40,imgUFO);  // UFO ship sprite
+UFO.active=false;                  // UFO initially inactive
+var ufoExplosion=UfoExplosion(0,0); // UFO explosion sprite
 
-// Array de los proyectiles de los invaders
+// Array of the invaders' projectiles
 var invaderProjectiles = [];
 
-// Array de las explosiones de los invaders
+// Array of the invaders' explosions
 var invaderExplosions=[];
 
-// Array de los proyectiles del jugador
+// Array of the player's projectiles
 var projectiles = []
 
-// Array con los invaders
+// Array with the invaders
 var invaders[11][5]
 
-// Crear los sprites de los invaders en el array
+// Create the invader sprites in the array
 for (var i=0;i<11;i++)
     invaders[i][0]=Sprite.new(10+(i*16),60,imgInvaders[0]);
     invaders[i][0].addImage(imgInvaders[1]);
@@ -246,7 +247,7 @@ for (var i=0;i<11;i++)
 end
 
 // ======================================================================
-// Inicia la posicion de los invaders para el comienzo de la partida
+// Sets the invaders' positions for the start of the game
 // ======================================================================
 func IniciarInvaders()
     for (var i=0;i<11;i++)
@@ -275,7 +276,7 @@ func IniciarInvaders()
 end
 
 /*
-  Disparos de los invaders
+  Invader shots
 */
 func InvaderShoot(invader)
     var newProjectile = ProjectilePlayer(invader.x, invader.y, PROJECTILE_INVADERS_SPEED , imgProjectile_Invaders[0]);
@@ -286,7 +287,7 @@ func InvaderShoot(invader)
 end
 
 /*
-  Disparo del player
+  Player shot
 */
 func PlayerShoot(ship)
     var bullet = ProjectilePlayer(ship.sprite.x + ship.sprite.width / 2, ship.sprite.y, PBULLET_SPEED, imgProjectile_Player[0]);
@@ -301,41 +302,41 @@ end
 
 
 /*
-  Funcion para mover los invaders.
-  La funcion toma como argumento el array de invaders, que es una array de sprites.
+  Function to move the invaders.
+  The function takes the invaders array as its argument, which is an array of sprites.
 */
 func MoveInvaders(invaderArray)
-    // Iterar sobre todos los invaders.
+    // Iterate over all the invaders.
     foreach (var iter in invaderArray)
-        // Mover cada invader en la direcciÃ³n actual (invaderDirection)
-        // multiplicada por la velocidad del invader.
+        // Move each invader in the current direction (invaderDirection)
+        // multiplied by the invader speed.
         iter.x=iter.x + invaderDirection * INVADER_SPEED;
-        iter.nextFrame() // Avanzar el frame del sprite.
+        iter.nextFrame() // Advance the sprite frame.
     end
 
-    // Variable booleana para comprobar si algÃºn
-    // invader ha golpeado el borde de la pantalla.
+    // Boolean variable to check whether any
+    // invader has hit the edge of the screen.
     var hitEdge = false;
 
     foreach (var iter in invaderArray)
-        // Si el invader estÃ¡ en el borde izquierdo o derecho de la pantalla,
-        // entonces se considera que ha golpeado el borde.
-        if (iter.active) then // Solo los sprites estan activos
+        // If the invader is at the left or right edge of the screen,
+        // then it is considered to have hit the edge.
+        if (iter.active) then // Only active sprites
             if (iter.x <= 0 or iter.x + iter.width >= ANCHO-80) then
                 hitEdge = true;
-                // Interrumpir el bucle, ya que no necesita verificar mÃ¡s invaders
-                // si ya ha encontrado uno que ha golpeado el borde.
+                // Break out of the loop, since there is no need to check more invaders
+                // once one that has hit the edge has been found.
                 break;
             end
         end;
     end
 
-    // Si algÃºn invader golpeÃ³ el borde de la pantalla, entonces necesitamos
-    // cambiar la direcciÃ³n de todos los invaders y moverlos hacia abajo.
+    // If any invader hit the edge of the screen, then we need to
+    // change the direction of all the invaders and move them down.
     if (hitEdge) then
-        // Cambiar la direcciÃ³n de los invaders.
+        // Change the direction of the invaders.
         invaderDirection = -invaderDirection;
-        // Mover cada invader hacia abajo 8 px.
+        // Move each invader down 8 px.
         foreach (var iter in invaderArray)
             iter.y+= 8;
             if (iter.active and iter.y>220) then
@@ -349,24 +350,24 @@ func MoveInvaders(invaderArray)
 end
 
 // =================================================================================
-// FunciÃ³n de actualizaciÃ³n en movimiento de la nave del player
+// Update function for the movement of the player's ship
 //
-// Simula la toma de decisiones de un jugador humano:
-// La nave tiene una probabilidad de continuar en la misma direcciÃ³n,
-// una probabilidad de cambiar de direcciÃ³n y una probabilidad de quedarse quieta.
+// Simulates the decision-making of a human player:
+// The ship has a probability of continuing in the same direction,
+// a probability of changing direction and a probability of standing still.
 // =================================================================================
 func MovePlayerShip(ship)
     var decision = random() mod 100;
     if (decision < 70) then
-        // 70% de probabilidad de continuar en la misma direcciÃ³n
+        // 70% chance of continuing in the same direction
         ship.sprite.x+= ship.speed;
     elsif (decision < 85) then
-        // 15% de probabilidad de cambiar de direcciÃ³n
+        // 15% chance of changing direction
         ship.speed = -ship.speed;
         ship.sprite.x+=  ship.speed;
-    end // else: 15% de probabilidad de quedarse quieta
+    end // else: 15% chance of standing still
 
-    // Comprueba si la nave ha llegado al borde de la pantalla y, de ser asÃ­, invierte la direcciÃ³n
+    // Checks whether the ship has reached the edge of the screen and, if so, reverses the direction
     if (ship.sprite.x <= 0) then
         ship.speed = SHIP_SPEED;
         ship.sprite.x=0;
@@ -387,13 +388,13 @@ func HandlePlayerInvaderCollisions()
         end
         INVADER_MILLIS = INVADER_MILLIS_MIN + (INVADER_MILLIS_MAX - INVADER_MILLIS_MIN) * numInvaders / TOTAL_INVADERS
 
-        // Limpiar proyectiles activos de los invaders
+        // Clear the invaders' active projectiles
         foreach (var p in invaderProjectiles)
             p.sprite.active=false
         end
         invaderProjectiles = []
 
-        // Matar al jugador
+        // Kill the player
         MSG_PLAYER_DEAD = true
     end
 end
@@ -437,7 +438,7 @@ end
 
 func ProcessInvaderHits(listCol)
     for (var i=0; i<listCol.size(); i++)
-        println("TamaÃ±o de los Hits : ", listCol.size())
+        println("Hit count : ", listCol.size())
         listCol[i].active=false
         invaderExplosions.append(InvaderExplosion(listCol[i].x, listCol[i].y))
         var row = (listCol[i].y - invaders[0][0].y) / 18
@@ -474,22 +475,22 @@ end
 func HandlePlayerHit(projectil)
     println("HandlePlayerHit")
 
-    // Eliminar el proyectil que impactÃ³
+    // Remove the projectile that hit
     invaderProjectiles.remove(projectil)
 
-    // Limpiar el resto de proyectiles activos
+    // Clear the rest of the active projectiles
     foreach (var p in invaderProjectiles)
         p.sprite.active=false
     end
     invaderProjectiles = []
 
-    println("Player alcanzado")
+    println("Player hit")
     MSG_PLAYER_DEAD = true
 end
 
 /**
- * Esta funciÃ³n verifica las colisiones entre los invasores y las construcciones
- * Si una colisiÃ³n se detecta, el invasor y la secciÃ³n de la construcciÃ³n en la que colisionÃ³ se desactivarÃ¡n.
+ * This function checks the collisions between the invaders and the buildings
+ * If a collision is detected, the invader and the section of the building it collided with will be deactivated.
  */
 func CheckInvaderShelterCollisions()
     foreach (var invader in invaders)
@@ -505,14 +506,14 @@ func CheckInvaderShelterCollisions()
 end
 
 // =========================================================================================
-// FunciÃ³n: CheckCollisions
-// DescripciÃ³n: Detecta y maneja las colisiones del juego.
-// Los objetos implicados incluyen al jugador, los invasores, los proyectiles y la nave UFO.
+// Function: CheckCollisions
+// Description: Detects and handles the game's collisions.
+// The objects involved include the player, the invaders, the projectiles and the UFO.
 // =========================================================================================
 func CheckCollisions()
     var listCol
 
-    // Detecta las colisiones entre el jugador y los disparos de los invaders
+    // Detects collisions between the player and the invaders' shots
     foreach (var projectil in invaderProjectiles)
         if (projectil.sprite.hits(player.sprite)) then
             HandlePlayerHit(projectil)
@@ -520,33 +521,33 @@ func CheckCollisions()
         end
     end
 
-    // Detecta colisiones entre el jugador y los invasores
+    // Detects collisions between the player and the invaders
     HandlePlayerInvaderCollisions()
 
-    // Detecta colisiones entre los proyectiles de los invasores y las construcciones
+    // Detects collisions between the invaders' projectiles and the buildings
     HandleProjectileShelterCollisions()
 
-    // Elimina los proyectiles que han colisionado
+    // Removes the projectiles that have collided
     CleanupProjectiles()
 
-    // Detecta colisiones entre el proyectil del jugador y los invasores
+    // Detects collisions between the player's projectile and the invaders
     HandleProjectileInvaderCollisions()
 
-    // Detecta colisiones entre el proyectil del jugador y la nave UFO
+    // Detects collisions between the player's projectile and the UFO
     HandleProjectileUFOCollisions()
 
-    // Detecta colisiones entre los invaders y las construcciones
+    // Detects collisions between the invaders and the buildings
     CheckInvaderShelterCollisions()
 end
 
 // ==============================================================================================
-// FunciÃ³n que se encarga de la lÃ³gica de los invasores (movimiento, disparo y explosiones)
+// Function that handles the invaders' logic (movement, shooting and explosions)
 // ==============================================================================================
 func UpdateInvaders(current_time)
 
     MoveInvaders(invaders);
     HandleInvaderExplosions(current_time);
-    // Invaders disparando
+    // Invaders shooting
     if (invaderProjectiles.size()< MAX_PROJECTILE_INVADERS) then
         foreach (var invader in invaders)
             if (invader.active and random(0,100000) mod 100 < INVADER_SHOOT_PROBABILITY) then
@@ -557,11 +558,11 @@ func UpdateInvaders(current_time)
 end
 
 // ==============================================================================================
-// FunciÃ³n que se encarga de la lÃ³gica del jugador (movimiento y disparo)
+// Function that handles the player's logic (movement and shooting)
 // ==============================================================================================
 func UpdatePlayerAndProjectiles()
     MovePlayerAndProjectiles();
-    // Actualizar proyectiles de los invaders
+    // Update the invaders' projectiles
     // var ProjectilesList
     foreach (var projectile in invaderProjectiles)
         projectile.update();
@@ -573,15 +574,15 @@ func UpdatePlayerAndProjectiles()
 end
 
 // ==============================================================================================
-// FunciÃ³n que se encarga del movimiento y las explosiones de la nave UFO
+// Function that handles the UFO's movement and explosions
 // ==============================================================================================
 func UpdateUFO(current_time)
     var UFO_SPEED = 2;
-    // Mover la nave UFO
+    // Move the UFO
     if (UFO.active) then
         UFO.x = UFO.x + ufoDirection * UFO_SPEED;
 
-        // Desactivar el UFO si se mueve fuera de la pantalla
+        // Deactivate the UFO if it moves off the screen
         if (ufoDirection > 0 and UFO.x + UFO.width > ANCHO) then
             UFO.active=false;
         elsif (ufoDirection < 0 and UFO.x < 0) then
@@ -594,26 +595,26 @@ end
 
 
 // ==============================================================================================
-// FunciÃ³n para activar la nave UFO
+// Function to activate the UFO
 // ==============================================================================================
 func ActivateUFO()
     UFO.active=true;
-    // Alternar la direcciÃ³n en que se moverÃ¡ el UFO
+    // Alternate the direction the UFO will move in
     ufoDirection = -ufoDirection;
     if (ufoDirection > 0) then
-        UFO.x=0;  // iniciar desde la izquierda
+        UFO.x=0;  // start from the left
     else
-        UFO.x=ANCHO - UFO.width;  // iniciar desde la derecha
+        UFO.x=ANCHO - UFO.width;  // start from the right
     end
 end
 
 // =======================================================================
-// Mueve el jugador y actualiza los proyectiles
+// Moves the player and updates the projectiles
 // =======================================================================
 func MovePlayerAndProjectiles()
     MovePlayerShip(player);
 
-    // Actualiza cada proyectil y elimina aquellos que estÃ¡n fuera de la pantalla
+    // Updates each projectile and removes those that are off the screen
     foreach (var projectile in projectiles)
         projectile.update();
         if (projectile.sprite.y < 5) then
@@ -621,14 +622,14 @@ func MovePlayerAndProjectiles()
         end
     end
 
-    // Si no hay proyectiles en pantalla, el jugador tiene una pequeÃ±a probabilidad de disparar
+    // If there are no projectiles on screen, the player has a small chance of shooting
     if (projectiles.size() < 1 and random() mod 100 < 2) then
         PlayerShoot(player);
     end
 end
 
 // =======================================================================
-// Gestiona las explosiones de invasores
+// Handles the invader explosions
 // =======================================================================
 func HandleInvaderExplosions(current_time)
     foreach (var iter in invaderExplosions)
@@ -640,7 +641,7 @@ func HandleInvaderExplosions(current_time)
 end
 
 // =======================================================================
-// Gestiona la explosion del UFO
+// Handles the UFO explosion
 // =======================================================================
 func HandleUFOExplosions(current_time)
     if (current_time - ufoExplosion.initime > 500) then
@@ -649,81 +650,81 @@ func HandleUFOExplosions(current_time)
 end
 
 // ===============================================================================
-// Se encarga de una sola responsabilidad: dibujar los elementos del juego
+// Has a single responsibility: drawing the game elements
 // ===============================================================================
 func DrawGame()
-    // Dibujar el sprite del jugador
+    // Draw the player sprite
     if (!MSG_PLAYER_DEAD) then
         draw.sprite(player.sprite);
     end
 
-    // Dibujar los proyectiles del player
+    // Draw the player's projectiles
     foreach (var iter in projectiles)
         draw.sprite(iter.sprite);
     end
 
-    // Dibujar las explosiones de los invasores
+    // Draw the invader explosions
     foreach (var iter in invaderExplosions)
         draw.sprite(iter.sprite);
     end
 
-    // Dibujar los invasores
+    // Draw the invaders
     draw.sprite(invaders);
 
-    // Dibujar los sprites de los proyectiles de los invasores
+    // Draw the sprites of the invaders' projectiles
     foreach (var projectile in invaderProjectiles)
         draw.sprite(projectile.sprite)
     end
 
-    // Dibujar el UFO si estÃ¡ activo
+    // Draw the UFO if it is active
     if (UFO.active) then
         draw.sprite(UFO);
-    // Dibuja la explosion del UFO si ha sido alcanzado
+    // Draw the UFO explosion if it has been hit
     elsif (ufoExplosion.sprite.active) then
         draw.sprite(ufoExplosion.sprite);
     end
 
-    // Construcciones de proteccion del player
+    // The player's protective buildings
     foreach (var iter in shelterList)
         draw.sprite(iter.sprites)
     end
 
-    // Mostrar el score en pantalla
+    // Show the score on screen
     draw.text(10,5, "SCORE <1> HI-SCORE")
     draw.text(34,20,PlayerScore.toString()+"        " + HiScore.toString())
 
-    // Si se ha producido el Game Over pintarlo, pausar y salir.
+    // If Game Over has happened, draw it, pause and exit.
     if (MSG_GAME_OVER) then
         ShowGameOver();
         return
     end;
 
-    // Actualizar la pantalla
+    // Update the screen
     Display.update();
-    //println("Memoria Usada: ",memUse())
-    //println("Memoria Libre: ",memFree())
+    //println("Memory Used: ",memUse())
+    //println("Memory Free: ",memFree())
 
 end
 
 // ===========================================================================
-// FunciÃ³n de actualizaciÃ³n del juego que se llamarÃ­a en cada fotograma
+// Game update function, meant to be called on every frame
 // ===========================================================================
 func UpdateGame()
     var current_time = clock()
 
-    // Mueve la nave del jugador y gestiona los proyectiles
+    // Moves the player's ship and handles the projectiles
     if (current_time - lastPlayerMoveTime > 25) then
         UpdatePlayerAndProjectiles();
         lastPlayerMoveTime = current_time
     end;
 
-    // Detecta colisiones entre el jugador y los invasores
+    // Detects collisions between the player and the invaders
     if (current_time - lastCollisionCheck > 30) then
         CheckCollisions();
         lastCollisionCheck = current_time
     end;
 
-    // Mueve los invasores
+    // Moves the invaders
     if (current_time - lastInvaderMoveTime > INVADER_MILLIS) then
         UpdateInvaders(current_time)
         lastInvaderMoveTime = current_time
@@ -731,36 +732,36 @@ func UpdateGame()
 
 
 
-    // Controla el movimiento y las explosiones de la nave UFO
+    // Controls the UFO's movement and explosions
     if (current_time - lastUFOMoveTime > 35) then
         UpdateUFO(current_time);
         lastUFOMoveTime=current_time;
     end
 
-    // Activar la nave UFO cada 20 segundos
+    // Activate the UFO every 20 seconds
     if (current_time - lastUFOActiveTime > 20000) then
-        println("Ufo Activado!!!!");
+        println("Ufo Activated!!!!");
         ActivateUFO();
         lastUFOActiveTime = current_time;
     end
 end
 
 // ===============================================
-// Iniciar una partida
+// Start a game
 // ===============================================
 func InitGame()
-    INVADER_SPEED = 2;          // Velocidad inicial de los invasores
+    INVADER_SPEED = 2;          // Initial invader speed
     INVADER_MILLIS=INVADER_MILLIS_MAX;
-    invaderDirection = 1;       // DirecciÃ³n inicial de los invasores
-    ufoDirection = 1;           // DirecciÃ³n en la que se moverÃ¡ la nave UFO
+    invaderDirection = 1;       // Initial direction of the invaders
+    ufoDirection = 1;           // Direction the UFO will move in
     IniciarInvaders();
 
-    // Iniciar los shelters
+    // Initialize the shelters
     foreach (var shelter in shelterList)
         shelter.reset();
     end;
 
-    // Actualizar el Hi-Score si procede.
+    // Update the Hi-Score if needed.
     if (PlayerScore > HiScore) then
         HiScore=PlayerScore
     end;
@@ -771,7 +772,7 @@ end;
 // ===================================================================================================================
 //                                                  Main
 // ===================================================================================================================
-// Inicio de pantalla
+// Screen setup
 Display.viewWidth=240;
 Display.viewHeight=240;
 Display.open(ANCHO,ALTO);
@@ -780,10 +781,10 @@ if (platform()==HW_ESP32) then
    pause(3000)
 else
     Display.update();
-    pause(3000) // PequeÃ±a pausa para que se vea la pantalla
+    pause(3000) // Short pause so the screen can be seen
 end
 
-// Creacion del player
+// Creating the player
 var player=PlayerShip();
 
 player.speed=SHIP_SPEED;
@@ -795,87 +796,87 @@ lastPlayerMoveTime=lastCollisionCheck=lastUFOActiveTime=lastUFOMoveTime=lastInva
 var numInvaders=55;
 
 //
-// Lista con construcciones de proteccion del player
+// List with the player's protective buildings
 var shelterList=[]
 
 //
-// Construcciones de proteccion del player
+// The player's protective buildings
 for (var i=0;i<4;i++)
     shelterList.append(ShelterBuild(20+(i*60),180))
 end
 
-//println("Pulsa una tecla para continuar")
+//println("Press a key to continue")
 //println("view_width ",Display.view_width)
 //input();
-// Obtiene el tiempo de inicio
+// Gets the start time
 var start = clock()
 
-// El bucle principal del juego
+// The main game loop
 for (;;)
-    // Inicializa el nÃºmero de vidas del jugador
+    // Initializes the player's number of lives
     PlayerLives = 3;
 
-    // ContinÃºa jugando hasta que no queden vidas o hasta que el juego termine
+    // Keep playing until there are no lives left or until the game ends
     while(PlayerLives >= 0 and not MSG_GAME_OVER)
-        // Juega hasta que todos los invasores sean derrotados o hasta que el jugador muera
+        // Play until all the invaders are defeated or until the player dies
         while (numInvaders != 0 and not MSG_PLAYER_DEAD)
-            // Actualiza el estado del juego
+            // Updates the game state
             UpdateGame()
 
-            // Comprueba si es el momento de dibujar el juego
+            // Checks whether it is time to draw the game
             if (clock() - start > 30) then
-                // Dibuja el juego y actualiza el tiempo de inicio
+                // Draws the game and updates the start time
                 DrawGame()
                 start = clock()
             end
         end
 
-        // Si el jugador ha muerto
+        // If the player has died
         if (MSG_PLAYER_DEAD) then
-            // Posiciona la explosiÃ³n en el lugar del jugador
+            // Places the explosion where the player is
             player.explosionSprite.x=player.sprite.x
             player.explosionSprite.y=player.sprite.y
 
-            // Dibuja la explosiÃ³n durante 2000 milisegundos
+            // Draws the explosion for 2000 milliseconds
             while (clock()-start < 2000 )
                 draw.sprite(player.explosionSprite)
                 DrawGame()
             end
 
-            // Desactiva la explosiÃ³n y actualiza la pantalla
+            // Deactivates the explosion and updates the screen
             player.explosionSprite.active=false
             DrawGame()
 
-            // Hace una pausa de 2000 milisegundos
-            println("Memoria Usada: ",memUse())
-            println("Memoria Libre: ",memFree())
+            // Pauses for 2000 milliseconds
+            println("Memory used: ",memUse())
+            println("Memory free: ",memFree())
             pause(2000)
         end
 
-        // Reactiva la explosiÃ³n, disminuye las vidas del jugador y restablece la bandera de muerte del jugador
+        // Re-enables the explosion, decreases the player's lives and resets the player's death flag
         player.explosionSprite.active=true
         PlayerLives = PlayerLives - 1
         println(PlayerLives)
         MSG_PLAYER_DEAD = false
 
-        // Si no quedan vidas, finaliza el juego
+        // If there are no lives left, ends the game
         if (PlayerLives == 0) then
             MSG_GAME_OVER = true
         end
 
-        // Imprime el nÃºmero de vidas restantes del jugador
+        // Prints the player's remaining number of lives
         println("PlayerLives : ",PlayerLives)
     end
     DrawGame();
-    // Reinicia la bandera del juego
+    // Resets the game flag
     MSG_GAME_OVER = false
     InitGame();
 end
-println("Memoria Usada: ",memUse())
-println("Memoria Libre: ",memFree())
+println("Memory used: ",memUse())
+println("Memory free: ",memFree())
 DrawGame();
-println("Numero de invasores: ", numInvaders)
+println("Number of invaders: ", numInvaders)
 println("Score : ",PlayerScore)
-print("Finalizado")
+print("Finished")
 readLine();
 Display.close();

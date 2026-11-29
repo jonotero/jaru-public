@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 104,
+  "imageRelativePath": "Images\\LeftFlipper.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 55,
+    "gridHeight": 16,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 3,
+    "colliderY": 3,
+    "colliderW": 49,
+    "colliderH": 10
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 55,
+      "height": 16
+    }
+  ]
+}

@@ -1,0 +1,417 @@
+// FURY CIRCUIT: original 2D arcade duel for JARU and classic ESP32.
+// Fighter motion uses native Scene physics; combat ranges use Sprite.hits().
+// Controls (JaruCade gamepad): joystick walk/up jump, A punch, B kick, Y guard, Start start.
+use Display,Draw,Sprite,Scene,Bitmap,GridMap,Input,Sound,Math,GC
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+import "Arena.gen.aru"
+
+enum MODE
+    TITLE,INTRO,FIGHT,ROUNDOVER,GAMEOVER
+end
+struct Fighter
+    var s=nil,box=nil,hp=100,rounds=0,dir=1,move=0
+    var attack=0,attackTime=0.0,hitDone=false,stun=0.0,guard=false
+    var walk=0.0,lastWalkX=0.0,walkDirection=0,combo=0,comboTime=0.0,flash=0.0,aiCooldown=0.0
+end
+struct Spark
+    var s=nil,age=0.0,kind=0
+end
+const INK=0x0B1128
+const WHITE=0xEEF7EA
+const CYAN=0x5CE9EF
+const PINK=0xF66EAD
+const GOLD=0xF6C17D
+const RED=0xBB3D68
+var draw=Display.draw,room=nil,templates=[],ground=nil
+var player=Fighter(),enemy=Fighter(),sparks=[]
+var state=MODE.TITLE,stateTime=0.0,roundNumber=1,roundTimer=60.0
+var score=0,best=0,winner=0,actionHold=0.0,jumpLatch=false
+var quit=false
+var combatScale=1.0
+
+func Clamp(n,a,b)
+    if (n<a) then return a end
+    if (n>b) then return b end
+    return n
+end
+func Str(n) return n.toString() end
+func Tone(hz,ms)
+    if (audioReady) then Sound.tone(3,hz,ms,Sound.SQUARE,68,25) end
+end
+func Music(name)
+    if (not audioReady) then return end
+    Sound.stopMusic() Sound.unloadMusic()
+    if (Sound.loadMusic("Music/"+name+".jmu")) then Sound.playMusic(true) end
+end
+func StaticBox(x,y,w,h)
+    var s=Sprite.new(templates[4])
+    s.pivot=[0,0] s.pos=[x,y] s.collider=[0,0,w,h]
+    s.bodyType=Sprite.STATIC s.friction=.9 s.elasticity=0
+    room.scene.addSprite(s)
+    return s
+end
+func MakeFighter(index,x,dir)
+    var f=Fighter()
+    f.s=Sprite.new(templates[index])
+    f.s.frameRate=0 f.s.frame=0
+    if (windows) then
+        f.s.pivot=[30,58] f.s.collider=[22,7,17,51]
+    else
+        f.s.pivot=[26,46] f.s.collider=[19,6,14,40]
+    end
+    f.s.pos=[x,205]
+    f.lastWalkX=x
+    f.s.bodyType=Sprite.DYNAMIC f.s.mass=1
+    f.s.rotates=false f.s.elasticity=0 f.s.friction=.65
+    f.s.flipX=dir<0
+    room.scene.addSprite(f.s)
+    f.box=Sprite.new(templates[4])
+    f.box.pivot=[0,0] f.box.collider=[0,0,2,2]
+    f.dir=dir
+    return f
+end
+func Initialize()
+    Display.viewWidth=320 Display.viewHeight=240
+    Display.open(320,240) Display.mode(2)
+    Display.autoClear=false Display.showBG=false draw.font(0)
+    SetupHardware()
+    if (windows) then
+        templates.append(Sprite.load("Sprites/Astra.spr"))
+        templates.append(Sprite.load("Sprites/Brim.spr"))
+    else
+        combatScale=.82
+        templates.append(Sprite.load("Sprites/AstraCompact.spr"))
+        templates.append(Sprite.load("Sprites/BrimCompact.spr"))
+    end
+    foreach (var n in ["CyanHit","PinkHit","Invisible"])
+        templates.append(Sprite.load("Sprites/"+n+".spr"))
+    end
+    room=ArenaLoad(nil)
+    room.scene.physics=true room.scene.gravity=500
+    room.scene.stepRate=60 room.scene.iters=4
+    ground=StaticBox(0,205,320,35)
+    StaticBox(8,27,9,178) StaticBox(303,27,9,178)
+    player=MakeFighter(0,85,1)
+    enemy=MakeFighter(1,235,-1)
+    for (var i=0;i<6;i++)
+        var fx=Spark() fx.kind=i%2
+        fx.s=Sprite.new(templates[2+fx.kind])
+        fx.s.frameRate=0 fx.s.active=false sparks.append(fx)
+    end
+    Music("Challenge")
+    println("FURY CIRCUIT READY memory=",memUse())
+end
+func ResetFighter(f,x)
+    f.hp=100 f.attack=0 f.attackTime=0 f.hitDone=false
+    f.stun=0 f.guard=false f.move=0 f.combo=0 f.comboTime=0
+    f.flash=0 f.aiCooldown=0 f.walk=0 f.lastWalkX=x f.walkDirection=0
+    f.s.pos=[x,205] f.s.velocity=[0,0]
+    f.s.frame=0 f.s.active=true
+end
+func StartRound()
+    roundNumber=player.rounds+enemy.rounds+1
+    roundTimer=60
+    ResetFighter(player,87) ResetFighter(enemy,233)
+    player.dir=1 enemy.dir=-1
+    player.s.flipX=false enemy.s.flipX=true
+    actionHold=0 jumpLatch=false
+    state=MODE.INTRO stateTime=0
+    Music("Fight")
+end
+func NewGame()
+    player.rounds=0 enemy.rounds=0 score=0
+    StartRound()
+end
+func Attack(f,kind)
+    if (state!=MODE.FIGHT or f.attack!=0 or f.stun>0 or f.hp<=0) then return false end
+    if (kind==1) then
+        if (f.comboTime>0) then f.combo=Clamp(f.combo+1,1,3)
+        else f.combo=1 end
+        f.comboTime=.75 Tone(330,32)
+    else
+        f.combo=0 f.comboTime=0 Tone(185,55)
+    end
+    f.attack=kind f.attackTime=0 f.hitDone=false f.guard=false
+    return true
+end
+func SpawnHit(x,y,pink)
+    var kind=0
+    if (pink) then kind=1 end
+    foreach (var fx in sparks)
+        if (not fx.s.active and fx.kind==kind) then
+            fx.s.active=true fx.s.pos=[x,y] fx.s.frame=0
+            fx.age=0
+            return
+        end
+    end
+end
+func ResolveStrike(a,b)
+    if (a.attack==0 or a.hitDone) then return end
+    var start=.10,finish=.24,width=31,height=16,y=a.s.y-48,reach=17
+    if (a.attack==2) then
+        start=.19 finish=.36 width=42 height=17 y=a.s.y-32 reach=20
+    end
+    if (a.attackTime<start or a.attackTime>finish) then return end
+    width=int(width*combatScale) height=int(height*combatScale)
+    reach=int(reach*combatScale)
+    y=a.s.y-int(48*combatScale)
+    if (a.attack==2) then y=a.s.y-int(32*combatScale) end
+    var left=a.s.x+reach
+    if (a.dir<0) then left=a.s.x-reach-width end
+    a.box.pos=[left,y]
+    a.box.collider=[0,0,width,height]
+    // JARU's native collider decides whether this attack touches the body.
+    if (a.box.hits(b.s)==nil) then return end
+    a.hitDone=true
+    var blocked=b.guard and b.stun<=0
+    var damage=8+(a.combo-1)*3
+    if (a.attack==2) then damage=14 end
+    if (blocked) then damage=2 end
+    b.hp=Clamp(b.hp-damage,0,100)
+    b.flash=.14
+    if (blocked) then
+        b.stun=.10 b.s.applyImpulse(a.dir*34,0)
+        Tone(165,45)
+    else
+        b.stun=.24
+        var lift=-30
+        if (a.attack==2) then b.stun=.42 lift=-145 end
+        b.s.applyImpulse(a.dir*(72+damage*3),lift)
+        Tone(650,65)
+    end
+    if (a==player) then
+        score+=damage*15
+        if (a.combo>=2 and not blocked) then score+=a.combo*40 end
+        if (score>best) then best=score end
+    end
+    SpawnHit(int(b.s.x),int(b.s.y-37),a==enemy)
+end
+func Animate(f,dt)
+    var moved=Math.abs(f.s.x-f.lastWalkX)
+    f.lastWalkX=f.s.x
+    if (f.move==0 or f.attack!=0 or f.stun>0 or f.guard or f.hp<=0) then
+        f.walk=0 f.walkDirection=0
+    end
+    if (f.hp<=0) then f.s.frame=8 return end
+    if (f.stun>0) then f.s.frame=5 return end
+    if (f.attack==1) then
+        f.s.frame=3
+        if (f.attackTime>.095) then f.s.frame=4 end
+    elsif (f.attack==2) then
+        f.s.frame=6
+        if (f.attackTime>.17) then f.s.frame=7 end
+    elsif (f.guard) then f.s.frame=5
+    elsif (f.move!=0) then
+        if (f.walkDirection!=f.move) then f.walk=0 f.walkDirection=f.move end
+        f.walk+=moved/6.0
+        var phase=int(f.walk)%8
+        f.s.frame=1
+        if (f.move==f.dir) then
+            if (phase==1) then f.s.frame=2
+            elsif (phase==2) then f.s.frame=9
+            elsif (phase==3) then f.s.frame=10
+            elsif (phase==4) then f.s.frame=11
+            elsif (phase==5) then f.s.frame=12
+            elsif (phase==6) then f.s.frame=13
+            elsif (phase==7) then f.s.frame=14 end
+        else
+            if (phase==1) then f.s.frame=14
+            elsif (phase==2) then f.s.frame=13
+            elsif (phase==3) then f.s.frame=12
+            elsif (phase==4) then f.s.frame=11
+            elsif (phase==5) then f.s.frame=10
+            elsif (phase==6) then f.s.frame=9
+            elsif (phase==7) then f.s.frame=2 end
+        end
+    else f.s.frame=0 end
+    f.s.flipX=f.dir<0
+end
+func UpdateFighter(f,dt,speed)
+    if (f.stun>0) then f.stun-=dt end
+    if (f.flash>0) then f.flash-=dt end
+    if (f.comboTime>0) then f.comboTime-=dt end
+    if (f.attack!=0) then
+        f.attackTime+=dt
+        var duration=.32
+        if (f.attack==2) then duration=.51 end
+        if (f.attackTime>=duration) then f.attack=0 f.attackTime=0 end
+    end
+    var vx=0
+    if (state==MODE.FIGHT and f.stun<=0 and f.attack==0) then vx=f.move*speed end
+    var v=f.s.velocity
+    f.s.velocity=[vx,v[1]]
+    Animate(f,dt)
+end
+func AiTick(dt)
+    enemy.move=0 enemy.guard=false
+    if (state!=MODE.FIGHT or enemy.hp<=0) then return end
+    var distance=Math.abs(player.s.x-enemy.s.x)
+    if (enemy.aiCooldown>0) then enemy.aiCooldown-=dt end
+    if (enemy.stun>0 or enemy.attack!=0) then return end
+    if (player.attack!=0 and distance<58*combatScale and random(0,99)<13) then
+        enemy.guard=true
+    elsif (distance>56*combatScale) then
+        enemy.move=enemy.dir
+    elsif (distance<25*combatScale) then
+        enemy.move=-enemy.dir
+    end
+    if (distance<56*combatScale and enemy.aiCooldown<=0) then
+        var kind=1
+        if (random(0,9)<4) then kind=2 end
+        if (Attack(enemy,kind)) then enemy.aiCooldown=.55+random(0,5)*.13 end
+    end
+end
+func EndRound(side)
+    if (state!=MODE.FIGHT) then return end
+    winner=side state=MODE.ROUNDOVER stateTime=0
+    if (side==1) then player.rounds++ score+=500
+    else enemy.rounds++ end
+    if (score>best) then best=score end
+    Tone(120,170)
+end
+func Tick(dt)
+    stateTime+=dt
+    foreach (var fx in sparks)
+        if (fx.s.active) then
+            fx.age+=dt fx.s.frame=Clamp(int(fx.age*16),0,2)
+            if (fx.age>.22) then fx.s.active=false end
+        end
+    end
+    if (state==MODE.INTRO and stateTime>1.5) then
+        state=MODE.FIGHT stateTime=0
+    elsif (state==MODE.ROUNDOVER and stateTime>2.0) then
+        if (player.rounds>=2 or enemy.rounds>=2) then
+            state=MODE.GAMEOVER stateTime=0 Music("Victory")
+        else StartRound() end
+    end
+    player.dir=1 enemy.dir=-1
+    if (player.s.x>enemy.s.x) then player.dir=-1 enemy.dir=1 end
+    AiTick(dt)
+    UpdateFighter(player,dt,78)
+    UpdateFighter(enemy,dt,62)
+    room.scene.update()
+    if (state==MODE.FIGHT) then
+        roundTimer-=dt
+        ResolveStrike(player,enemy)
+        ResolveStrike(enemy,player)
+        if (player.hp<=0) then EndRound(2)
+        elsif (enemy.hp<=0) then EndRound(1)
+        elsif (roundTimer<=0) then
+            if (player.hp>=enemy.hp) then EndRound(1) else EndRound(2) end
+        end
+    end
+end
+func HandleInput(dt)
+    GamepadUpdate()
+    Input.update()
+    if (windows and Input.justPressed(KEY.QUIT)) then quit=true end
+    var start=Input.justPressed(KEY.ACTION)
+    if ((windows or gamepad!=nil) and Input.justPressed(KEY.START)) then start=true end
+    if ((state==MODE.TITLE or state==MODE.GAMEOVER) and start) then
+        NewGame() return
+    end
+    player.move=0 player.guard=false
+    if (state!=MODE.FIGHT) then return end
+    var left=Input.pressed(KEY.LEFT),right=Input.pressed(KEY.RIGHT)
+    if (left and not right) then player.move=-1 end
+    if (right and not left) then player.move=1 end
+    var jump=left and right
+    if ((windows or gamepad!=nil) and Input.pressed(KEY.JUMP)) then jump=true end
+    if (jump and not jumpLatch and player.s.onGround()) then
+        var v=player.s.velocity
+        player.s.velocity=[v[0],-255]
+        Tone(390,30)
+    end
+    jumpLatch=jump
+    var back=(player.dir>0 and left) or (player.dir<0 and right)
+    if ((windows or gamepad!=nil) and Input.pressed(KEY.GUARD)) then back=true end
+    if (back and Math.abs(player.s.x-enemy.s.x)<66*combatScale and player.attack==0) then
+        player.guard=true player.move=0
+    end
+    if ((windows or gamepad!=nil) and Input.justPressed(KEY.PUNCH)) then Attack(player,1) end
+    if ((windows or gamepad!=nil) and Input.justPressed(KEY.KICK)) then Attack(player,2) end
+    if (Input.pressed(KEY.ACTION)) then actionHold+=dt end
+    if (Input.released(KEY.ACTION)) then
+        if (actionHold>.24) then Attack(player,2) else Attack(player,1) end
+        actionHold=0
+    end
+end
+func Label(x,y,t,color)
+    draw.color=color draw.text(x,y,t)
+end
+func Panel(x,y,w,h)
+    draw.color=INK draw.rect(x,y,w,h,true)
+    draw.color=CYAN draw.rect(x,y,w,h,false)
+end
+func Render()
+    draw.color=INK draw.rect(0,0,320,240,true)
+    draw.tilemap(room.grids[0])
+    draw.tilemap(room.grids[1])
+    if (player.s.x<enemy.s.x) then
+        draw.sprite(player.s) draw.sprite(enemy.s)
+    else
+        draw.sprite(enemy.s) draw.sprite(player.s)
+    end
+    foreach (var fx in sparks)
+        if (fx.s.active) then draw.sprite(fx.s) end
+    end
+    draw.color=INK draw.rect(0,0,320,29,true)
+    draw.color=GOLD draw.rect(4,3,132,10,false)
+    draw.rect(184,3,132,10,false)
+    draw.color=RED draw.rect(6,5,128,6,true)
+    draw.rect(186,5,128,6,true)
+    draw.color=CYAN draw.rect(6,5,int(128*player.hp/100),6,true)
+    draw.color=PINK draw.rect(314-int(128*enemy.hp/100),5,int(128*enemy.hp/100),6,true)
+    Label(7,17,"ASTRA",CYAN) Label(278,17,"BRIM",PINK)
+    Label(149,5,Str(int(Clamp(roundTimer,0,60))),WHITE)
+    for (var p=0;p<player.rounds;p++)
+        draw.color=GOLD draw.circle(71+p*10,22,3,true)
+    end
+    for (var e=0;e<enemy.rounds;e++)
+        draw.color=GOLD draw.circle(269-e*10,22,3,true)
+    end
+    draw.color=INK draw.rect(0,229,320,11,true)
+    Label(5,231,"SCORE "+Str(score),WHITE)
+    Label(246,231,"HI "+Str(best),GOLD)
+    if (state==MODE.FIGHT and player.combo>=2 and player.comboTime>0) then
+        Label(117,35,Str(player.combo)+" HIT COMBO",GOLD)
+    end
+    if (state==MODE.TITLE) then
+        Panel(46,45,228,119)
+        Label(91,57,"FURY CIRCUIT",GOLD)
+        Label(90,83,"ARCADE DUEL",CYAN)
+        Label(63,108,"FIRST TO TWO ROUNDS",WHITE)
+        Label(69,138,"PRESS START OR ACTION",PINK)
+    elsif (state==MODE.INTRO) then
+        Panel(104,75,112,51)
+        Label(127,85,"ROUND "+Str(roundNumber),GOLD)
+        Label(137,107,"FIGHT!",WHITE)
+    elsif (state==MODE.ROUNDOVER) then
+        Panel(92,77,136,45)
+        if (winner==1) then Label(105,94,"ASTRA WINS",CYAN)
+        else Label(109,94,"BRIM WINS",PINK) end
+    elsif (state==MODE.GAMEOVER) then
+        Panel(69,68,182,78)
+        if (player.rounds>=2) then Label(117,82,"YOU WIN!",CYAN)
+        else Label(115,82,"YOU LOSE",PINK) end
+        Label(99,109,"PRESS TO REPLAY",WHITE)
+    end
+end
+
+Initialize()
+// The VM keeps the pace: Display.update() waits until the next 1/30 s frame is
+// due, and Display.dt is the length of the previous frame, in microseconds.
+Display.fps=30
+var frames=0,perfStart=clock()
+while (not quit)
+    var start=clock(),dt=Clamp(Display.dt,.001,.05)
+    HandleInput(dt) Tick(dt) Render() Display.update()
+    frames++
+    if (start-perfStart>=5000) then
+        println("FURY fps=",frames*1000.0/(start-perfStart)," memory=",memUse()," free=",memFree())
+        perfStart=start frames=0
+    end
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "imageNodeID": 11,
+  "imageRelativePath": "Images\\Vehicles.bmp",
+  "animation": {
+    "fps": 8,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 16,
+    "gridHeight": 16
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 400,
+      "width": 16,
+      "height": 16
+    }
+  ]
+}

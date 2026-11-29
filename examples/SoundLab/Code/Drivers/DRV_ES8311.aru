@@ -1,0 +1,138 @@
+// ==================================================
+// @driver ES8311
+// @version 1.0.0
+// @description ES8311 audio codec initialization over I2C
+// @category misc
+// @chip ES8311
+// @i2c_addr 0x18
+// @author JARU
+// @hardware Waveshare ESP32-P4 WIFI6 Touch LCD 4B
+// @note The VM only outputs PCM over I2S. This driver configures the codec.
+// ==================================================
+
+use I2C
+use GPIO
+
+class ES8311
+
+    def init(i2c_port)
+        this.port = i2c_port
+        this.addr = 24
+        this.paPin = -1
+        this.paActive = 1
+        this.ok = true
+        this.lastError = 0
+    end
+
+    def configureAddress(addr)
+        this.addr = addr
+    end
+
+    def resetStatus()
+        this.ok = true
+        this.lastError = 0
+    end
+
+    def isOk()
+        return this.ok
+    end
+
+    def getLastError()
+        return this.lastError
+    end
+
+    def write(reg, val)
+        var err = I2C.writeReg(this.port, this.addr, reg, val)
+        if (err != 0) then
+            this.lastError = err
+            this.ok = false
+        end
+        return err
+    end
+
+    def delay(ms)
+        pause(ms)
+    end
+
+    def configurePA(pin, active)
+        this.paPin = pin
+        if (active) then
+            this.paActive = 1
+        else
+            this.paActive = 0
+        end
+    end
+
+    def setPA(enabled)
+        if (this.paPin < 0) then
+            return false
+        end
+
+        GPIO.pinmode(this.paPin, GPIO.OUTPUT)
+        if (enabled) then
+            GPIO.write(this.paPin, this.paActive)
+        else
+            if (this.paActive == 1) then
+                GPIO.write(this.paPin, 0)
+            else
+                GPIO.write(this.paPin, 1)
+            end
+        end
+        return true
+    end
+
+    def volumeToReg(volume)
+        if (volume < 0) then
+            volume = 0
+        end
+        if (volume > 100) then
+            volume = 100
+        end
+        if (volume == 0) then
+            return 0
+        end
+        return int(((volume * 256) / 100) - 1)
+    end
+
+    def setVolume(volume)
+        return this.write(0x32, this.volumeToReg(volume))
+    end
+
+    def begin(volume)
+        this.resetStatus()
+        this.setPA(false)
+
+        this.write(0x00, 0x1F)
+        this.delay(20)
+        this.write(0x00, 0x00)
+        this.write(0x00, 0x80)
+
+        this.write(0x01, 0x3F)
+        this.write(0x02, 0x00)
+        this.write(0x03, 0x10)
+        this.write(0x04, 0x10)
+        this.write(0x05, 0x00)
+        this.write(0x06, 0x03)
+        this.write(0x07, 0x00)
+        this.write(0x08, 0xFF)
+
+        this.write(0x09, 0x0C)
+        this.write(0x0A, 0x0C)
+
+        this.write(0x0D, 0x01)
+        this.write(0x0E, 0x02)
+        this.write(0x12, 0x00)
+        this.write(0x13, 0x10)
+        this.write(0x14, 0x1A)
+        this.write(0x17, 0xC8)
+        this.write(0x1C, 0x6A)
+        this.write(0x37, 0x08)
+        this.setVolume(volume)
+
+        if (this.ok) then
+            this.setPA(true)
+        end
+        return this.ok
+    end
+
+end

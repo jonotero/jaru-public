@@ -1,0 +1,107 @@
+/*
+ * File: Particles.aru
+ * Author: Jon Otero Fernandez
+ * Date: September 6, 2023
+ *
+ * The JARU Particle Demo simulates a steady stream of particles falling from the top
+ * of the screen to the bottom.
+ * Each particle is drawn as a bright dot that moves vertically at a random speed.
+ * When the particles reach the bottom edge of the screen, they are reset just outside the top
+ * edge, which keeps the stream of particles continuous and uninterrupted.
+ *
+ * Main Features:
+ *   Graphics Setup: Before the simulation starts, the screen is set up with specific
+ *                           dimensions (320x240) and a black background color.
+ *
+ *   Random Particles: 100 particles are created with random positions and speeds.
+ *                           Each particle has a starting position on the X and Y axes (within the screen bounds) and a
+ *                           set speed that ranges from 0.5 to 2.5.
+ *
+ *   Continuous Movement: On every update cycle, the particles move down according to their assigned speed.
+ *                           If a particle crosses the bottom edge of the screen, it is reset to a position
+ *                           slightly above the top edge, so there is always a steady stream of particles
+ *                           entering the screen.
+ *
+ *   Visual Rendering: The particles are shown as white dots on the screen, creating a visual effect
+ *                           similar to falling snow or dust motes.
+ *
+ *   Simulation Loop: The demo runs in an endless loop, updating and drawing the particles in real time.
+ *                           This update happens about 33 times per second, which results in smooth
+ *                           and consistent particle movement.
+ *
+ * The Particle Demo offers a simple and visually appealing particle-based simulation,
+ * showing the basic capabilities of the JARU language for creating real-time animations and effects.
+ *
+ * Copyright (c) 2023 Jon Otero Fernandez. All rights reserved.
+ */
+
+use Display;
+
+// Aliases for the modules
+var display = Display;
+var draw = display.draw;
+
+// Screen parameters
+const WIDTH = 320;
+const HEIGHT = 240;
+const BACKGROUND = 0x000000;
+
+// Particle parameters
+const NUM_PARTICLES = 300;
+var particles[NUM_PARTICLES];
+
+func initGraphics()
+    display.open(WIDTH, HEIGHT);
+    draw.colorBG=BACKGROUND;
+    draw.cls(BACKGROUND);
+    display.update();
+end
+
+// Initialize the particles with random positions and speeds
+func initParticles()
+    for (var i = 0; i < NUM_PARTICLES; i++)
+        particles[i] = {
+            "x": random(0.0,1.0) * WIDTH,
+            "y": random(0.0,1.0) * HEIGHT,
+            "speed": 0.5 + random(0.0,1.0) * 4.0  // Speed between 0.5 and 2.5
+        };
+    end
+end
+
+// Update and draw the particles
+func updateParticles()
+    for (var i = 0; i < NUM_PARTICLES; i++)
+        (particles[i])["y"] += (particles[i])["speed"];
+
+        // If the particle leaves the screen, reset it at the top
+        if (particles[i].get("y") > HEIGHT) then
+            (particles[i])["y"] = 0;
+            (particles[i])["x"] = random(0.0,1.0) * WIDTH;
+            (particles[i])["speed"] = 0.5 + random(0.0,1.0) * 2.0;
+        end
+        draw.color=random()
+        draw.setPixel([(particles[i])["x"], (particles[i])["y"]]);  // Draw the particle in the current color
+    end
+end
+
+func main()
+    // Set the wait time depending on the platform.
+    var timeWait=30
+    if (platform()==HW_ESP32) then
+        timeWait=0;
+    end
+
+    initGraphics();
+    initParticles();
+
+    while (true)
+        draw.cls(BACKGROUND);
+        updateParticles();
+        display.update();
+        pause(timeWait);  // Wait time in milliseconds to control the update rate
+    end
+
+    display.close();
+end
+
+main();

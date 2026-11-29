@@ -1,0 +1,241 @@
+{
+ "format": "tracker",
+ "version": 1,
+ "tickMs": 26,
+ "volume": 200,
+ "loop": false,
+ "loopStartRow": 0,
+ "rowTicks": 4,
+ "instruments": [
+  {
+   "id": 1,
+   "type": "tone",
+   "wave": "triangle",
+   "volume": 180,
+   "duty": 50,
+   "attackMs": 1,
+   "decayMs": 95,
+   "sustain": 90,
+   "releaseMs": 25,
+   "vibratoDepth": 0,
+   "vibratoRate": 0,
+   "vibratoDelay": 0,
+   "pwmDepth": 0,
+   "pwmRate": 0
+  },
+  {
+   "id": 3,
+   "type": "tone",
+   "wave": "pulse",
+   "volume": 170,
+   "duty": 40,
+   "attackMs": 2,
+   "decayMs": 55,
+   "sustain": 210,
+   "releaseMs": 45,
+   "vibratoDepth": 0,
+   "vibratoRate": 0,
+   "vibratoDelay": 0,
+   "pwmDepth": 0,
+   "pwmRate": 0
+  },
+  {
+   "id": 4,
+   "type": "noise",
+   "volume": 140,
+   "noiseMode": "white",
+   "decayTicks": 2,
+   "attackMs": 0,
+   "decayMs": 55,
+   "sustain": 0,
+   "releaseMs": 15
+  }
+ ],
+ "rows": [
+  {
+   "ch1": {
+    "note": 36,
+    "inst": 1
+   },
+   "ch3": {
+    "note": 60,
+    "inst": 3
+   },
+   "noise": {
+    "period": 40,
+    "inst": 4
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch3": {
+    "note": 64
+   },
+   "noise": {
+    "period": 16
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch1": {
+    "note": 43
+   },
+   "ch3": {
+    "note": 67
+   },
+   "noise": {
+    "period": 40
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch3": {
+    "note": 72
+   },
+   "noise": {
+    "period": 16
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch1": {
+    "note": 48
+   },
+   "noise": {
+    "period": 40
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "noise": {
+    "period": 16
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch3": {
+    "off": true
+   },
+   "noise": {
+    "period": 16
+   }
+  },
+  {
+   "noise": {
+    "period": 16
+   }
+  },
+  {
+   "ch3": {
+    "note": 72
+   },
+   "noise": {
+    "period": 16
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch1": {
+    "note": 36
+   },
+   "ch3": {
+    "note": 71
+   },
+   "noise": {
+    "period": 40
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch3": {
+    "note": 72
+   },
+   "noise": {
+    "period": 16
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch1": {
+    "note": 43
+   },
+   "noise": {
+    "period": 40
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "noise": {
+    "period": 16
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch1": {
+    "note": 48
+   },
+   "noise": {
+    "period": 40
+   }
+  },
+  {
+   "noise": {
+    "off": true
+   }
+  },
+  {
+   "ch3": {
+    "off": true
+   }
+  },
+  {},
+  {},
+  {},
+  {},
+  {}
+ ]
+}

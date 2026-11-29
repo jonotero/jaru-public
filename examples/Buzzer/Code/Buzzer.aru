@@ -16,25 +16,25 @@ const TONE_VOLUME = 180
 // ==========================================
 // Definition of Notes (Frequencies in Hz)
 // ==========================================
-var c   = 262 // Do
-var d   = 294 // Re
-var e   = 330 // Mi
-var f   = 349 // Fa
-var g   = 392 // Sol
-var gS  = 415 // Sol#
-var a   = 440 // La
-var b   = 466 // La#
+var c   = 262 // C
+var d   = 294 // D
+var e   = 330 // E
+var f   = 349 // F
+var g   = 392 // G
+var gS  = 415 // G#
+var a   = 440 // A
+var b   = 466 // A#
 
-var cH  = 523 // Do (Alto)
-var cSH = 554 // Do#
-var dH  = 587 // Re
-var dSH = 622 // Re#
-var eH  = 659 // Mi
-var fH  = 698 // Fa
-var fSH = 740 // Fa#
-var gH  = 784 // Sol
-var gSH = 831 // Sol#
-var aH  = 880 // La
+var cH  = 523 // C (high)
+var cSH = 554 // C#
+var dH  = 587 // D
+var dSH = 622 // D#
+var eH  = 659 // E
+var fH  = 698 // F
+var fSH = 740 // F#
+var gH  = 784 // G
+var gSH = 831 // G#
+var aH  = 880 // A
 
 var soundOk = Sound.init()
 println(soundOk)

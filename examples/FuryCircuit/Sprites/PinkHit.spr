@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "imageNodeID": 104,
+  "imageRelativePath": "Images\\PinkHit.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 24,
+    "gridHeight": 24,
+    "loop": false
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 24,
+      "height": 24
+    },
+    {
+      "x": 24,
+      "y": 0,
+      "width": 24,
+      "height": 24
+    },
+    {
+      "x": 48,
+      "y": 0,
+      "width": 24,
+      "height": 24
+    }
+  ]
+}

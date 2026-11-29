@@ -1,0 +1,10 @@
+// =============================================================================
+//  THE ONLY FILE TO CHANGE to give the game to someone else.
+//
+//  Upper or lower case does not matter: on screen everything is upper case.
+//  Letters, digits, spaces, the Ñ and these signs are fine:  / ! . , ? - : ¡ ¿
+//  Accented vowels are shown without the accent.
+//  The name can have up to 24 letters. The message, up to 50.
+// =============================================================================
+const GREET_NAME    = "ANNE"
+const GREET_MESSAGE = "AND A HAPPY NEW YEAR!"

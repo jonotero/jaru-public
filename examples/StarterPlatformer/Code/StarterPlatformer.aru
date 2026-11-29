@@ -1,0 +1,135 @@
+// StarterPlatformer
+// Platformer template: title screen, two rooms and an ending.
+//
+// How it is made
+//   - The rooms (Level1 and Level2) are drawn in the scene editor, in Scenes:
+//     the map, the player with "Platform control", the coins, the enemies and
+//     two zones, "pit" (falling) and "exit" (with "Show in game", so that it
+//     is visible). Their rules are in Logic.
+//   - When a room is saved, the IDE writes its code, Code/Level1.gen.aru, with
+//     Level1Load, Level1Update, Level1Resolve and Level1Draw. Do not edit them by hand.
+//   - The game variables (score, lives...) and the controls are in the
+//     Game tab of the scene editor (Scenes/Game.json), and are read as
+//     sceneGame.score, sceneGame.lives...
+//   - This file is the game loop: it says which room is played and when it
+//     changes. A room's "Ask for another room" rule only writes
+//     room.nextScene; the change is made by Entrar(), below.
+//
+// To make your own game: change the pictures in Images and Sprites, the rooms in
+// Scenes and the texts below. A new room (Level3) is created in the
+// explorer (right-click on Scenes, New Scene) and added here in the three
+// places marked with "ROOMS".
+
+// The screen goes first: imports run before this file, and
+// in the order in which they appear.
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Screen.aru"
+// ROOMS: one import per room.
+import "Level1.gen.aru"
+import "Level2.gen.aru"
+
+use Display, Input, Sound
+
+var draw = Display.draw
+
+// On the board the audio does not start by itself: without Sound.init() the music does not play.
+Sound.init()
+
+// "start" from Game > Controls: Enter on Windows.
+const ACT_START = 5
+// Quit: ESC on Windows.
+const ACT_SALIR = 9
+
+const TITULO = 0
+const JUGANDO = 1
+const FIN = 2
+
+var estado = TITULO
+var sala = ""
+var room = nil
+var mensaje = ""
+
+// Loads a room by its name, the same one that room.nextScene holds.
+// ROOMS: one branch per room.
+func Entrar(nombre)
+    sala = nombre
+    if (nombre == "Level1") then
+        room = Level1Load(nil)
+        Level1FollowCamera(room)
+    else
+        room = Level2Load(nil)
+        Level2FollowCamera(room)
+    end
+end
+
+// One frame of the room, in the order the generated code requires:
+// Update (controls and rules), the physics, Resolve (collisions) and Draw.
+// ROOMS: one branch per room. A room with no behaviors or rules has no
+// Update: leave that line out of its branch.
+func Paso()
+    if (sala == "Level1") then
+        Level1Update(room)
+        room.scene.update()
+        Level1Resolve(room)
+        Level1Draw(room)
+    else
+        Level2Update(room)
+        room.scene.update()
+        Level2Resolve(room)
+        Level2Draw(room)
+    end
+end
+
+func Marcador()
+    draw.text(4, 4, "LIVES " + sceneGame.lives.toString(), 0xFFFFFF)
+    draw.text(220, 4, "SCORE " + sceneGame.score.toString(), 0xFFFF00)
+end
+
+// The controls from Game > Controls.
+SceneInputMap()
+if (platform() == HW_WIN32) then Input.map(ACT_SALIR, "ESC") end
+
+var antes = false
+while (not Input.pressed(ACT_SALIR))
+    // A single pulse per press: Input.justPressed loses it if it is read twice
+    // in the same frame.
+    var pulsa = Input.pressed(ACT_START)
+    var empieza = pulsa and (not antes)
+    antes = pulsa
+
+    if (estado == TITULO) then
+        draw.cls(0x000000)
+        draw.text(96, 90, "MY PLATFORMER", 0xFFFF00)
+        draw.text(100, 140, "Press START", 0xFFFFFF)
+        if (empieza) then
+            SceneGameReset()
+            Entrar("Level1")
+            estado = JUGANDO
+        end
+    elsif (estado == JUGANDO) then
+        Paso()
+        Marcador()
+        // The room rules change these variables; the decision is made here.
+        if (sceneGame.lives <= 0) then
+            mensaje = "GAME OVER"
+            estado = FIN
+            Sound.stopMusic()
+        elsif (sceneGame.won > 0) then
+            mensaje = "YOU WIN!"
+            estado = FIN
+            Sound.stopMusic()
+        elsif (room.nextScene != "") then
+            // "Ask for another room": the room requests it and the change happens here.
+            Entrar(room.nextScene)
+        end
+    else
+        draw.cls(0x000000)
+        draw.text(112, 90, mensaje, 0xFFFF00)
+        draw.text(100, 120, "SCORE " + sceneGame.score.toString(), 0xFFFFFF)
+        draw.text(100, 160, "Press START", 0xFFFFFF)
+        if (empieza) then estado = TITULO end
+    end
+    Display.update()
+end
+
+Display.close()

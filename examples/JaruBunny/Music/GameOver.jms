@@ -1,0 +1,139 @@
+{
+ "format": "tracker",
+ "version": 1,
+ "tickMs": 42,
+ "volume": 175,
+ "loop": false,
+ "loopStartRow": 0,
+ "rowTicks": 4,
+ "instruments": [
+  {
+   "id": 0,
+   "type": "tone",
+   "wave": "pulse",
+   "volume": 155,
+   "duty": 25,
+   "attackMs": 1,
+   "decayMs": 70,
+   "sustain": 175,
+   "releaseMs": 35,
+   "vibratoDepth": 22,
+   "vibratoRate": 95,
+   "vibratoDelay": 180,
+   "pwmDepth": 0,
+   "pwmRate": 0
+  },
+  {
+   "id": 1,
+   "type": "tone",
+   "wave": "triangle",
+   "volume": 180,
+   "duty": 50,
+   "attackMs": 1,
+   "decayMs": 95,
+   "sustain": 90,
+   "releaseMs": 25,
+   "vibratoDepth": 0,
+   "vibratoRate": 0,
+   "vibratoDelay": 0,
+   "pwmDepth": 0,
+   "pwmRate": 0
+  }
+ ],
+ "rows": [
+  {
+   "ch0": {
+    "note": 60,
+    "inst": 0
+   },
+   "ch1": {
+    "note": 36,
+    "inst": 1
+   }
+  },
+  {},
+  {},
+  {},
+  {
+   "ch0": {
+    "note": 64
+   }
+  },
+  {},
+  {},
+  {
+   "ch0": {
+    "off": true
+   }
+  },
+  {
+   "ch0": {
+    "note": 57
+   },
+   "ch1": {
+    "note": 33
+   }
+  },
+  {},
+  {},
+  {},
+  {
+   "ch0": {
+    "note": 60
+   }
+  },
+  {},
+  {},
+  {
+   "ch0": {
+    "off": true
+   }
+  },
+  {
+   "ch0": {
+    "note": 53
+   },
+   "ch1": {
+    "note": 29
+   }
+  },
+  {},
+  {},
+  {},
+  {
+   "ch0": {
+    "note": 57
+   }
+  },
+  {},
+  {},
+  {
+   "ch0": {
+    "off": true
+   }
+  },
+  {
+   "ch0": {
+    "note": 50
+   },
+   "ch1": {
+    "note": 26
+   }
+  },
+  {},
+  {},
+  {},
+  {
+   "ch0": {
+    "note": 54
+   }
+  },
+  {},
+  {},
+  {
+   "ch0": {
+    "off": true
+   }
+  }
+ ]
+}

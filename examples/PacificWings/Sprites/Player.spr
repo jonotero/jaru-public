@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "imageNodeID": 100,
+  "imageRelativePath": "Images\\Player.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 28,
+    "gridHeight": 28,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 9,
+    "colliderY": 6,
+    "colliderW": 10,
+    "colliderH": 16
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 28,
+      "height": 28
+    },
+    {
+      "x": 28,
+      "y": 0,
+      "width": 28,
+      "height": 28
+    },
+    {
+      "x": 56,
+      "y": 0,
+      "width": 28,
+      "height": 28
+    }
+  ]
+}

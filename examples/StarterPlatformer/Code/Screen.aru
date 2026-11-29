@@ -1,0 +1,7 @@
+// Opens the screen BEFORE anything else: JaruSaltos.aru imports it first,
+// and an import runs before the first line of the file that imports it.
+use Display
+
+Display.open(320, 240)
+
+

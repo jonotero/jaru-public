@@ -1,0 +1,64 @@
+// The existing TTGO project profile is LilyGoT4V1_3 / ILI9341.
+// Its board buttons are 39, 38 and 37. No pins inferred from generic CYD boards.
+use I2C
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+enum KEY
+    LEFT, RIGHT, FIRE, UP, DOWN, START, PAUSE, DEMO, QUIT
+end
+const BUTTON_LEFT = 39
+const BUTTON_RIGHT = 38
+const BUTTON_FIRE = 37
+// Enable only after configuring real audio hardware in the project's profile.
+const ESP32_AUDIO = false
+var audioReady = false
+var windows = false
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// there and binds it to the game's actions; on any other board, or with no gamepad
+// plugged in, it returns nil and the game keeps its keys, GPIO buttons or demo.
+// Called once, AFTER the Input.map calls (Input.map clears what the gamepad pushed).
+var gamepad = nil
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(KEY.LEFT, KEY.RIGHT, KEY.UP, KEY.DOWN, 200)
+    gp.bind(KEY.FIRE, gp.BTN_A)
+    gp.bind(KEY.START, gp.BTN_START)
+    gp.bind(KEY.PAUSE, gp.BTN_START)
+    gp.bind(KEY.DEMO, gp.BTN_SELECT)
+    println("Gamepad ready")
+    return gp
+end
+// Once per frame, before reading Input.
+func GamepadUpdate()
+    if (gamepad != nil) then gamepad.update() end
+end
+func SetupHardware()
+    windows = platform() == HW_WIN32
+    if (windows) then
+        Input.map(KEY.LEFT,"LEFT")
+        Input.map(KEY.RIGHT,"RIGHT")
+        Input.map(KEY.UP,"UP")
+        Input.map(KEY.DOWN,"DOWN")
+        Input.map(KEY.FIRE,"Z")
+        Input.map(KEY.START,"ENTER")
+        Input.map(KEY.PAUSE,"P")
+        Input.map(KEY.DEMO,"D")
+        Input.map(KEY.QUIT,"ESC")
+    elsif (platform() == HW_ESP32) then
+        Input.map(KEY.LEFT,BUTTON_LEFT)
+        Input.map(KEY.RIGHT,BUTTON_RIGHT)
+        Input.map(KEY.FIRE,BUTTON_FIRE)
+    end
+    gamepad = GamepadStart()
+    if (windows or ESP32_AUDIO) then
+        audioReady = Sound.init()
+        if (audioReady) then Sound.setMasterVolume(110) Sound.setMusicVolume(130) end
+    end
+end

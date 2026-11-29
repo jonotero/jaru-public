@@ -1,0 +1,13 @@
+// What makes this copy of the game somebody's own. Change these two lines and
+// build: the title screen carries that title, and the hero answers to that
+// name. Letters, digits, spaces and the Spanish accented letters can be
+// written (a e i o u with an acute accent, n with a tilde, u with two dots,
+// and their capitals).
+
+// The title of the game, written as it is here on the title screen. Twelve
+// letters fit in a line: a longer title is split at its spaces, into three
+// lines at most.
+var GAME_TITLE = "UNAI THEFT AUTO"
+
+// The name of the hero, as the people of the town say it.
+var HERO_NAME = "Unai"

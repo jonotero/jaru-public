@@ -1,0 +1,357 @@
+// NEON REACTOR: original one-screen pinball, TTGO ESP32 320x240.
+// Physical motion and contacts belong to JARU Scene/Sprite; no custom
+// overlap solver or hand-coded bounce angles are used.
+// Controls (JaruCade gamepad): joystick left/right flippers, A launch/nudge, Start start/launch.
+use Display,Draw,Sprite,Scene,Bitmap,GridMap,Input,Sound,Math,GC
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+import "Table.gen.aru"
+
+enum MODE
+    TITLE,READY,PLAY,LOST,OVER
+end
+const INK=0x081024
+const WHITE=0xE9F5F4
+const CYAN=0x55E8EF
+const PINK=0xFF65B2
+const GOLD=0xFFCC6A
+
+var draw=Display.draw,room=nil,templates=[]
+var ball=nil,readyBall=nil,leftFlipper=nil,rightFlipper=nil,reactor=nil
+var bumpers=[],targets=[],slings=[],decor=[],walls=[]
+var state=MODE.TITLE,score=0,best=0,balls=3,charge=0,multiplier=1
+var titleTime=0.0,lostTime=0.0,noticeTime=0.0,notice=""
+var leftDown=false,rightDown=false,leftAngle=19.0,rightAngle=-19.0
+var plunger=0.0,nudges=2,jackpot=0.0,combo=0,comboTimer=0.0
+var launcherActive=false,launcherTime=0.0,idleTime=0.0,gate=nil
+var quit=false,flash=0.0,flashX=160.0,flashY=79.0,flashR=20.0
+
+func Str(n) return n.toString() end
+func Clamp(v,lo,hi)
+    if (v<lo) then return lo end
+    if (v>hi) then return hi end
+    return v
+end
+func Tone(hz,ms)
+    if (audioReady) then Sound.tone(3,hz,ms,Sound.SQUARE,75,24) end
+end
+func Music(name)
+    if (not audioReady) then return end
+    Sound.stopMusic() Sound.unloadMusic()
+    if (Sound.loadMusic("Music/"+name+".jmu")) then Sound.playMusic(true) end
+end
+func Tell(message)
+    notice=message noticeTime=1.5
+end
+func Points(n)
+    if (state!=MODE.PLAY) then return end
+    combo++ comboTimer=2.5
+    score+=n*multiplier
+    if (score>best) then best=score end
+end
+func Template(name)
+    return Sprite.load("Sprites/"+name+".spr")
+end
+func Wall(x,y,w,h,angle)
+    var s=Sprite.new(templates[16])
+    s.pivot=[0,0] s.pos=[x,y] s.collider=[0,0,w,h]
+    s.angle=angle s.bodyType=Sprite.STATIC
+    s.elasticity=.76 s.friction=.05
+    room.scene.addSprite(s) walls.append(s)
+    return s
+end
+func Physical(index,x,y,body)
+    var s=Sprite.new(templates[index])
+    s.pos=[x,y] s.bodyType=body s.elasticity=.91 s.friction=.03
+    room.scene.addSprite(s)
+    return s
+end
+// The hit ring is drawn around whatever the ball struck.
+func FlashAt(s,secs)
+    flash=secs flashX=s.x flashY=s.y
+    var c=s.collider
+    if (len(c)==3) then
+        flashR=c[2]+5
+    else
+        var r=c[2]
+        if (c[3]>r) then r=c[3] end
+        flashR=r/2+5
+    end
+end
+func OnBumper(yo,other,impulse,nx,ny)
+    if (other!=ball or state!=MODE.PLAY) then return end
+    if (yo==reactor) then
+        charge++ Points(250) Tone(850,70)
+        if (charge>=5) then
+            charge=0 multiplier=Clamp(multiplier+1,1,5)
+            jackpot=8.0 Tell("REACTOR JACKPOT") Music("Jackpot")
+            score+=1500*multiplier
+        end
+    else
+        Points(100) Tone(610,50)
+    end
+    if (jackpot>0) then score+=100 end
+    FlashAt(yo,.18)
+    // Extra bumper kick is a JARU physics impulse, along its contact normal.
+    ball.applyImpulse(nx*32,ny*32)
+end
+func OnTarget(yo,other,impulse,nx,ny)
+    if (other!=ball or state!=MODE.PLAY) then return end
+    Points(350) Tone(940,75) FlashAt(yo,.12)
+    if (combo>=4) then Tell("CHAIN BONUS") score+=500*multiplier combo=0 end
+end
+func OnSling(yo,other,impulse,nx,ny)
+    if (other!=ball or state!=MODE.PLAY) then return end
+    Points(75) Tone(470,45)
+    ball.applyImpulse(nx*22,ny*22-60)
+end
+func OnFlipper(yo,other,impulse,nx,ny)
+    if (other!=ball or state!=MODE.PLAY) then return end
+    var kick=false
+    if (yo==leftFlipper and leftDown) then kick=true end
+    if (yo==rightFlipper and rightDown) then kick=true end
+    if (kick) then
+        Points(20) Tone(250,35)
+    end
+end
+func Initialize()
+    Display.viewWidth=320 Display.viewHeight=240
+    Display.open(320,240) Display.mode(2)
+    Display.autoClear=false Display.showBG=false draw.font(0)
+    SetupHardware()
+    var names=["Reactor","PinkBumper","AmberBumper","OrbBumper",
+        "LeftFlipper","RightFlipper","Ball","Plunger","Sling",
+        "CyanTarget","AmberTarget","StarTarget","PinkSpark",
+        "CyanSpark","Emblem","Battery","Invisible"]
+    foreach (var n in names) templates.append(Template(n)) end
+    room=TableLoad(nil)
+    room.scene.physics=true room.scene.gravity=320
+    room.scene.stepRate=60 room.scene.iters=4
+    // The edited tilemap is scenery. All solid table hardware below is native
+    // physical Sprite geometry in the same scene.
+    Wall(34,31,7,169,0) Wall(279,31,7,197,0)
+    Wall(52,27,216,7,0)
+    Wall(40,190,61,4,10).elasticity=.2
+    Wall(42,35,34,6,-19) Wall(244,25,34,6,19)
+    Wall(258,138,6,88,0) Wall(262,226,27,5,0)
+    // Each drain guide follows the visible neon edge of the playfield.
+    Wall(220,200,40,4,-10).elasticity=.2
+    // One-way gate over the shooter lane: open while a launch is in the
+    // lane, shut once the ball is on the table so it cannot fall back in.
+    gate=Wall(262,137,20,3,-28) walls.remove(gate)
+    reactor=Physical(0,160,79,Sprite.STATIC)
+    reactor.collider=[18,18,15] reactor.onCollision(OnBumper)
+    var b1=Physical(1,118,110,Sprite.STATIC)
+    b1.collider=[15,15,12] b1.onCollision(OnBumper) bumpers.append(b1)
+    var b2=Physical(2,202,109,Sprite.STATIC)
+    b2.collider=[15,15,12] b2.onCollision(OnBumper) bumpers.append(b2)
+    var b3=Physical(3,160,142,Sprite.STATIC)
+    b3.collider=[14,15,11] b3.onCollision(OnBumper) bumpers.append(b3)
+    var t=Physical(9,75,128,Sprite.STATIC)
+    t.onCollision(OnTarget) targets.append(t)
+    t=Physical(10,242,128,Sprite.STATIC)
+    t.onCollision(OnTarget) targets.append(t)
+    t=Physical(11,160,48,Sprite.STATIC)
+    t.collider=[11,11,8]
+    t.onCollision(OnTarget) targets.append(t)
+    var s=Physical(8,86,177,Sprite.STATIC)
+    s.collider=[15,14,9]
+    s.onCollision(OnSling) slings.append(s)
+    s=Physical(8,234,177,Sprite.STATIC)
+    s.collider=[15,14,9]
+    s.onCollision(OnSling) slings.append(s)
+    leftFlipper=Physical(4,101,206,Sprite.KINEMATIC)
+    leftFlipper.pivot=[4,8] leftFlipper.pos=[101,206]
+    leftFlipper.collider=[3,3,49,10] leftFlipper.elasticity=.2
+    leftFlipper.angle=19 leftFlipper.onCollision(OnFlipper)
+    rightFlipper=Physical(5,219,206,Sprite.KINEMATIC)
+    rightFlipper.pivot=[51,8] rightFlipper.pos=[219,206]
+    rightFlipper.collider=[3,3,49,10] rightFlipper.elasticity=.2
+    rightFlipper.angle=-19 rightFlipper.onCollision(OnFlipper)
+    ball=Physical(6,272,212,Sprite.DYNAMIC)
+    ball.pivot=[5,5] ball.collider=[5,5,4]
+    ball.mass=1 ball.elasticity=.76 ball.friction=.035
+    ball.rotates=false ball.bullet=true ball.active=false
+    readyBall=Sprite.new(templates[6]) readyBall.pos=[272,207]
+    var p=Sprite.new(templates[7]) p.pos=[281,214] decor.append(p)
+    Music("Attract")
+    println("NEON REACTOR READY memory=",memUse())
+end
+func NewGame()
+    score=0 balls=3 charge=0 multiplier=1 nudges=2
+    combo=0 comboTimer=0 jackpot=0 titleTime=0
+    launcherActive=false launcherTime=0 plunger=0
+    ball.active=false ball.pos=[272,210] ball.velocity=[0,0]
+    state=MODE.READY Tell("BALL 1") Music("Reactor")
+end
+func Launch()
+    ball.pos=[272,207] ball.velocity=[0,0] ball.active=true
+    state=MODE.PLAY launcherActive=true launcherTime=0
+    ball.applyImpulse(-20-plunger*12,-230-plunger*160)
+    plunger=0 Tone(380,110) Tell("LAUNCH")
+end
+func ReturnToPlunger()
+    // A weak shot that stays in the shooter lane is still the same ball.
+    ball.active=false ball.pos=[272,207] ball.velocity=[0,0]
+    launcherActive=false launcherTime=0 plunger=0 state=MODE.READY
+    Tell("TRY AGAIN") Tone(230,65)
+end
+func LoseBall()
+    if (state!=MODE.PLAY) then return end
+    ball.active=false lostTime=0 state=MODE.LOST launcherActive=false
+    balls-- multiplier=1 charge=0 jackpot=0 combo=0
+    Tone(120,180) Tell("BALL LOST")
+end
+func AdvanceAfterLoss()
+    if (balls<=0) then
+        state=MODE.OVER Music("Attract")
+    else
+        ball.pos=[272,210] ball.velocity=[0,0]
+        nudges=2 state=MODE.READY
+        Tell("BALL "+Str(4-balls))
+    end
+end
+// The physics engine turns the flippers with angularVel, sub-step by
+// sub-step, so their hit does not depend on the frame rate.
+func FlipperSpin(f,target,dt)
+    f.angularVel=Clamp((target-f.angle)/dt,-350,350)
+end
+func UpdateFlippers(dt)
+    var lt=19.0,rt=-19.0
+    if (leftDown) then lt=-31.0 end
+    if (rightDown) then rt=31.0 end
+    FlipperSpin(leftFlipper,lt,dt) FlipperSpin(rightFlipper,rt,dt)
+end
+func InputFrame(dt)
+    GamepadUpdate()
+    Input.update()
+    leftDown=Input.pressed(KEY.LEFT)
+    rightDown=Input.pressed(KEY.RIGHT)
+    if (Input.justPressed(KEY.LEFT) or Input.justPressed(KEY.RIGHT)) then Tone(220,18) end
+    if (windows and Input.justPressed(KEY.QUIT)) then quit=true end
+    var go=Input.justPressed(KEY.ROLL)
+    if ((windows or gamepad!=nil) and Input.justPressed(KEY.START)) then go=true end
+    if ((state==MODE.TITLE or state==MODE.OVER) and go) then NewGame() return end
+    if (state==MODE.READY) then
+        if (Input.pressed(KEY.ROLL)) then plunger=Clamp(plunger+dt*1.35,0,1) end
+        if (Input.released(KEY.ROLL)) then Launch() end
+        if ((windows or gamepad!=nil) and Input.justPressed(KEY.START)) then plunger=.65 Launch() end
+    elsif (state==MODE.PLAY and go) then
+        if (launcherActive) then
+            ReturnToPlunger()
+        elsif (nudges>0) then
+            nudges-- ball.applyImpulse(0,-80)
+            Tone(165,45) Tell("NUDGE "+Str(nudges))
+        end
+    end
+end
+func Tick(dt)
+    titleTime+=dt
+    if (noticeTime>0) then noticeTime-=dt end
+    if (flash>0) then flash-=dt end
+    if (comboTimer>0) then comboTimer-=dt else combo=0 end
+    if (jackpot>0) then
+        jackpot-=dt
+        if (jackpot<=0) then Music("Reactor") end
+    end
+    if (state==MODE.PLAY and not launcherActive) then gate.collideWith=0xffff else gate.collideWith=0 end
+    UpdateFlippers(dt)
+    room.scene.update()
+    if (state==MODE.PLAY) then
+        if (launcherActive) then
+            launcherTime+=dt
+            if (ball.x<255 and ball.y<138) then
+                launcherActive=false
+            elsif (launcherTime>2.2) then
+                ReturnToPlunger()
+            end
+        elsif (ball.x>264 and ball.y>150) then
+            // Back in the shooter lane from the table: relaunch it.
+            ReturnToPlunger()
+        end
+        if (state==MODE.PLAY and (ball.y>234 or ball.x<10 or ball.x>310)) then
+            if (launcherActive) then ReturnToPlunger() else LoseBall() end
+        end
+        // A ball resting anywhere, like the flat top of a target, is knocked
+        // off it after a second, unless it is cradled on a raised flipper.
+        var v=ball.velocity
+        var cradled=(leftDown or rightDown) and ball.y>165
+        if (Math.abs(v[0])+Math.abs(v[1])<12 and not cradled) then idleTime+=dt else idleTime=0 end
+        if (idleTime>1.0) then
+            idleTime=0
+            var side=60
+            if (ball.x>160) then side=-60 end
+            ball.applyImpulse(side,-50)
+        end
+    elsif (state==MODE.LOST) then
+        lostTime+=dt
+        if (lostTime>1.3) then AdvanceAfterLoss() end
+    end
+end
+func Label(x,y,t,c)
+    draw.color=c draw.text(x,y,t)
+end
+func Panel(x,y,w,h)
+    draw.color=INK draw.rect(x,y,w,h,true)
+    draw.color=CYAN draw.rect(x,y,w,h,false)
+    draw.color=PINK draw.rect(x+2,y+2,w-4,h-4,false)
+end
+func Render()
+    draw.color=INK draw.rect(0,0,320,240,true)
+    draw.tilemap(room.grids[0])
+    if (state==MODE.PLAY and not launcherActive) then
+        draw.color=CYAN draw.line(262,137,279,128) draw.line(262,138,279,129)
+    end
+    foreach (var e in decor) draw.sprite(e) end
+    draw.sprite(reactor)
+    foreach (var b in bumpers) draw.sprite(b) end
+    foreach (var t in targets) draw.sprite(t) end
+    foreach (var s in slings) draw.sprite(s) end
+    draw.sprite(leftFlipper) draw.sprite(rightFlipper)
+    if (ball.active) then draw.sprite(ball) end
+    if (state==MODE.READY) then draw.sprite(readyBall) end
+    if (state==MODE.READY) then
+        draw.color=GOLD draw.rect(269,219,int(19*plunger),3,true)
+    end
+    if (flash>0) then
+        draw.color=CYAN draw.circle(int(flashX),int(flashY),int(flashR),false)
+    end
+    Label(5,6,"SCORE "+Str(score),WHITE)
+    Label(177,6,"HI "+Str(best),GOLD)
+    Label(6,232,"BALL "+Str(balls)+"  X"+Str(multiplier),WHITE)
+    Label(222,232,"NUDGE "+Str(nudges),CYAN)
+    if (state==MODE.TITLE) then
+        Panel(48,52,224,137)
+        Label(94,64,"JARU PINBALL",CYAN)
+        Label(96,86,"NEON REACTOR",GOLD)
+        Label(79,110,"3 BALLS  5X MULTIPLIER",WHITE)
+        Label(91,134,"CHARGE THE CORE",PINK)
+        Label(86,159,"PRESS LAUNCH TO PLAY",CYAN)
+    elsif (state==MODE.OVER) then
+        Panel(62,74,196,94)
+        Label(125,87,"GAME OVER",PINK)
+        Label(113,113,"SCORE "+Str(score),WHITE)
+        Label(81,141,"PRESS LAUNCH TO RETRY",CYAN)
+    elsif (noticeTime>0) then
+        draw.color=INK draw.rect(77,37,166,14,true)
+        Label(160-int(len(notice)*4),40,notice,GOLD)
+    end
+    if (jackpot>0) then Label(126,22,"JACKPOT!",PINK) end
+end
+
+Initialize()
+// The VM keeps the pace: Display.update() waits until the next 1/30 s frame is
+// due, and Display.dt is the length of the previous frame, in microseconds.
+Display.fps=30
+var perfStart=clock(),frames=0
+while (not quit)
+    var start=clock(),dt=Clamp(Display.dt,.001,.05)
+    InputFrame(dt) Tick(dt) Render() Display.update()
+    frames++
+    if (start-perfStart>=5000) then
+        println("PINBALL fps=",frames*1000.0/(start-perfStart)," memory=",memUse()," free=",memFree())
+        perfStart=start frames=0
+    end
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

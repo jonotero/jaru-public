@@ -1,0 +1,1 @@
+{"version": 1, "imageNodeID": 14, "imageRelativePath": "Images\\spr_Hormigoide.bmp", "animation": {"fps": 10, "alignment": 0, "isTransparent": true, "backgroundColor": 16711935, "gridWidth": 22, "gridHeight": 12}, "regions": [{"x": 0, "y": 0, "width": 22, "height": 12}, {"x": 22, "y": 0, "width": 22, "height": 12}]}

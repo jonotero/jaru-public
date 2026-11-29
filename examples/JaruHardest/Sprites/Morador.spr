@@ -1,0 +1,1 @@
+{"version": 1, "imageNodeID": 61, "imageRelativePath": "Images\\spr_Morador.bmp", "animation": {"fps": 6, "alignment": 0, "isTransparent": true, "backgroundColor": 16711935, "gridWidth": 20, "gridHeight": 28}, "regions": [{"x": 0, "y": 0, "width": 20, "height": 28}, {"x": 20, "y": 0, "width": 20, "height": 28}, {"x": 40, "y": 0, "width": 20, "height": 28}]}

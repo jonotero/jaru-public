@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 112,
+  "imageRelativePath": "Images\\Island.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 76,
+    "gridHeight": 68,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 0,
+    "colliderY": 0,
+    "colliderW": 76,
+    "colliderH": 68
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 76,
+      "height": 68
+    }
+  ]
+}

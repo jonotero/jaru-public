@@ -1,0 +1,6 @@
+// CAVE HAULER - the display.
+// Imported first by the main file: an import runs before the first line of
+// the file that has it, and the screen has to exist before the rooms are built.
+use Display
+
+Display.open(320, 240)            // the size every scene has as its screen

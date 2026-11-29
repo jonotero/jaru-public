@@ -1,0 +1,323 @@
+// The pistol: Dani's shots and the ones of the patrols, what a bullet does to
+// whatever it meets, Dani's health and the pistols lying around town.
+use Math, Sound
+
+const AMMO_PICKUP = 12
+const AMMO_MAX = 48
+const FIRE_EVERY = 0.3          // seconds between two shots of Dani
+const BULLET_SPEED = 320.0      // px/s
+const BULLET_LIFE = 0.5         // seconds: ten cells
+const SHOT_CAR = 17.0           // what a bullet takes from the hull of a car
+const SHOT_DANI = 20.0          // and from Dani's health
+const HEALTH_MAX = 100.0
+const HEARD_AT = 260.0          // a patrol this near hears a shot
+const COP_RANGE = 120.0         // and an officer on foot this near, in a two-star search, shoots back
+const COP_FIRE_EVERY = 1.0
+const COP_AIM_ERROR = 0.12      // radians either way: an officer is no marksman
+const PICKUP_SECONDS = 60.0
+const PICKUP_COUNT = 4
+
+var gunOwned = false
+var gunAmmo = 0
+var fireCool = 0.0
+var daniHealth = HEALTH_MAX
+var hurtFlash = 0.0
+var evWasted = false
+
+// The eight headings of Dani, north first and clockwise.
+var DIRX = [0.0, 0.7071, 1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071]
+var DIRY = [-1.0, -0.7071, 0.0, 0.7071, 1.0, 0.7071, 0.0, -0.7071]
+
+struct Bullet
+    var active = false
+    var x = 0.0, y = 0.0
+    var vx = 0.0, vy = 0.0
+    var life = 0.0
+    var spark = 0.0         // it has hit something: the flash left there
+    var owner = -1          // the patrol that fired it, or -1 for Dani
+end
+
+const MAX_BULLETS = 12
+var bullets = []
+
+// Where the pistols lie: the gas station, the docks, the market and the car
+// park of the terminal. One that is taken comes back after a while.
+var PICK_X = [536.0, 1144.0, 248.0, 1752.0]
+var PICK_Y = [1464.0, 184.0, 1192.0, 304.0]
+var pickWait = [0.0, 0.0, 0.0, 0.0]
+
+func SfxShot(level)
+    if (soundOn) then Sound.noise(int(VOL * level), 14, Sound.NOISE_WHITE, 90, 3) end
+end
+
+// Dani on his feet again: full health and no bullet in the air.
+func ResetGuns()
+    daniHealth = HEALTH_MAX
+    fireCool = 0.0
+    aimTime = 0.0
+    hurtFlash = 0.0
+    evWasted = false
+    foreach (var b in bullets)
+        b.active = false
+    end
+end
+
+func ResetPickups()
+    for (var i = 0; i < PICKUP_COUNT; i++)
+        pickWait[i] = 0.0
+    end
+end
+
+func FireBullet(x, y, dx, dy, owner)
+    var idx = -1
+    var n = bullets.size()
+    for (var i = 0; i < n; i++)
+        var q = bullets[i]
+        if ((not q.active) and idx < 0) then idx = i end
+    end
+    if (idx < 0) then
+        if (n >= MAX_BULLETS) then return end
+        bullets.append(Bullet())
+        idx = n
+    end
+    var b = bullets[idx]
+    b.active = true
+    b.x = x
+    b.y = y
+    b.vx = dx * BULLET_SPEED
+    b.vy = dy * BULLET_SPEED
+    b.life = BULLET_LIFE
+    b.spark = 0.0
+    b.owner = owner
+end
+
+// Does a patrol see Dani, or is one near enough to hear a shot?
+func GunNoticed()
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if (not CopAwake(c)) then continue end
+        if (Dist(CopEyeX(c), CopEyeY(c), daniX, daniY) < HEARD_AT) then return true end
+        if (CopSees(c)) then return true end
+    end
+    return false
+end
+
+// Dani pulls the trigger: the bullet goes the way he is looking.
+func DaniFire()
+    if (fireCool > 0) then return end
+    if (gunAmmo <= 0) then
+        if (Tapped(K_FIRE)) then
+            if (gunOwned) then
+                Toast("Out of rounds.", COL_WHITE)
+            else
+                Toast("No pistol. There are some around town.", COL_WHITE)
+            end
+            Sfx(180, 40, Sound.SQUARE, 0.2)
+        end
+        return
+    end
+    gunAmmo--
+    fireCool = FIRE_EVERY
+    aimTime = 0.4
+    var ux = DIRX[daniDir]
+    var uy = DIRY[daniDir]
+    FireBullet(daniX + ux * 8, daniY - 2 + uy * 7, ux, uy, -1)
+    SfxShot(0.5)
+    camShake = 1.0
+    PedPanic(daniX, daniY)
+    if (stars == 0 and GunNoticed()) then
+        RaiseStars(1)
+        Toast("A patrol heard the shot!", COL_RED)
+    end
+end
+
+// What a bullet of Dani does to the car it has hit.
+func ShotCar(c)
+    var alive = c.hp > 0
+    c.hp = c.hp - SHOT_CAR
+    if (c.hp < 0) then c.hp = 0.0 end
+    Sfx(900, 30, Sound.SQUARE, 0.25)
+    if (alive and c.mode == MODE_POLICE) then
+        if (stars < 2) then Toast("You shot at a patrol!", COL_RED) end
+        RaiseStars(2)
+    end
+end
+
+// Has the bullet met something? Walls stop it; fences, crates and bollards
+// are low and do not.
+func BulletHits(b)
+    if (CellAtPx(b.x, b.y) == V_SOLID) then return true end
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if ((not c.active) or j == b.owner) then continue end
+        if (Math.abs(c.x - b.x) > 24 or Math.abs(c.y - b.y) > 24) then continue end
+        var fx = Math.sin(c.a) * K_OFF[c.kind]
+        var fy = 0 - Math.cos(c.a) * K_OFF[c.kind]
+        var r = K_RAD[c.kind]
+        var d1 = Dist(b.x, b.y, c.x + fx, c.y + fy)
+        var d2 = Dist(b.x, b.y, c.x - fx, c.y - fy)
+        if (d1 < r or d2 < r) then
+            // the shots of a patrol stop at a car, but do not break it
+            if (b.owner < 0) then ShotCar(c) end
+            return true
+        end
+    end
+    if (b.owner < 0) then
+        // an officer on foot takes two
+        for (var q = 0; q < n; q++)
+            var k = cars[q]
+            if ((not k.active) or k.mode != MODE_POLICE) then continue end
+            if (k.oOut != 1 and k.oOut != 2) then continue end
+            if (Math.abs(k.ox - b.x) < 5 and Math.abs(k.oy - 4 - b.y) < 7) then
+                k.oHp = k.oHp - 1
+                Sfx(120, 90, Sound.SAW, 0.4)
+                if (k.oHp <= 0) then OfficerDown(k) end
+                if (stars < 2) then Toast("You shot an officer!", COL_RED) end
+                RaiseStars(2)
+                return true
+            end
+        end
+        var m = peds.size()
+        for (var i = 0; i < m; i++)
+            var p = peds[i]
+            if ((not p.active) or p.dead > 0) then continue end
+            if (Math.abs(p.x - b.x) < 5 and Math.abs(p.y - 4 - b.y) < 7) then
+                p.dead = BODY_SECONDS
+                p.push = 0.0
+                SfxCrash(0.4)
+                PedPanic(p.x, p.y)
+                if (GunNoticed()) then
+                    if (stars < 2) then Toast("Murder! Two patrols on you.", COL_RED) end
+                    RaiseStars(2)
+                else
+                    WitnessCall(p.x, p.y)
+                end
+                return true
+            end
+        end
+    elsif (inCar < 0) then
+        if (Math.abs(daniX - b.x) < 5 and Math.abs(daniY - 4 - b.y) < 7) then
+            daniHealth = daniHealth - SHOT_DANI
+            hurtFlash = 0.25
+            camShake = 3.0
+            Sfx(120, 90, Sound.SAW, 0.5)
+            if (daniHealth <= 0) then
+                daniHealth = 0.0
+                evWasted = true
+            end
+            return true
+        end
+    end
+    return false
+end
+
+func UpdateGuns()
+    evWasted = false
+    if (fireCool > 0) then fireCool = fireCool - DT end
+    if (aimTime > 0) then aimTime = aimTime - DT end
+    if (hurtFlash > 0) then hurtFlash = hurtFlash - DT end
+    // out of a search Dani gets his breath back
+    if (stars == 0 and daniHealth < HEALTH_MAX) then
+        daniHealth = Math.min(HEALTH_MAX, daniHealth + 5.0 * DT)
+    end
+    // the pistols lying around: walking over one picks it up
+    for (var i = 0; i < PICKUP_COUNT; i++)
+        if (pickWait[i] > 0) then
+            pickWait[i] = pickWait[i] - DT
+        elsif (inCar < 0 and gunAmmo < AMMO_MAX and Dist(daniX, daniY, PICK_X[i], PICK_Y[i]) < 12) then
+            pickWait[i] = PICKUP_SECONDS
+            gunAmmo = gunAmmo + AMMO_PICKUP
+            if (gunAmmo > AMMO_MAX) then gunAmmo = AMMO_MAX end
+            if (gunOwned) then
+                Toast("Rounds: " + gunAmmo.toString(), COL_MINT)
+            else
+                Toast("A pistol. CTRL shoots.", COL_MINT)
+            end
+            gunOwned = true
+            Sfx(880, 90, Sound.SQUARE, 0.35)
+        end
+    end
+    // in a two-star search an officer on foot who has Dani in sight shoots
+    if (stars >= 2 and inCar < 0) then
+        var n = cars.size()
+        for (var j = 0; j < n; j++)
+            var c = cars[j]
+            if ((not c.active) or c.mode != MODE_POLICE or c.oOut != 1) then continue end
+            var d = Dist(c.ox, c.oy, daniX, daniY)
+            var clear = false
+            if (d < COP_RANGE and d > 1) then clear = CanSee(c.ox, c.oy, daniX, daniY) end
+            if (not clear) then
+                c.fire = 0.7
+                continue
+            end
+            c.fire = c.fire - DT
+            if (c.fire <= 0) then
+                c.fire = COP_FIRE_EVERY
+                // he aims ahead of someone who runs, and not always enough
+                var t = d / BULLET_SPEED * Rand01()
+                var ax = daniX + daniVX * t - c.ox
+                var ay = daniY - 4 + daniVY * t - (c.oy - 3)
+                var ad = sqrt(ax * ax + ay * ay)
+                // and his hand is not that steady: the shot goes a little to one side
+                var skew = (Rand01() * 2 - 1) * COP_AIM_ERROR
+                var ux = (ax * Math.cos(skew) - ay * Math.sin(skew)) / ad
+                var uy = (ax * Math.sin(skew) + ay * Math.cos(skew)) / ad
+                FireBullet(c.ox + ux * 8, c.oy - 3 + uy * 7, ux, uy, j)
+                c.oAim = 0.4
+                c.oDir = Dir8Of(ax, ay)
+                SfxShot(0.35)
+            end
+        end
+    end
+    // the bullets: three short steps each, so that none jumps over anybody
+    var nb = bullets.size()
+    for (var k = 0; k < nb; k++)
+        var b = bullets[k]
+        if (not b.active) then continue end
+        if (b.spark > 0) then
+            b.spark = b.spark - DT
+            if (b.spark <= 0) then b.active = false end
+            continue
+        end
+        b.life = b.life - DT
+        if (b.life <= 0) then
+            b.active = false
+            continue
+        end
+        for (var s = 0; s < 3; s++)
+            if (b.spark > 0) then continue end
+            b.x = b.x + b.vx * DT / 3
+            b.y = b.y + b.vy * DT / 3
+            if (BulletHits(b)) then b.spark = 0.1 end
+        end
+    end
+end
+
+func DrawBullets()
+    // the flash at the muzzle, just after a shot
+    if (inCar < 0 and aimTime > 0.33) then
+        var mx = int(daniX + DIRX[daniDir] * 9) - camX
+        var my = int(daniY - 2 + DIRY[daniDir] * 8) - camY
+        FillRect(mx - 1, my - 1, 3, 3, 0xFFF0A0)
+    end
+    var n = bullets.size()
+    for (var k = 0; k < n; k++)
+        var b = bullets[k]
+        if (not b.active) then continue end
+        var sx = int(b.x) - camX
+        var sy = int(b.y) - camY
+        if (b.spark > 0) then
+            FillRect(sx - 1, sy - 1, 3, 3, 0xFFF0A0)
+        else
+            // the bullet and the trail it leaves, fading behind it
+            for (var t = 4; t >= 1; t--)
+                var col = 0xFFC030
+                if (t > 2) then col = 0xB06820 end
+                FillRect(int(b.x - b.vx * 0.006 * t) - camX, int(b.y - b.vy * 0.006 * t) - camY, 1, 1, col)
+            end
+            FillRect(sx - 1, sy - 1, 2, 2, 0xFFF8D0)
+        end
+    end
+end

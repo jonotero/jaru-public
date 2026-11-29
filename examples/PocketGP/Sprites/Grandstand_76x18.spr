@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "imageNodeID": 114,
+  "imageRelativePath": "Images\\Grandstand_76x18.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 76,
+    "gridHeight": 18,
+    "colliderType": 1,
+    "colliderX": 27,
+    "colliderY": 1,
+    "colliderW": 22,
+    "colliderH": 16
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 76,
+      "height": 18
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+// BunnyKeep - the display.
+// Imported first by the main file: an import runs before the first line of
+// the file that has it, and the screen has to exist before the room is built.
+// The whole picture is drawn again every frame, from the sky down, so the
+// screen does not need clearing between frames.
+use Display
+
+Display.open(320, 240)            // the size the room Keep has as its screen
+Display.mode(2)
+Display.autoClear = false

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 110,
+  "imageRelativePath": "Images\\AmberTarget.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 16,
+    "gridHeight": 29,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 2,
+    "colliderY": 2,
+    "colliderW": 12,
+    "colliderH": 25
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 16,
+      "height": 29
+    }
+  ]
+}

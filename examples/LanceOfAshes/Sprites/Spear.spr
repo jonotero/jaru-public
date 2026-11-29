@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "imageNodeID": 17,
+  "imageRelativePath": "Images\\Spear.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 24,
+    "gridHeight": 6
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 24,
+      "height": 6
+    }
+  ],
+  "pivotX": 12,
+  "pivotY": 3,
+  "colliderType": 1,
+  "colliderX": 0,
+  "colliderY": 0,
+  "colliderW": 24,
+  "colliderH": 6
+}

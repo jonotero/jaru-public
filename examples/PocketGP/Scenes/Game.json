@@ -1,0 +1,27 @@
+{
+  "version" : 1,
+  "variables" : [
+    {
+      "name" : "score",
+      "type" : "int",
+      "value" : "0"
+    },
+    {
+      "name" : "lives",
+      "type" : "int",
+      "value" : "3"
+    },
+    {
+      "name" : "health",
+      "type" : "int",
+      "value" : "3"
+    },
+    {
+      "name" : "maxHealth",
+      "type" : "int",
+      "value" : "3"
+    }
+  ],
+  "controls" : [
+  ]
+}

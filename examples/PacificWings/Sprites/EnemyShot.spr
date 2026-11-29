@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 107,
+  "imageRelativePath": "Images\\EnemyShot.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 6,
+    "gridHeight": 8,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 1,
+    "colliderY": 1,
+    "colliderW": 4,
+    "colliderH": 6
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 6,
+      "height": 8
+    }
+  ]
+}

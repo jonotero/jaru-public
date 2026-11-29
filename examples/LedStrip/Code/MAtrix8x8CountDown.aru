@@ -20,7 +20,7 @@ func cls(strip)
 end
 
 // --------------------------------
-// Dibujar número 3x5
+// Draw a 3x5 digit
 // --------------------------------
 func drawDigit(strip, digit, ox, oy, r, g, b)
 
@@ -50,22 +50,22 @@ func drawDigit(strip, digit, ox, oy, r, g, b)
 end
 
 // --------------------------------
-// Dibujar número (10)
+// Draw a number (10)
 func drawNumber(strip, n)
 
     if (n == 10) then
-        // 1   0   con una columna vacía entre ellos
+        // 1   0   with an empty column between them
         drawDigit(strip, 1, 0, 1, 0, 150, 255)
         drawDigit(strip, 0, 4, 1, 0, 150, 255)
     else
-        // número centrado
+        // centered digit
         drawDigit(strip, n, 2, 1, 0, 150, 255)
     end
 
 end
 
 // --------------------------------
-// Explosión
+// Explosion
 // --------------------------------
 func explosion(strip)
 
@@ -97,7 +97,7 @@ func explosion(strip)
 
     end
 
-    // flash final
+    // final flash
     for (var i = 0;i < 3;i++)
         for (var y = 0;y < HEIGHT;y++)
             for (var x = 0;x < WIDTH;x++)

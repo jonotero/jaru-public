@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "imageNodeID": 100,
+  "imageRelativePath": "Images\\PalmTree_27x27.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 27,
+    "gridHeight": 27,
+    "colliderType": 1,
+    "colliderX": 1,
+    "colliderY": 1,
+    "colliderW": 25,
+    "colliderH": 24
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 27,
+      "height": 27
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+// Only opens the display. It is imported first: every other file loads
+// graphics, and they need the display open.
+use Display
+
+Display.viewWidth = 320
+Display.viewHeight = 240
+Display.open(320, 240)
+Display.autoClear = true
+Display.mode(2)
+
+// The cover of the title screen is not a sprite of the game: the display
+// keeps it as its background and puts it by itself under whatever is drawn
+// while showBG is on. The game turns that on for the title and off for the
+// rest (the main loop, in Portside.aru).
+//
+// The two updates leave the cover on the screen and under the first picture
+// from this moment: on a board it is what is seen while the rest loads.
+Display.loadBG("Images/Title.bmp")
+Display.showBG = true
+Display.update()
+Display.update()
+
+Display.fps = 30

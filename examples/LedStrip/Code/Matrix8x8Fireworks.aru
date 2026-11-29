@@ -2,25 +2,25 @@ use LED
 
 const WIDTH  = 8
 const HEIGHT = 8
-const PARTS  = 8    // partículas por explosión
-const LIFE   = 7    // frames de vida de cada partícula
+const PARTS  = 8    // particles per explosion
+const LIFE   = 7    // lifetime of each particle, in frames
 
-// ─── Vectores de expansión: 8 radios (igual que un reloj) ────
+// ─── Expansion vectors: 8 rays (like a clock face) ───────────
 var DX = [-1, 0, 1, 1, 1, 0, -1, -1]
 var DY = [-1, -1, -1, 0, 1, 1, 1, 0]
 
-// ─── Estado de partículas ────────────────────────────────────
+// ─── Particle state ──────────────────────────────────────────
 var px    = [0, 0, 0, 0, 0, 0, 0, 0]
 var py    = [0, 0, 0, 0, 0, 0, 0, 0]
 var plife = [0, 0, 0, 0, 0, 0, 0, 0]
 
-// ─── Paleta: 7 colores espectaculares ────────────────────────
+// ─── Palette: 7 spectacular colors ───────────────────────────
 //             R    G    B
 var palR = [120,   0,  20, 120,   0, 110,  80]
 var palG = [ 20, 120,  40, 100, 120,   0,  80]
 var palB = [  0,  20, 120,   0, 110, 120,   0]
 
-// ─── Estrellas fijas de fondo (coordenadas) ──────────────────
+// ─── Fixed background stars (coordinates) ────────────────────
 var starX = [1, 5, 3, 7, 0, 6, 2, 4]
 var starY = [1, 0, 3, 2, 5, 6, 7, 4]
 
@@ -40,12 +40,12 @@ func cls(strip)
     strip.clear()
 end
 
-// Escala un componente de color según la vida restante (fade suave)
+// Scales a color component by the remaining life (smooth fade)
 func fade(val, life)
     return (val * life) / LIFE
 end
 
-// Fondo: cielo nocturno con estrellas parpadeantes tenues
+// Background: night sky with faint twinkling stars
 func drawSky(strip, twinkle)
     for (var i = 0; i < 8; i++)
         var bright = 15
@@ -56,13 +56,13 @@ func drawSky(strip, twinkle)
     end
 end
 
-// ─── Cohete subiendo ─────────────────────────────────────────
+// ─── Rising rocket ───────────────────────────────────────────
 func launchRocket(strip, rx, targetY, twinkle)
     for (var ry = HEIGHT - 1; ry >= targetY; ry--)
         cls(strip)
         drawSky(strip, twinkle)
 
-        // Estela: tres niveles de brillo decreciente
+        // Trail: three levels of decreasing brightness
         if (ry + 3 < HEIGHT) then
             pixel(strip, rx, ry + 3, 10, 5, 0)
         end
@@ -73,7 +73,7 @@ func launchRocket(strip, rx, targetY, twinkle)
             pixel(strip, rx, ry + 1, 90, 50, 0)
         end
 
-        // Cabeza del cohete: blanco cálido
+        // Rocket head: warm white
         pixel(strip, rx, ry, 120, 120, 80)
 
         strip.show()
@@ -82,9 +82,9 @@ func launchRocket(strip, rx, targetY, twinkle)
     end
 end
 
-// ─── Flash inicial de detonación ─────────────────────────────
+// ─── Initial detonation flash ────────────────────────────────
 func detonation(strip, cx, cy, cr, cg, cb, twinkle)
-    // Frame 1: destello blanco central
+    // Frame 1: white flash in the center
     cls(strip)
     drawSky(strip, twinkle)
     pixel(strip, cx,     cy,     120, 120, 120)
@@ -95,7 +95,7 @@ func detonation(strip, cx, cy, cr, cg, cb, twinkle)
     strip.show()
     pause(55)
 
-    // Frame 2: corona más amplia del color
+    // Frame 2: wider ring in the burst color
     cls(strip)
     drawSky(strip, twinkle)
     pixel(strip, cx,     cy,     cr, cg, cb)
@@ -107,7 +107,7 @@ func detonation(strip, cx, cy, cr, cg, cb, twinkle)
     pause(55)
 end
 
-// ─── Inicializar partículas en el punto de explosión ─────────
+// ─── Initialize particles at the explosion point ─────────────
 func spawnParticles(cx, cy)
     for (var i = 0; i < PARTS; i++)
         px[i]    = cx
@@ -116,7 +116,7 @@ func spawnParticles(cx, cy)
     end
 end
 
-// ─── Animar expansión + fade de partículas ───────────────────
+// ─── Animate expansion + particle fade ───────────────────────
 func animateParticles(strip, cr, cg, cb, twinkle)
     for (var step = 0; step < LIFE; step++)
         cls(strip)
@@ -129,12 +129,12 @@ func animateParticles(strip, cr, cg, cb, twinkle)
                 var b = fade(cb, plife[i])
                 pixel(strip, px[i], py[i], r, g, b)
 
-                // Pequeña chispa de arrastre un paso atrás
+                // Small trailing spark one step behind
                 var tx = px[i] - DX[i]
                 var ty = py[i] - DY[i]
                 pixel(strip, tx, ty, fade(r, 3), fade(g, 3), fade(b, 3))
 
-                // Avanzar
+                // Advance
                 px[i]    = px[i] + DX[i]
                 py[i]    = py[i] + DY[i]
                 plife[i] = plife[i] - 1
@@ -146,9 +146,9 @@ func animateParticles(strip, cr, cg, cb, twinkle)
     end
 end
 
-// ─── Doble explosión: segunda corona con color distinto ──────
+// ─── Double explosion: second ring with a different color ────
 func doubleExplosion(strip, cx, cy, cr, cg, cb, twinkle)
-    // Segunda detonación con color rotado
+    // Second detonation with a rotated color
     var cr2 = cb
     var cg2 = cr
     var cb2 = cg
@@ -165,10 +165,10 @@ randomize(clock())
 
 var twinkle = 0
 
-// ─── Loop principal ──────────────────────────────────────────
+// ─── Main loop ───────────────────────────────────────────────
 while (true)
 
-    // Elegir cohete aleatorio
+    // Pick a random rocket
     var col      = random(0, 6)
     var rocketX  = random(1, 6)
     var explodeY = random(1, 3)
@@ -176,21 +176,21 @@ while (true)
     var cg = palG[col]
     var cb = palB[col]
 
-    // Lanzar
+    // Launch
     launchRocket(strip, rocketX, explodeY, twinkle)
 
-    // Explosión principal
+    // Main explosion
     detonation(strip, rocketX, explodeY, cr, cg, cb, twinkle)
     spawnParticles(rocketX, explodeY)
     animateParticles(strip, cr, cg, cb, twinkle)
 
-    // ¿Doble explosión? ~40% de probabilidad
+    // Double explosion? ~40% chance
     var bonus = random(0, 9)
     if (bonus <= 3) then
         doubleExplosion(strip, rocketX, explodeY, cr, cg, cb, twinkle)
     end
 
-    // Cielo nocturno entre cohetes
+    // Night sky between rockets
     cls(strip)
     drawSky(strip, twinkle)
     strip.show()

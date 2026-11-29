@@ -1,0 +1,64 @@
+// =================================================================
+// JaruHardest - tileset indices.
+//
+// Each index is the position of the tile in Images/Tiles.bmp.
+// =================================================================
+
+const TILE = 16
+
+const T_EMPTY_SKY    = 0
+const T_CRUST_A      = 1
+const T_CRUST_B      = 2
+const T_CRUST_C      = 3
+const T_CRUST_D      = 4
+const T_CRUST_E      = 5
+const T_CRUST_F      = 6
+const T_CRUST_L      = 7
+const T_CRUST_R      = 8
+const T_MOUND_A      = 9
+const T_MOUND_B      = 10
+const T_MOUND_C      = 11
+const T_MOUND_D      = 12
+const T_MOUND_E      = 13
+const T_MOUND_F      = 14
+const T_MOUND_G      = 15
+const T_MOUND_H      = 16
+const T_CRATER_L     = 17
+const T_CRATER_M     = 18
+const T_CRATER_R     = 19
+const T_UNDER        = 20
+const T_ROCK_A       = 21
+const T_ROCK_B       = 22
+const T_ROCK_C       = 23
+const T_ROCK_D       = 24
+const T_ROCK_E       = 25
+const T_ROCK_F       = 26
+const T_ROCK_L       = 27
+const T_ROCK_R       = 28
+const T_ROCK_DEEP    = 29
+const T_LEDGE        = 30
+const T_LAVA_TOP     = 31
+const T_LAVA         = 32
+const T_BASE_WALL    = 33
+const T_BASE_TRIM    = 34
+const T_BASE_DOOR_TL = 35
+const T_BASE_DOOR_TR = 36
+const T_BASE_DOOR_L  = 37
+const T_BASE_DOOR_R  = 38
+const T_BASE_DOOR_BL = 39
+const T_BASE_DOOR_BR = 40
+const T_SHIP_00      = 41
+const T_SHIP_01      = 42
+const T_SHIP_02      = 43
+const T_SHIP_03      = 44
+const T_SHIP_04      = 45
+const T_SHIP_10      = 46
+const T_SHIP_11      = 47
+const T_SHIP_12      = 48
+const T_SHIP_13      = 49
+const T_SHIP_14      = 50
+const T_SHIP_20      = 51
+const T_SHIP_21      = 52
+const T_SHIP_22      = 53
+const T_SHIP_23      = 54
+const T_SHIP_24      = 55

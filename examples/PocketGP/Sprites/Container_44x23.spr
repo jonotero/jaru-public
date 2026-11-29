@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "imageNodeID": 121,
+  "imageRelativePath": "Images\\Container_44x23.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 44,
+    "gridHeight": 23,
+    "colliderType": 1,
+    "colliderX": 5,
+    "colliderY": 1,
+    "colliderW": 34,
+    "colliderH": 21
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 44,
+      "height": 23
+    }
+  ]
+}

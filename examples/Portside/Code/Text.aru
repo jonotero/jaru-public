@@ -1,0 +1,166 @@
+// Text drawn with the game's own 5x7 letters, so it looks like the rest of
+// the pixel art. One letter per frame of Sprites/Font*.spr, in ASCII order
+// from the space on.
+use Sprite, Draw
+
+const COL_WHITE = 0
+const COL_AMBER = 1
+const COL_MINT = 2
+const COL_RED = 3
+const COL_GREY = 4
+
+var fontA = Sprite.load("Sprites/FontA.spr")     // white, then amber
+var fontB = Sprite.load("Sprites/FontB.spr")     // mint, then red
+var fontC = Sprite.load("Sprites/FontC.spr")     // grey
+var fontBig = Sprite.load("Sprites/TitleFont.spr")   // the same letters, four times bigger
+fontA.frameRate = 0
+fontB.frameRate = 0
+fontC.frameRate = 0
+fontBig.frameRate = 0
+
+// The frame of a letter is its place in this text ("|" and "~" stand where
+// the font has a backslash and a backquote, which the game never writes).
+var FONT_CHARS = ' !"#$%&' + "'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[|]^_~abcdefghijklmnopqrstuvwxyz"
+// The accented letters come after those, from frame 96 on and in this order.
+// Each takes two bytes of a text, and a text is read byte by byte.
+var FONT_EXTRA = "ñÑáéíóúÁÉÍÓÚüÜ¿¡"
+const FONT_EXTRA_AT = 96
+const FONT_BLOCK = 112          // letters per colour in a font sprite
+
+// Turning a text into frames is done once per text and kept.
+var txtCache = {}
+var txtCached = 0
+
+func TextFrames(s)
+    if (txtCache.contains(s)) then return txtCache[s] end
+    if (txtCached > 300) then
+        txtCache = {}
+        txtCached = 0
+    end
+    var r = []
+    var n = s.size()
+    var i = 0
+    while (i < n)
+        var ch = s[i]
+        var f = FONT_CHARS.find(ch)
+        if (f < 0) then
+            f = 0
+            // an accented letter: this byte and the next one
+            if (i + 1 < n) then
+                var two = ch + s[i + 1]
+                var k = FONT_EXTRA.find(two)
+                if (k >= 0 and (k mod 2) == 0) then
+                    f = FONT_EXTRA_AT + k div 2
+                    i++
+                end
+            end
+        end
+        r.append(f)
+        i++
+    end
+    txtCache[s] = r
+    txtCached++
+    return r
+end
+
+func DrawText(x, y, s, col)
+    DrawFrames(x, y, TextFrames(s), col)
+end
+
+// The same, for a text whose frames are already at hand (TextFrames).
+func DrawFrames(x, y, fr, col)
+    var spr = fontA
+    var base = 0
+    if (col == COL_AMBER) then
+        base = FONT_BLOCK
+    elsif (col == COL_MINT) then
+        spr = fontB
+    elsif (col == COL_RED) then
+        spr = fontB
+        base = FONT_BLOCK
+    elsif (col == COL_GREY) then
+        spr = fontC
+    end
+    var n = fr.size()
+    var px = x + 3
+    spr.y = y + 4
+    for (var i = 0; i < n; i++)
+        var f = fr[i]
+        if (f > 0) then
+            spr.frame = base + f
+            spr.x = px
+            Draw.sprite(spr)
+        end
+        px += 6
+    end
+end
+
+// How many letters a text draws: an accented one is two bytes and one letter.
+func TextLen(s)
+    var fr = TextFrames(s)
+    return fr.size()
+end
+
+func TextWidth(s)
+    return TextLen(s) * 6
+end
+
+func DrawTextCentered(y, s, col)
+    var fr = TextFrames(s)
+    DrawFrames(160 - fr.size() * 3, y, fr, col)
+end
+
+func DrawTextRight(x, y, s, col)
+    var fr = TextFrames(s)
+    DrawFrames(x - fr.size() * 6, y, fr, col)
+end
+
+// One line of the title, in the big letters and centered on the screen.
+const BIG_W = 24
+const BIG_H = 32
+func DrawBigCentered(y, s)
+    var fr = TextFrames(s)
+    var n = fr.size()
+    var px = 160 - n * (BIG_W div 2) + BIG_W div 2
+    fontBig.y = y + BIG_H div 2
+    for (var i = 0; i < n; i++)
+        var f = fr[i]
+        if (f > 0) then
+            fontBig.frame = f
+            fontBig.x = px
+            Draw.sprite(fontBig)
+        end
+        px += BIG_W
+    end
+end
+
+// Splits a text into lines of at most maxChars letters, at the spaces.
+func WrapText(s, maxChars)
+    var words = s.split(" ")
+    var lines = []
+    var cur = ""
+    foreach (var w in words)
+        if (cur == "") then
+            cur = w
+        elsif (TextLen(cur) + 1 + TextLen(w) <= maxChars) then
+            cur = cur + " " + w
+        else
+            lines.append(cur)
+            cur = w
+        end
+    end
+    if (cur != "") then lines.append(cur) end
+    return lines
+end
+
+func FillRect(x, y, w, h, color)
+    Draw.color = color
+    Draw.rect(x, y, w, h, true)
+end
+
+// A dark panel with a light rim, for the HUD and the dialogs.
+func Panel(x, y, w, h)
+    FillRect(x, y, w, h, 0x10161F)
+    FillRect(x, y, w, 1, 0x4A5E7A)
+    FillRect(x, y + h - 1, w, 1, 0x05080C)
+end

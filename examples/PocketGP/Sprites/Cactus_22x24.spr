@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "imageNodeID": 119,
+  "imageRelativePath": "Images\\Cactus_22x24.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 22,
+    "gridHeight": 24,
+    "colliderType": 1,
+    "colliderX": 2,
+    "colliderY": 4,
+    "colliderW": 19,
+    "colliderH": 16
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 22,
+      "height": 24
+    }
+  ]
+}

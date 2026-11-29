@@ -1,0 +1,41 @@
+// ParallaxDemo - three layers that scroll at different speeds.
+//
+// The Demo room is built with the IDE scene editor (Scenes/Demo.scn):
+//
+//     Sky        image layer,  parallax 25 %, repeated in X    (the farthest)
+//     Mountains  tile layer,   parallax 50 %, repeated in X
+//     Ground     scene map,    parallax 100 %                 (the game)
+//     Objects    the hero, with the "Platform control" behavior
+//
+// The parallax is applied by DemoDraw, which the IDE generates on Build: each layer
+// is drawn at offset - camera * parallax. The camera follows the hero, within the
+// room limits. This program only holds the loop.
+//
+// Controls: the room's own (Room > Controls). On Windows, left/right
+// arrows to walk and SPACE to jump; on the TTGO (ESP32) the board's
+// three buttons, GPIO 39 left, 38 right and 37 jump, which
+// are set in the room itself and DemoInputMap maps per platform.
+// ESC quits, on Windows only: it belongs to the game, not to the room.
+
+use Display, Input, Sprite, Scene, Draw
+
+import "Demo.gen.aru"
+
+const ACT_QUIT = 9
+
+Display.open(DEMO_VIEW_W, DEMO_VIEW_H)
+
+var room = DemoLoad(nil)
+DemoFollowCamera(room)
+SceneInputMap()
+if (platform() == HW_WIN32) then Input.map(ACT_QUIT, "ESC") end
+
+while (not Input.pressed(ACT_QUIT))
+    DemoUpdate(room)        // room behaviors: the hero's control
+    room.scene.update()     // physics and camera
+    DemoResolve(room)       // pushes the bodies out of the solid tiles
+    DemoDraw(room)          // the three layers, each at its own speed
+    Display.update()
+end
+
+Display.close()

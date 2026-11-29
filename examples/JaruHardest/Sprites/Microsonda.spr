@@ -1,0 +1,1 @@
+{"version": 1, "imageNodeID": 60, "imageRelativePath": "Images\\spr_Microsonda.bmp", "animation": {"fps": 8, "alignment": 0, "isTransparent": true, "backgroundColor": 16711935, "gridWidth": 18, "gridHeight": 14}, "regions": [{"x": 0, "y": 0, "width": 18, "height": 14}, {"x": 18, "y": 0, "width": 18, "height": 14}]}

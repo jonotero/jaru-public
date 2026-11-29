@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 100,
+  "imageRelativePath": "Images\\Reactor.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 36,
+    "gridHeight": 36,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 2,
+    "colliderY": 2,
+    "colliderW": 32,
+    "colliderH": 32
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 36,
+      "height": 36
+    }
+  ]
+}

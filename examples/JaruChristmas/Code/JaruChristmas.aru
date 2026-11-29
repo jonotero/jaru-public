@@ -1,0 +1,423 @@
+// JaruChristmas: fly the sleigh over the village and drop the gifts down the
+// chimneys. The rooms (Title, Level1 and Ending) are made in the Scene Editor.
+// This file has the game loop: the flight, the falling gifts, the chimneys,
+// the snow and the texts. The name and the message are in Greeting.aru.
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Screen.aru"
+import "Greeting.aru"
+import "Text.aru"
+import "Title.gen.aru"
+import "Level1.gen.aru"
+import "Ending.gen.aru"
+
+use Display, Draw, Input, Sound, Sprite
+
+Sound.init()
+
+const ACT_LEFT = 0            // the controls of the game, by their action number
+const ACT_RIGHT = 1
+const ACT_UP = 2
+const ACT_DOWN = 3
+const ACT_DROP = 4
+const ACT_QUIT = 9            // a number no control of the game uses
+const SCROLL = 45             // pixels a second the village goes by
+const GRAVITY = 420           // how fast a dropped gift speeds up, pixels a second squared
+const GROUND_Y = 214          // where a gift lands on the snow
+const FLY_MIN = 26            // how high the sleigh can go...
+const FLY_MAX = 190           // ...and how low: with its runners on the snow
+const MAX_GIFTS = 3           // gifts that can be falling at the same time
+const CHIMNEY_HALF = 12       // how far from the middle of a chimney a gift still goes in, in pixels
+const N_SNOW = 36
+
+var current = ""              // the room that is running: Title, Level1 or Ending
+var nextRoom = ""             // the room to switch to, or ""
+var room = nil
+var sleigh = nil
+var tree = nil
+var camX = 0.0                // the left side of the screen, in pixels of the room
+var camMax = 0.0              // where the screen stops: the square with the tree
+var relX = 80.0               // the sleigh on the screen, across
+var flyY = 70.0               // and up and down
+var bumpT = 0.0               // seconds until a bump can sound again
+var treeLit = false
+var treeT = 0.0               // seconds since the tree lit up
+var totalHouses = 20          // houses there are in the level
+
+// --- houses: each one adds itself when the level is built. The code of every
+// house of Level1 in the Scene Editor is "HouseAdd(spr, props)", and its props
+// say where the mouth of its chimney is, in pixels of the room.
+var houses = []
+var houseCX = []
+var houseCY = []
+var houseDone = []            // true once its gift went down the chimney
+
+func HouseAdd(spr, props)
+    houses.append(spr)
+    houseCX.append(props["cx"])
+    houseCY.append(props["cy"])
+    houseDone.append(false)
+end
+
+// --- the gifts that are falling. They are not objects of the room: the code
+// moves them and draws them. giftF is the color of each one, or -1 for the star.
+var giftSpr = Sprite.load("Sprites/Gift.spr")
+var starSpr = Sprite.load("Sprites/Star.spr")
+var smokeSpr = Sprite.load("Sprites/Smoke.spr")
+var giftOn = [false, false, false]
+var giftX = [0.0, 0.0, 0.0]
+var giftY = [0.0, 0.0, 0.0]
+var giftVY = [0.0, 0.0, 0.0]
+var giftVX = [0.0, 0.0, 0.0]
+var giftF = [0, 0, 0]
+var nextColor = 0
+var dropWait = 0.0            // seconds until another gift can be dropped
+
+// --- the texts, turned into game letters only once
+var frFor = TxtFrames("A GIFT FOR")
+var frStart = TxtFrames("PRESS A TO START")
+var frFly = TxtFrames("STICK TO FLY - A TO DROP A GIFT")
+var frTree = TxtFrames("DROP THE STAR ON THE TREE!")
+var frName = TxtFrames(GREET_NAME)
+var frMessage = TxtFrames(GREET_MESSAGE)
+if (platform() == HW_WIN32) then
+    frStart = TxtFrames("PRESS SPACE TO START")
+    frFly = TxtFrames("ARROWS TO FLY - SPACE TO DROP A GIFT")
+end
+
+// --- snow falling, in pixels of the screen
+var snowX = []
+var snowY = []
+var snowV = []
+
+func SnowReset()
+    snowX = []
+    snowY = []
+    snowV = []
+    for (var i = 0; i < N_SNOW; i++)
+        snowX.append(random(0, 319))
+        snowY.append(random(0, 239))
+        snowV.append(random(18, 44))
+    end
+end
+
+// wind is how fast the flakes drift to the left: more while the sleigh flies
+func SnowDraw(dt, wind)
+    Draw.color = 0xF6F9FF
+    for (var i = 0; i < N_SNOW; i++)
+        snowY[i] = snowY[i] + snowV[i] * dt
+        snowX[i] = snowX[i] - wind * dt
+        if (snowY[i] > 239) then
+            snowY[i] = 0
+            snowX[i] = random(0, 380)
+        end
+        if (snowX[i] < 0) then snowX[i] = snowX[i] + 320 end
+        if (snowV[i] > 34) then
+            Draw.rect(int(snowX[i]), int(snowY[i]), 2, 2, true)
+        else
+            Draw.setPixel(int(snowX[i]), int(snowY[i]))
+        end
+    end
+end
+
+// --- dropping a gift from under the sleigh
+func Drop()
+    if (dropWait > 0) then return nil end
+    for (var i = 0; i < MAX_GIFTS; i++)
+        if (giftOn[i] == false) then
+            giftOn[i] = true
+            giftX[i] = sleigh.x - 18
+            giftY[i] = sleigh.y + 26
+            giftVY[i] = 20
+            // it keeps the speed of the sleigh: none once the screen has stopped at the square
+            giftVX[i] = SCROLL
+            if (camX >= camMax) then giftVX[i] = 0 end
+            giftF[i] = nextColor
+            nextColor = (nextColor + 1) mod 5
+            // in the square, what the sleigh drops is the star for the tree
+            if (camX >= camMax - 60 and treeLit == false) then giftF[i] = -1 end
+            dropWait = 0.3
+            Sound.tone(3, 880, 120, Sound.TRIANGLE, 90)
+            Sound.slideFreq(3, 440, 90)
+            return nil
+        end
+    end
+    return nil
+end
+
+// A gift went down the chimney of house h: its windows light up
+func Deliver(h)
+    houseDone[h] = true
+    houses[h].frame = 1
+    sceneGame.gifts = sceneGame.gifts + 1
+    Sound.tone(3, 1047, 170, Sound.SQUARE, 170)
+    Sound.slideFreq(3, 1568, 120)
+end
+
+// One frame of the falling gifts: they fall forward, and one that crosses the
+// mouth of a chimney from above goes in
+func GiftsStep(dt)
+    var treeTop = tree.y - 70
+    for (var i = 0; i < MAX_GIFTS; i++)
+        if (giftOn[i]) then
+            var before = giftY[i]
+            giftVY[i] = giftVY[i] + GRAVITY * dt
+            giftY[i] = giftY[i] + giftVY[i] * dt
+            giftX[i] = giftX[i] + giftVX[i] * dt
+            if (giftF[i] >= 0) then
+                for (var h = 0; h < len(houses); h++)
+                    if (giftOn[i] and houseDone[h] == false and abs(giftX[i] - houseCX[h]) <= CHIMNEY_HALF and before <= houseCY[h] + 2 and giftY[i] >= houseCY[h]) then
+                        giftOn[i] = false
+                        Deliver(h)
+                    end
+                end
+            elsif (treeLit == false and abs(giftX[i] - tree.x) <= 14 and before <= treeTop + 4 and giftY[i] >= treeTop) then
+                giftOn[i] = false
+                treeLit = true
+                treeT = 0
+                tree.frame = 1
+                Sound.tone(3, 784, 180, Sound.SQUARE, 600)
+                Sound.slideFreq(3, 1568, 500)
+            end
+            if (giftY[i] > GROUND_Y) then giftOn[i] = false end
+        end
+    end
+end
+
+// Draws the falling gifts and the smoke of the chimneys already served
+func GiftsDraw()
+    var m = int(room.elapsed * 5)
+    for (var h = 0; h < len(houses); h++)
+        if (houseDone[h] and houseCX[h] > camX - 20 and houseCX[h] < camX + 340) then
+            smokeSpr.x = houseCX[h] - int(camX)
+            smokeSpr.y = houseCY[h] + 1
+            smokeSpr.frame = (m + h) mod 3
+            Draw.sprite(smokeSpr)
+        end
+    end
+    for (var i = 0; i < MAX_GIFTS; i++)
+        if (giftOn[i]) then
+            if (giftF[i] >= 0) then
+                giftSpr.x = int(giftX[i]) - int(camX)
+                giftSpr.y = int(giftY[i])
+                giftSpr.frame = giftF[i]
+                Draw.sprite(giftSpr)
+            else
+                starSpr.x = int(giftX[i]) - int(camX)
+                starSpr.y = int(giftY[i]) - 5
+                Draw.sprite(starSpr)
+            end
+        end
+    end
+end
+
+func Bump()
+    if (bumpT > 0) then return nil end
+    bumpT = 0.4
+    Sound.tone(3, 196, 170, Sound.SQUARE, 120)
+    Sound.slideFreq(3, 98, 120)
+    return nil
+end
+
+// --- the flight: the screen goes forward by itself and the stick moves the
+// sleigh inside it. Nobody crashes: a house pushes it up, over its roof, and a
+// storm cloud pushes it back.
+func Fly(dt)
+    var dx = 0
+    var dy = 0
+    var maxRel = 230
+    if (Input.pressed(ACT_LEFT)) then dx = dx - 1 end
+    if (Input.pressed(ACT_RIGHT)) then dx = dx + 1 end
+    if (Input.pressed(ACT_UP)) then dy = dy - 1 end
+    if (Input.pressed(ACT_DOWN)) then dy = dy + 1 end
+    camX = camX + SCROLL * dt
+    if (camX >= camMax) then
+        camX = camMax
+        maxRel = 276
+    end
+    relX = relX + dx * 80 * dt
+    flyY = flyY + dy * 90 * dt
+    if (bumpT > 0) then bumpT = bumpT - dt end
+    if (room.tagged.contains("house")) then
+        var roofs = sleigh.hits(room.tagged["house"])
+        if (roofs != nil and len(roofs) > 0) then
+            flyY = flyY - 150 * dt
+            Bump()
+        end
+    end
+    if (room.tagged.contains("cloud")) then
+        var clouds = sleigh.hits(room.tagged["cloud"])
+        if (clouds != nil and len(clouds) > 0) then
+            relX = relX - 110 * dt
+            Bump()
+        end
+    end
+    if (relX < 46) then relX = 46 end
+    if (relX > maxRel) then relX = maxRel end
+    if (flyY < FLY_MIN) then flyY = FLY_MIN end
+    if (flyY > FLY_MAX) then flyY = FLY_MAX end
+    sleigh.x = camX + relX
+    sleigh.y = flyY
+    sleigh.frame = int(room.elapsed * 7) mod 2
+    room.scene.setCamera(camX, 0)
+end
+
+// In the square, a yellow circle blinks on the top of the tree: that is where
+// the star has to be dropped
+func TreeMark()
+    var n = int(room.elapsed * 5)
+    if (n mod 2 == 1) then return nil end
+    var x = int(tree.x) - int(camX)
+    var y = int(tree.y) - 70
+    Draw.color = 0xFFD84A
+    Draw.circle(x, y, 9)
+    Draw.circle(x, y, 10)
+    Draw.color = 0xFFF4B0
+    Draw.circle(x, y, 12)
+    return nil
+end
+
+// The gifts served and the stars picked up, wherever it is asked for
+func DrawCounters(xg, xs, y)
+    var n = sceneGame.gifts
+    var s = sceneGame.stars
+    giftSpr.x = xg + 8
+    giftSpr.y = y + 15
+    giftSpr.frame = 0
+    Draw.sprite(giftSpr)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (n div 10), xg + 19, y + 3)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (n mod 10), xg + 25, y + 3)
+    TxtGlyph(txtSmall, TXT_F_SLASH, xg + 31, y + 3)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (totalHouses div 10), xg + 37, y + 3)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (totalHouses mod 10), xg + 43, y + 3)
+    starSpr.x = xs + 4
+    starSpr.y = y + 7
+    Draw.sprite(starSpr)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (s div 10), xs + 12, y + 3)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (s mod 10), xs + 18, y + 3)
+end
+
+// The name, in big letters if it fits
+func DrawName(spr, y)
+    if (len(frName) * TXT_STEP_BIG <= 312) then
+        TxtCentered(spr, TXT_STEP_BIG, frName, y)
+    else
+        TxtCentered(txtSmall, TXT_STEP_SMALL, frName, y + 4)
+    end
+end
+
+// --- the edge of the drop button, worked out here: it is the same for the
+// keyboard and for the gamepad of a board
+var wasDrop = false
+var dropPressed = false       // true only on the frame the button goes down
+
+func ReadButtons()
+    var d = Input.pressed(ACT_DROP)
+    dropPressed = false
+    if (d and wasDrop == false) then dropPressed = true end
+    wasDrop = d
+end
+
+// --- entering a room
+func Enter(which)
+    current = which
+    nextRoom = ""
+    if (which == "Title") then
+        room = TitleLoad(nil)
+    elsif (which == "Level1") then
+        houses = []
+        houseCX = []
+        houseCY = []
+        houseDone = []
+        sceneGame.gifts = 0
+        sceneGame.stars = 0
+        room = Level1Load(nil)
+        totalHouses = len(houses)
+        tree = room.named["tree"]
+        camX = 0
+        camMax = room.worldW - 320
+        relX = 80
+        flyY = 70
+        bumpT = 0
+        dropWait = 0
+        treeLit = false
+        treeT = 0
+        for (var i = 0; i < MAX_GIFTS; i++)
+            giftOn[i] = false
+        end
+    else
+        room = EndingLoad(nil)
+    end
+    sleigh = room.named["sleigh"]
+    SnowReset()
+end
+
+// --- one frame of the room that is running
+func Step()
+    var dt = room.dt
+    var n = int(room.elapsed * 2)
+    ReadButtons()
+    if (current == "Title") then
+        TitleUpdate(room)
+        room.scene.update()
+        TitleResolve(room)
+        sleigh.frame = int(room.elapsed * 7) mod 2
+        TitleDraw(room)
+        Draw.tilemap(room.grids[0])
+        SnowDraw(dt, 26)
+        TxtCentered(txtBig, TXT_STEP_BIG, frFor, 36)
+        DrawName(txtYellow, 58)
+        if (n mod 2 == 0) then TxtCentered(txtSmall, TXT_STEP_SMALL, frStart, 88) end
+        if (room.elapsed > 0.5 and dropPressed) then nextRoom = "Level1" end
+    elsif (current == "Level1") then
+        if (dropWait > 0) then dropWait = dropWait - dt end
+        if (dropPressed) then Drop() end
+        Fly(dt)
+        Level1Update(room)
+        room.scene.update()
+        Level1Resolve(room)
+        GiftsStep(dt)
+        Level1Draw(room)
+        // the snow of the ground again, in front of the houses
+        Draw.tilemap(room.grids[0])
+        GiftsDraw()
+        SnowDraw(dt, 26)
+        DrawCounters(4, 284, 3)
+        if (room.elapsed < 7) then
+            TxtCentered(txtSmall, TXT_STEP_SMALL, frFly, 30)
+        elsif (camX >= camMax - 60 and treeLit == false and n mod 2 == 0) then
+            TxtCentered(txtSmall, TXT_STEP_SMALL, frTree, 30)
+        end
+        if (camX >= camMax - 60 and treeLit == false) then TreeMark() end
+        if (treeLit) then
+            treeT = treeT + dt
+            if (treeT > 2.2) then nextRoom = "Ending" end
+        end
+    else
+        EndingUpdate(room)
+        // the sleigh goes by across the sky, again and again
+        sleigh.x = int(room.elapsed * 50) mod 460 - 60
+        sleigh.y = 126
+        sleigh.frame = int(room.elapsed * 7) mod 2
+        room.scene.update()
+        EndingResolve(room)
+        EndingDraw(room)
+        Draw.tilemap(room.grids[0])
+        SnowDraw(dt, 8)
+        DrawName(txtBig, 60)
+        TxtCentered(txtSmall, TXT_STEP_SMALL, frMessage, 82)
+        DrawCounters(110, 174, 94)
+        if (room.elapsed > 3 and dropPressed) then nextRoom = "Title" end
+    end
+end
+
+SceneInputMap()
+if (platform() == HW_WIN32) then Input.map(ACT_QUIT, "ESC") end
+
+Enter("Title")
+while (not Input.pressed(ACT_QUIT))
+    Step()
+    if (nextRoom != "") then Enter(nextRoom) end
+    Display.update()
+end
+Display.close()
+

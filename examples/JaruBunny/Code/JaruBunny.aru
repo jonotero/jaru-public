@@ -1,0 +1,2481 @@
+// =================================================================
+// JaruBunny - BUNNY'S & BOMBER'S
+// A free-for-all brawl of bunnies with bombs, in the style of the arcade
+// game Jaleco released in 1987.
+// Author : Jon Otero
+// Version: 0.1
+//
+// How it works:
+//   - The pen is ONE screen, no scrolling. The map is just scenery
+//     (a 20x15-tile GridMap): there are no walls; the walls are the
+//     screen edges. The real collision is against that
+//     rectangle and against the other bunnies.
+//   - Unlit bombs lie on the ground with a number painted on them.
+//     You pick them up by stepping on them. Throwing ARMS them: they turn red and
+//     start counting down that number, one point per second. When they reach
+//     zero they blow up; if they hit someone in mid-air, they blow up there.
+//   - The blast doesn't discriminate: it kills the thrower just like the rival, and
+//     ignites any bombs nearby. Chains are the game.
+//   - With no bomb in hand, the button throws a stunning punch. The
+//     rivals use it too.
+//
+// Controls (Windows): arrows move, Z throw/punch, X duck,
+// ENTER start. Hold Z down to throw farther.
+// Controls (JaruCade gamepad): joystick move, A throw/punch (hold to throw
+// farther), B duck, Start start.
+// =================================================================
+
+use Display, Sprite, Input, GridMap, Scene, Math, Sound
+use I2C
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+
+var draw = Display.draw
+
+// --- screen and field --------------------------------------------
+const SCREEN_W = 320
+const SCREEN_H = 240
+const TILE = 16
+const COLS = 20
+const ROWS = 15
+
+// Limits for the bunny's FEET. At the top it doesn't go up to the edge, so
+// the head doesn't slip under the scoreboard, which in the arcade is
+// drawn over the field rather than in a separate strip.
+const FIELD_TOP = 46
+const FIELD_BOTTOM = 236
+const FIELD_LEFT = 14
+const FIELD_RIGHT = 306
+
+// --- bunny frames ------------------------------------------------
+// The sheet has the three walk cycles in a row (down, up, side) and
+// then one pose per direction, so the frame comes from adding the direction:
+// no table and no chain of ifs for each case.
+const FACE_DOWN = 0
+const FACE_UP = 1
+const FACE_SIDE = 2                  // three-quarter view; flipX gives the other side
+
+const F_WALK = 0                     // + FACE*3 + cycle step
+const F_CARRY = 9                    // + FACE
+const F_THROW = 12                   // + FACE
+const F_PUNCH = 15
+const F_STUN = 16
+
+const BUNNY_W = 24                   // sprite side length
+const BUNNY_FOOT = 21                // which sprite row touches the ground
+// From the feet to the sprite's CENTER, which is where draw.sprite anchors.
+const BUNNY_CY = 9                   // BUNNY_FOOT - BUNNY_W / 2
+
+// --- bomb frames -------------------------------------------------
+// Unlit fuse, lit fuse (two flickering frames) and red body.
+// What tells a dropped bomb from one already counting down is THE FUSE, not the
+// color: the body stays black until the last BOMB_WARN seconds.
+const FB_OFF = 0
+const FB_LIT = 1
+const FB_LIT2 = 2
+const FB_HOT = 3
+const FUSE_FLICK_MS = 130            // half cycle of the spark flicker
+
+// --- bunny types -------------------------------------------------
+// The index is the row in the sprite sheet AND the loaded sprite.
+const B_WHITE = 0                    // the player
+const B_RED = 1                      // grumpy: comes straight at you
+const B_BLUE = 2                     // scaredy-cat: runs away and throws from afar
+const B_YELLOW = 3                   // scatterbrain: does whatever it feels like
+const B_GREEN = 4                    // smart: grabs a bomb and dodges
+
+// --- items -------------------------------------------------------
+// Same order as the Objects sheet starting at cell 4, and the
+// same effects as the arcade's instructions screen.
+const IT_TONIC = 0                   // you throw farther
+const IT_RICE = 1                    // you run faster
+const IT_GAS = 2                     // puts all the rivals to sleep
+const IT_STAR = 3                    // bigger chain detonation radius
+const IT_SUIT = 4                    // you survive one blast
+const IT_BAG = 5                     // you carry more bombs
+const IT_CARROT = 6                  // 1000 points
+const IT_DOLL = 7                    // everything maxed out at once
+const IT_COUNT = 8
+
+// --- states ------------------------------------------------------
+const ST_TITLE = 0
+const ST_READY = 1                   // "ROUND n" before the whistle blows
+const ST_PLAY = 2
+const ST_CLEAR = 3
+const ST_GAMEOVER = 4
+
+// --- tuning ------------------------------------------------------
+// Speeds are in pixels per SECOND and are integrated with the
+// real delta: the game runs the same at 60 fps on Windows as at 25 on
+// the board, with no per-platform factors to recalibrate.
+// Bunnies move at this speed in pixels per second. The walk cycle
+// is derived from it (see walkPhase in MoveBunny), so raising it makes the legs
+// move faster on their own and the animation needs no retouching.
+const SPEED_BASE = 78.0
+const SPEED_STEP = 15.0              // per onigiri level
+const SPEED_MAX_LV = 3
+
+// The range comes from these four numbers and is NOT obvious: the flight lasts
+// 2*THROW_VZ/GRAVITY_Z seconds and the range is that times the horizontal
+// speed. With the first attempt's values (vz 96, base 88) the flight
+// lasted 0.42 s and a bomb never went past 75 px, so it ALWAYS fell short:
+// the rivals stand 90-150 px away and no bomb ever reached them. The round never
+// ended and turned into a three-minute draw.
+//
+//   flight = 2*150/460 = 0.65 s
+//   minimum range = 105 * 0.65 =  68 px
+//   maximum range = 240 * 0.65 = 156 px   (+66 px per drink level)
+const THROW_BASE = 105.0             // minimum horizontal speed
+const THROW_CHARGE = 135.0           // what a full charge adds
+const THROW_STEP = 34.0              // per drink level
+const THROW_MAX_LV = 3
+const CHARGE_MS = 520                // how long a full charge takes
+const THROW_VZ = 150.0               // vertical throw impulse
+const GRAVITY_Z = 460.0
+
+const BOMB_MIN = 5                   // minimum number painted on the bomb
+const BOMB_MAX = 30
+// Seconds left at which an armed bomb starts flashing red. Until that
+// moment it looks BLACK, just like an unthrown one: there is no way to tell
+// an armed bomb from one lying on the ground except by reading its number, and
+// that is part of the game. The warning comes late on purpose.
+const BOMB_WARN = 3
+// Flashing in the final stretch. The two halves are DIFFERENT on purpose: with
+// 110 and 110 the eye reads more black than red, because black is also the color
+// of a resting bomb and doesn't catch the eye. With twice as much red as
+// black, what you read is a red bomb that flashes, which is what it has
+// to convey. The whole cycle stays at ~225 ms so the rhythm doesn't change.
+const BOMB_RED_MS = 150              // how long it shows red in each cycle
+const BOMB_BLACK_MS = 75             // how long it shows black
+// How many bombs the referee wants on the ground. Counted on a screenshot of
+// round 01 of the original there are about TWENTY on screen at once; with the six
+// this used to have, the average distance between bombs was around 48 px and
+// chains practically never went off, however well they were
+// programmed. With 16 the average distance drops to ~29 px, i.e. below the
+// chain radius, and chaining is once again what decides the round.
+const FIELD_BOMBS = 16
+
+// Restocking does NOT bring the field back to FIELD_BOMBS: that kept the pen
+// always full and bombs stopped being a resource. Now the round starts
+// seeded and from then on the ammo GETS USED UP; the referee only
+// steps in so it never runs completely dry.
+//
+// Two conditions at once, and both are needed:
+//   - it restocks only if fewer than MIN_GROUND are left on the GROUND, which is
+//     the only thing that can be picked up;
+//   - and never if there are already MAX_IN_PLAY counting ground, air and hands, which is the
+//     ceiling that stops a pile from building up again.
+// With only the first one, the bombs the bunnies are carrying don't count and
+// the referee replaces them: that's how the pen ended up with 22.
+const MIN_GROUND = 4                 // ground minimum, so it never runs dry
+const MAX_IN_PLAY = 10               // overall ceiling; the start of a round exceeds it
+const RESTOCK_MS = 1400              // and drip by drip, not in a flood
+
+// The killing radius comes from the size of the arcade explosion, which
+// is about 32 px wide: i.e. radius 16, not 32. With 32 -eyeballed
+// in the first attempt- the blast covered a third of the pen, the
+// chains linked from end to end and a round was settled in four
+// seconds with everyone dead.
+const BLAST_R = 18.0                 // killing radius
+// The chain radius has to be LARGER than the killing one: in the original a
+// bomb ignites the ones near it even if they aren't touching -- it's the
+// "yuubaku" (induced blast) that the star item enlarges. With 17, two bombs
+// had to almost overlap (they are 13 px) and not a single one chained.
+const CHAIN_R = 26.0                 // radius that ignites other bombs
+const CHAIN_STEP = 10.0              // per star level
+const CHAIN_DELAY_MS = 70            // chain delay, so you can see it
+const BOOM_MS = 320
+
+const PICK_R = 13.0
+const PUNCH_R = 20.0
+const PUNCH_MS = 160                 // how long the pose is shown
+const PUNCH_STUN_MS = 750
+const PUNCH_COOL_MS = 320
+const GAS_MS = 10000
+const ITEM_LIFE_MS = 14000
+const ITEM_EVERY_MS = 7000
+const RESPAWN_MS = 1400
+const ATTRACT_MS = 6000              // with no input, the game plays itself
+const READY_MS = 1600
+const CLEAR_MS = 2200
+const ROUND_MS = 180000              // 03'00"00, like the arcade
+
+const MAX_BUNNIES = 8
+// 16 on the ground + those carried in hand + those in flight + headroom so
+// a big chain doesn't run out of slots when restocking.
+// Bomb slots. Lowered from 40 to 28: the AI scans go through ALL
+// the slots even when empty, so the pool size is paid every
+// frame. The real maximum is the 16 of the initial seeding plus those in
+// the air and those a bunny drops when it dies -- a bomb in hand
+// frees its slot, which leaves plenty of headroom with 28.
+const MAX_BOMBS = 28
+const MAX_BOOMS = 14
+const MAX_ITEMS = 4
+// Dirt marks left by explosions. It's a ring: when it fills up,
+// the oldest one is overwritten. That way the pen gets dirtier during the round without
+// the list growing or having to decide when to clean up.
+// Lowered from 36 to 20 for two reasons pointing the same way: on a
+// screenshot of the original arcade you can count eight to ten marks on
+// screen, so 20 is still more generous than the arcade; and each
+// crater costs four filled ellipses PER FRAME, which was by far the most
+// expensive stage of drawing.
+const MAX_CRATERS = 20
+
+const START_LIVES = 3
+const LAST_ROUND = 5
+
+// --- sound -------------------------------------------------------
+// The engine has 4 tone channels (0-3) and 1 noise channel (4), and the MUSIC uses
+// those same channels. The round theme leaves 3 free on purpose, so
+// tonal effects go there and don't steal a voice from the music. The noise one
+// is shared: the explosion swallows a drum hit, which is what the arcade
+// machines of the era did, and it sounds intentional.
+const SFX_CH = 3
+const SFX_PRI = 1                    // > 0 or the sequencer cuts the effect off
+const BOOM_PRI = 2                   // the explosion overrides anything else
+
+const WAVE_SQUARE = 0
+const WAVE_TRIANGLE = 1
+const WAVE_PULSE = 3
+const NOISE_WHITE = 0
+const NOISE_SHORT = 2
+
+// Fixed scoreboard labels, in the order of the Labels sheet.
+const L_1P = 0
+const L_ROUND = 1
+const L_HISCORE = 2
+const L_DEMO = 3
+
+const MUS_NONE = 0
+const MUS_TITLE = 1
+const MUS_GAME = 2
+const MUS_CLEAR = 3
+const MUS_OVER = 4
+const MUS_WIN = 5
+
+// --- input actions -----------------------------------------------
+enum ACTION
+    UP, DOWN, LEFT, RIGHT, THROW, DUCK, START
+end
+
+// =================================================================
+// Data
+// =================================================================
+
+// What the game reads every frame to move a bunny. It is filled in by
+// the physical input or the AI, never both at once: that way the rival and
+// the player go through exactly the same movement code.
+struct Intent
+    var dx = 0.0
+    var dy = 0.0
+    var hold = false                 // throw button held down
+    var duck = false
+end
+
+struct Bunny
+    var kind = 0
+    var alive = false
+    var player = false
+    var x = 0.0, y = 0.0             // the FEET, not the sprite corner
+    var vx = 0.0, vy = 0.0
+    var face = 0                     // FACE_DOWN / FACE_UP / FACE_SIDE
+    // Last walking direction, as a unit vector. It's where the
+    // bomb goes, and it keeps all EIGHT directions -- `face` only tells three apart
+    // because it's for choosing the drawing, not for aiming.
+    var aimX = 0.0, aimY = 1.0
+    var flip = false
+    var walkPhase = 0.0              // advances with movement, not with the clock
+    var carry = 0                    // how many bombs it carries
+    var carryNum = 0                 // the number of the top one
+    var carryArmed = false           // whether that one is already counting down (hot potato)
+    var carryMs = 0                  // leftover milliseconds of its countdown
+    var bag = 1
+    var speedLv = 0
+    var throwLv = 0
+    var chainLv = 0
+    var suit = false
+    var stunUntil = 0
+    var throwUntil = 0
+    var punchUntil = 0
+    var punchReady = 0
+    var charging = false
+    var chargeFrom = 0
+    var ducking = false
+    var nextAt = 0                   // AI: when it rethinks its heading
+    var aiX = 0.0, aiY = 0.0         // AI: where it is heading
+    var aiScanAt = 0                 // AI: when it redoes the scans
+    var aiDanger = -1                // AI: bomb to run away from, or -1
+    var aiFoe = -1                   // AI: rival it is attacking, or -1
+    var aiBomb = -1                  // AI: bomb it is going for, or -1
+    var aiHold = 0                   // AI: until when it holds the button
+    var aiActAt = 0                  // AI: when it can press again
+    var aiDx = 0.0, aiDy = 0.0       // AI: chosen direction, held
+    var aiTurnAt = 0                 // AI: when it can turn again
+end
+
+struct Bomb
+    var alive = false
+    var x = 0.0, y = 0.0
+    var z = 0.0
+    var vx = 0.0, vy = 0.0, vz = 0.0
+    var num = 10
+    var fuseMs = 0
+    var armed = false
+    var flying = false
+    var owner = -1
+    var chainAt = 0                  // moment it blows up from a chain
+end
+
+struct Boom
+    var alive = false
+    var x = 0.0, y = 0.0
+    var bornAt = 0
+end
+
+struct Drop
+    var alive = false
+    var kind = 0
+    var x = 0.0, y = 0.0
+    var deadAt = 0
+end
+
+// The dirt mark of an explosion. It's not one clean ellipse but three
+// overlapping ones: in the arcade they are irregular blotches, and a single ellipse reads
+// like a repeated stamp as soon as there are four on screen. The two side
+// lobes carry their own offset, randomized when it is created, so that no
+// two marks are alike.
+struct Crater
+    var alive = false
+    var x = 0.0, y = 0.0
+    var r = 14.0
+    var ax = 0.0, ay = 0.0
+    var bx = 0.0, by = 0.0
+end
+
+// =================================================================
+// Global state
+// =================================================================
+var bunnies = []
+var bombs = []
+var booms = []
+var drops = []
+var craters = []
+var craterNext = 0                   // next free slot in the mark ring
+var chainCount = 0                   // chain detonations this round
+var craterColor = 0xDB9255           // depends on the round's terrain
+var craterDark = 0x924900            // pit wall, a shade of the one above
+var drawOrder = []                   // indices sorted by y, reused
+
+var sprBunny = []                    // one per color
+var sprBomb = nil
+var sprItems = nil
+var sprBoom = nil
+var sprDigits = nil
+var sprSmall = nil                   // narrow digits, only for the bombs
+var sprLabels = nil
+var tileset = nil
+var arenas = []
+var scene = nil
+
+var gameState = ST_TITLE
+var stateAt = 0
+var roundNo = 1
+var score = 0
+var hiScore = 20000
+var lives = START_LIVES
+var timeLeft = ROUND_MS
+var rivalsLeft = 0
+var nextItemAt = 0
+var nextBombAt = 0
+var respawnAt = 0
+// Attract mode: the white bunny is driven by the same AI as the
+// rivals. It serves two purposes at once, which is why it's done this way and
+// not as a separate autopilot: for the title demo and for the boards
+// that don't have buttons wired up yet.
+var demoMode = false
+var hasInput = false
+var wonGame = false
+var soundOk = false
+var musicNow = MUS_NONE              // which song is loaded, to avoid reloading it
+// Prints one line per second with the game state. It's the only thing
+// that lets you see what happens when the game plays itself: you can't send
+// keys to the window from outside.
+const DEBUG = false
+// Benchmark mode: releases the frame limiter so the loop runs
+// free, and the DEBUG line's counter then shows how many frames
+// per second the machine really manages. With the limiter on it always says
+// 60 and is useless for comparison.
+const PERF = false
+var dbgFrames = 0
+var dbgScans = 0                     // full AI scans per second
+var dbgAt = 0
+var dbgDiag = 0                      // diagonal throws
+var dbgAxis = 0                      // straight throws
+var dbgMove = 0                      // frames with rivals moving
+var dbgStill = 0                     // frames with rivals standing still
+var roundStartAt = 0
+var earlyBooms = 0                   // explosions in the first 2 seconds
+var intent = Intent()
+// A single Intent for all the rivals, reused. Creating one per
+// bunny per frame means seven objects per frame that the GC ends up paying for,
+// and on the board that shows more than any of the AI's math.
+var aiIntent = Intent()
+
+// =================================================================
+// Utilities
+// =================================================================
+func Clamp(v, lo, hi)
+    if (v < lo) then return lo end
+    if (v > hi) then return hi end
+    return v
+end
+
+func Dist(ax, ay, bx, by)
+    var dx = ax - bx
+    var dy = ay - by
+    return Math.sqrt(dx * dx + dy * dy)
+end
+
+// SQUARED distance, without the square root.
+//
+// Almost every distance in the game is used to compare: "which one is
+// closer" or "is it within R". For that the root is NOT NEEDED -- the order is the
+// same --, and it's the expensive part of the math. Comparing squares the
+// result is identical; you just compare against R*R.
+//
+// Where it shows: the AI scans did ~620 square roots per frame just
+// to decide which way a bunny walks.
+func Dist2(ax, ay, bx, by)
+    var dx = ax - bx
+    var dy = ay - by
+    return dx * dx + dy * dy
+end
+
+// Digit at the requested position (0 = units). The Math.floor at the end is
+// needed: the division inside produces a float, and a sprite frame given as a
+// float is ignored (see DrawSpr).
+func Digit(value, place)
+    var v = value
+    var i = 0
+    while (i < place)
+        v = (v - (v mod 10)) / 10
+        i++
+    end
+    return Math.floor(v mod 10)
+end
+
+// Two very non-obvious things, both verified by drawing over a cross:
+//
+// 1. `spr.x` / `spr.y` are the sprite's CENTER, NOT its top-left
+//    corner. Subtracting half a sprite -- which seems natural -- shifts
+//    it half a figure up and to the left. The symptom that gave it away
+//    was that the shadows, which were placed correctly, looked detached
+//    from the bunny, as if it were flying.
+//
+// 2. Assigning a FLOAT to `spr.frame` gives no error and doesn't set a weird frame: it's
+//    ignored, and the sprite keeps whatever frame it had before. Since any
+//    frame computed with a division comes out as a float, the symptom is that a
+//    batch of sprites draws all of them with the same picture except the last one -- which
+//    happened to come from an integer calculation.
+//
+// That's why this helper takes the CENTER and truncates the frame.
+func DrawSpr(spr, frame, cx, cy, flip)
+    spr.frame = Math.floor(frame)
+    spr.flipX = flip
+    spr.x = cx
+    spr.y = cy
+    draw.sprite(spr)
+end
+
+// (px, py) is the top-left corner of the digit BLOCK; the +4 goes
+// from there to the center of each 8x8 cell, which is what the engine wants.
+func DrawNumber(px, py, value, digits)
+    var i = 0
+    while (i < digits)
+        DrawSpr(sprDigits, Digit(value, digits - 1 - i),
+                px + i * 8 + 4, py + 4, false)
+        i++
+    end
+end
+
+// The bomb's number is centered on it, and with a single digit
+// when it's below ten: two leading zeros on a bomb about to
+// blow up are really hard to read.
+// (px, py) is the CENTER where the number has to end up.
+//
+// Uses the SMALL strip, not the scoreboard one: the big digits are 7 px
+// wide, so a pair takes 15 px over a 12 px ball and stuck out on
+// both sides. These are 5 px, i.e. 9 for the pair.
+//
+// The glyph takes 5 of the 6 columns of its cell and sits flush left,
+// so its center falls one pixel left of the cell's center: hence the +1
+// and the asymmetric spacing of the pair.
+func DrawBombNumber(px, py, value)
+    if (value >= 10) then
+        DrawSpr(sprSmall, Digit(value, 1), px - 2, py, false)
+        DrawSpr(sprSmall, Digit(value, 0), px + 3, py, false)
+    else
+        DrawSpr(sprSmall, Digit(value, 0), px + 1, py, false)
+    end
+end
+
+func TextCentered(y, text, color)
+    draw.text(SCREEN_W / 2 - text.size() * 9 / 2, y, text, color)
+end
+
+// =================================================================
+// Initialization
+// =================================================================
+func InitScreen()
+    Display.viewWidth = SCREEN_W
+    Display.viewHeight = SCREEN_H
+    Display.open(SCREEN_W, SCREEN_H)
+    draw.colorBG = 0x000000
+    Display.autoClear = true
+    Display.showBG = false
+    Display.mode(2)                  // double buffer: the canvas is 8-bit
+    Display.update()
+end
+
+func SetupInput()
+    if (platform() == HW_WIN32) then
+        Input.map(ACTION.UP, "UP")
+        Input.map(ACTION.DOWN, "DOWN")
+        Input.map(ACTION.LEFT, "LEFT")
+        Input.map(ACTION.RIGHT, "RIGHT")
+        Input.map(ACTION.THROW, "Z")
+        Input.map(ACTION.DUCK, "X")
+        Input.map(ACTION.START, "ENTER")
+        hasInput = true
+    else
+        // Boards without buttons wired up yet. When they have them it's enough
+        // to map the pins here: the rest of the game reads Intent, not
+        // the hardware.
+        hasInput = false
+    end
+end
+
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// there and binds it to the game's actions; on any other board, or with no gamepad
+// plugged in, it returns nil and the game keeps its keys, GPIO buttons or demo.
+// Called once, AFTER the Input.map calls (Input.map clears what the gamepad pushed).
+// With it main() sets hasInput, so the S3 plays like Windows.
+var gamepad = nil
+
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(ACTION.LEFT, ACTION.RIGHT, ACTION.UP, ACTION.DOWN, 200)
+    gp.bind(ACTION.THROW, gp.BTN_A)
+    gp.bind(ACTION.DUCK, gp.BTN_B)
+    gp.bind(ACTION.START, gp.BTN_START)
+    println("Gamepad ready")
+    return gp
+end
+
+// Once per frame, before reading Input.
+func GamepadUpdate()
+    if (gamepad != nil) then gamepad.update() end
+end
+
+// With frameRate 0 the automatic animation doesn't touch the frame. This is
+// needed because the game picks the frame by hand and draw.sprite would
+// advance it before drawing, so you'd see a different one from the
+// requested one. And loop = true because with false an animation that ends
+// deactivates itself and the sprite stops being drawn.
+func NoAutoAnim(spr)
+    if (spr == nil) then return end
+    spr.frameRate = 0
+    spr.loop = true
+    spr.frame = 0
+end
+
+// =================================================================
+// Sound
+// =================================================================
+func InitSound()
+    soundOk = Sound.init()
+    if (soundOk == false) then
+        println(">>> no audio")
+        return
+    end
+    Sound.setMasterVolume(200)
+    Sound.setMusicVolume(150)        // below the effects: the music
+                                     // accompanies, it doesn't compete with the explosion
+    Sound.stopAll()
+end
+
+// Loads and starts a song. Only ONE song is loaded at a time, so
+// every change is a file load; we keep track of which one is playing so as
+// not to reload the same one every frame.
+func MusicPlay(which, loop)
+    if (soundOk == false) then return end
+    if (musicNow == which) then return end
+    musicNow = which
+
+    var path = ""
+    if (which == MUS_TITLE) then path = "Music/Title.jmu"
+    elsif (which == MUS_GAME) then path = "Music/Game.jmu"
+    elsif (which == MUS_CLEAR) then path = "Music/Clear.jmu"
+    elsif (which == MUS_OVER) then path = "Music/GameOver.jmu"
+    elsif (which == MUS_WIN) then path = "Music/Win.jmu"
+    end
+
+    Sound.stopMusic()
+    if (path == "") then return end
+    if (Sound.loadMusic(path)) then
+        Sound.playMusic(loop)
+    else
+        println(">>> cannot load the music: ", path)
+    end
+end
+
+// --- effects -----------------------------------------------------
+// They all have priority > 0: without it, the music sequencer's note-off
+// cuts the effect off halfway.
+func SfxPick()
+    if (soundOk == false) then return end
+    Sound.tone(SFX_CH, 660, 90, WAVE_SQUARE, 45, SFX_PRI)
+    Sound.slideFreq(SFX_CH, 990, 45)
+end
+
+func SfxThrow()
+    if (soundOk == false) then return end
+    // Upward sweep: the bomb flying off.
+    Sound.tone(SFX_CH, 320, 105, WAVE_PULSE, 130, SFX_PRI)
+    Sound.slideFreq(SFX_CH, 760, 130)
+end
+
+func SfxBounce()
+    if (soundOk == false) then return end
+    Sound.tone(SFX_CH, 200, 80, WAVE_SQUARE, 45, SFX_PRI)
+end
+
+// The explosion has TWO layers, which is what makes it sound like a bomb and not
+// like a loud snare hit:
+//
+//   - the NOISE gives the crack, with the period opening up from high to dull.
+//     A fixed period sounds like static, not an explosion.
+//   - a low falling triangle tone gives the BODY. Without it, however loud
+//     the noise is turned up, what you hear is a "psh" and not a "boom": the punch in
+//     the chest of an explosion is the bass, not the hiss.
+//
+// The body is quieter than the noise on purpose -- if they're equal, it drowns out the
+// whole music every time something blows up, and with five-bomb chains that
+// is half the round.
+func SfxBoom()
+    if (soundOk == false) then return end
+    Sound.noise(225, 6, NOISE_WHITE, 400, BOOM_PRI)
+    Sound.slideNoise(130, 400)
+    Sound.tone(SFX_CH, 115, 140, WAVE_TRIANGLE, 280, BOOM_PRI)
+    Sound.slideFreq(SFX_CH, 45, 280)
+end
+
+func SfxPunch()
+    if (soundOk == false) then return end
+    Sound.noise(150, 6, NOISE_SHORT, 70, SFX_PRI)
+end
+
+func SfxStun()
+    if (soundOk == false) then return end
+    Sound.tone(SFX_CH, 700, 110, WAVE_PULSE, 260, SFX_PRI)
+    Sound.slideFreq(SFX_CH, 180, 260)
+end
+
+func SfxItem()
+    if (soundOk == false) then return end
+    Sound.tone(SFX_CH, 520, 120, WAVE_SQUARE, 220, SFX_PRI)
+    Sound.slideFreq(SFX_CH, 1560, 220)
+end
+
+func SfxDie()
+    if (soundOk == false) then return end
+    Sound.tone(SFX_CH, 440, 130, WAVE_PULSE, 420, SFX_PRI)
+    Sound.slideFreq(SFX_CH, 90, 420)
+end
+
+func SfxWhistle()
+    if (soundOk == false) then return end
+    // The referee's whistle that starts the round.
+    Sound.tone(SFX_CH, 1800, 120, WAVE_SQUARE, 180, SFX_PRI)
+    Sound.slideFreq(SFX_CH, 2100, 180)
+end
+
+// Warning that a bomb is entering the short countdown. It fires ONCE per bomb, when
+// crossing the threshold: if it sounded every second, with fifteen bombs on the field
+// it would be a continuous beep.
+func SfxWarn()
+    if (soundOk == false) then return end
+    Sound.tone(SFX_CH, 1400, 70, WAVE_SQUARE, 55, SFX_PRI)
+end
+
+func LoadArt()
+    sprBunny.append(Sprite.load("Sprites/Bunny_White.spr"))
+    sprBunny.append(Sprite.load("Sprites/Bunny_Red.spr"))
+    sprBunny.append(Sprite.load("Sprites/Bunny_Blue.spr"))
+    sprBunny.append(Sprite.load("Sprites/Bunny_Yellow.spr"))
+    sprBunny.append(Sprite.load("Sprites/Bunny_Green.spr"))
+    var i = 0
+    while (i < sprBunny.size())
+        NoAutoAnim(sprBunny[i])
+        i++
+    end
+
+    sprBomb = Sprite.load("Sprites/Bomb.spr")
+    sprItems = Sprite.load("Sprites/Items.spr")
+    sprBoom = Sprite.load("Sprites/Boom.spr")
+    sprDigits = Sprite.load("Sprites/Digits.spr")
+    sprSmall = Sprite.load("Sprites/SmallDigits.spr")
+    NoAutoAnim(sprSmall)
+    sprLabels = Sprite.load("Sprites/Labels.spr")
+    NoAutoAnim(sprLabels)
+    NoAutoAnim(sprBomb)
+    NoAutoAnim(sprItems)
+    NoAutoAnim(sprBoom)
+    NoAutoAnim(sprDigits)
+
+    tileset = Bitmap.load("Images/Tiles.bmp")
+
+    // The order matters: ArenaOf indexes by round number. The bonus stage's
+    // pen goes last, after all the rounds. The IDE's Build
+    // exports each .map's tile layer as <name>_tiles.gmap.
+    arenas.append(GridMap.load("Maps/Arena1_tiles.gmap"))
+    arenas.append(GridMap.load("Maps/Arena2_tiles.gmap"))
+    arenas.append(GridMap.load("Maps/Arena3_tiles.gmap"))
+    arenas.append(GridMap.load("Maps/Arena4_tiles.gmap"))
+    arenas.append(GridMap.load("Maps/Arena5_tiles.gmap"))
+    arenas.append(GridMap.load("Maps/Bonus_tiles.gmap"))
+    var a = 0
+    while (a < arenas.size())
+        arenas[a].tileset = tileset
+        arenas[a].tSize(TILE, TILE)
+        a++
+    end
+
+    scene = Scene.new()
+    scene.physics = false            // pure top-down: no gravity at all
+    scene.setCamera(0, 0)
+end
+
+func InitPools()
+    var i = 0
+    while (i < MAX_BUNNIES)
+        bunnies.append(Bunny())
+        drawOrder.append(0)
+        i++
+    end
+    i = 0
+    while (i < MAX_BOMBS)
+        bombs.append(Bomb())
+        i++
+    end
+    i = 0
+    while (i < MAX_BOOMS)
+        booms.append(Boom())
+        i++
+    end
+    i = 0
+    while (i < MAX_ITEMS)
+        drops.append(Drop())
+        i++
+    end
+    i = 0
+    while (i < MAX_CRATERS)
+        craters.append(Crater())
+        i++
+    end
+end
+
+// Color of the scorched earth depending on the terrain. On the green meadow it's light
+// dirt; on the dirt of round 2 it has to be DARKER than the ground or
+// the mark can't be seen, which is the whole point of having it.
+func CraterColorOf(n)
+    if (n <= 1) then return 0xDB9255 end
+    if (n == 2) then return 0x924900 end
+    if (n == 3) then return 0x494955 end
+    if (n == 4) then return 0x0049AA end
+    return 0x6D00AA
+end
+
+// Shade of the pit WALL, a couple of steps below the dirt.
+// Without it, the crater is a flat patch of color stuck to the ground; with it
+// peeking out from the bottom edge, it reads as a depression.
+func CraterDarkOf(n)
+    if (n <= 1) then return 0x924900 end
+    if (n == 2) then return 0x6D2400 end
+    if (n == 3) then return 0x242455 end
+    if (n == 4) then return 0x002455 end
+    return 0x490055
+end
+
+func CraterCount()
+    var n = 0
+    var i = 0
+    while (i < MAX_CRATERS)
+        if (craters[i].alive) then n++ end
+        i++
+    end
+    return n
+end
+
+func AddCrater(px, py)
+    var c = craters[craterNext]
+    craterNext = (craterNext + 1) mod MAX_CRATERS
+    c.alive = true
+    c.x = px
+    c.y = py
+    c.r = random(11, 17) * 1.0
+    c.ax = random(-7, -3) * 1.0
+    c.ay = random(-2, 3) * 1.0
+    c.bx = random(3, 8) * 1.0
+    c.by = random(-3, 2) * 1.0
+end
+
+// =================================================================
+// Setting up a round
+// =================================================================
+// One pen per round, indexed by number. It's clamped on both sides so
+// an out-of-range round doesn't go outside the array.
+func ArenaOf(n)
+    var k = n - 1
+    if (k < 0) then k = 0 end
+    if (k > LAST_ROUND - 1) then k = LAST_ROUND - 1 end
+    return arenas[k]
+end
+
+// How many rivals come out. The arcade starts with a full pen and goes up from there.
+// The cap is MAX_BUNNIES - 1: the white bunny takes the first slot.
+func RivalsOf(n)
+    if (n <= 1) then return 4 end
+    if (n == 2) then return 5 end
+    if (n == 3) then return 6 end
+    return 7
+end
+
+func ResetBunny(b, kind, px, py, isPlayer)
+    b.kind = kind
+    b.alive = true
+    b.player = isPlayer
+    b.x = px
+    b.y = py
+    b.vx = 0.0
+    b.vy = 0.0
+    b.face = FACE_DOWN
+    b.aimX = 0.0
+    b.aimY = 1.0
+    b.flip = false
+    b.walkPhase = 0.0
+    b.carry = 0
+    b.carryNum = 0
+    b.carryArmed = false
+    b.carryMs = 0
+    b.bag = 1
+    b.speedLv = 0
+    b.throwLv = 0
+    b.chainLv = 0
+    b.suit = false
+    b.stunUntil = 0
+    b.throwUntil = 0
+    b.punchUntil = 0
+    b.punchReady = 0
+    b.charging = false
+    b.chargeFrom = 0
+    b.ducking = false
+    b.nextAt = 0
+    b.aiX = px
+    b.aiY = py
+    b.aiHold = 0
+    b.aiActAt = 0
+    b.aiDx = 0.0
+    b.aiDy = 0.0
+    b.aiTurnAt = 0
+    b.aiScanAt = 0
+    b.aiDanger = -1
+    b.aiFoe = -1
+    b.aiBomb = -1
+end
+
+func StartRound(now)
+    var i = 0
+    while (i < MAX_BUNNIES)
+        bunnies[i].alive = false
+        i++
+    end
+    i = 0
+    while (i < MAX_BOMBS)
+        bombs[i].alive = false
+        i++
+    end
+    i = 0
+    while (i < MAX_BOOMS)
+        booms[i].alive = false
+        i++
+    end
+    i = 0
+    while (i < MAX_ITEMS)
+        drops[i].alive = false
+        i++
+    end
+    i = 0
+    while (i < MAX_CRATERS)
+        craters[i].alive = false
+        i++
+    end
+    craterNext = 0
+    craterColor = CraterColorOf(roundNo)
+    craterDark = CraterDarkOf(roundNo)
+    chainCount = 0
+
+    scene.setGridMap(ArenaOf(roundNo))
+
+    ResetBunny(bunnies[0], B_WHITE, SCREEN_W / 2, FIELD_BOTTOM - 24, true)
+
+    // The rivals spawn spread around the edge of the pen. The color
+    // cycle is fixed so the round is always the same: a
+    // random distribution makes one game easy and the next one
+    // impossible without anyone knowing why.
+    var kinds = [B_RED, B_BLUE, B_YELLOW, B_GREEN]
+    rivalsLeft = RivalsOf(roundNo)
+    i = 0
+    while (i < rivalsLeft)
+        var ang = 6.2831853 * i / rivalsLeft
+        var px = SCREEN_W / 2 + Math.cos(ang) * 132.0
+        var py = (FIELD_TOP + FIELD_BOTTOM) / 2 + Math.sin(ang) * 84.0
+        ResetBunny(bunnies[i + 1], kinds[i mod 4],
+                   Clamp(px, FIELD_LEFT, FIELD_RIGHT),
+                   Clamp(py, FIELD_TOP, FIELD_BOTTOM), false)
+        i++
+    end
+
+    // The pen starts already seeded: with no bombs on the ground, in the
+    // first seconds there's nothing to do.
+    i = 0
+    while (i < FIELD_BOMBS)
+        SpawnFieldBomb()
+        i++
+    end
+
+    roundStartAt = now
+    earlyBooms = 0
+    if (DEBUG) then
+        println(">> round ", roundNo.toString(), " seeded: b0=(",
+                Math.floor(bombs[0].x).toString(), ",",
+                Math.floor(bombs[0].y).toString(), ") b1=(",
+                Math.floor(bombs[1].x).toString(), ",",
+                Math.floor(bombs[1].y).toString(), ") b2=(",
+                Math.floor(bombs[2].x).toString(), ",",
+                Math.floor(bombs[2].y).toString(), ")")
+    end
+
+    timeLeft = ROUND_MS
+    nextItemAt = now + ITEM_EVERY_MS
+    nextBombAt = now + RESTOCK_MS
+    respawnAt = 0
+    SfxWhistle()
+end
+
+// =================================================================
+// Bombs
+// =================================================================
+func FreeBomb()
+    var i = 0
+    while (i < MAX_BOMBS)
+        if (bombs[i].alive == false) then return i end
+        i++
+    end
+    return -1
+end
+
+// Drops a bomb at a free spot on the field.
+//
+// The minimum spacing is NOT for looks: without it the 16 starting bombs
+// land wherever they land and a few pile up, and a heap of four bombs
+// touching each other blows up entirely from a single throw. At 22 px they are still
+// inside the chain radius (26) --chains are preserved-- but there are no
+// piles anymore.
+const BOMB_GAP = 22.0
+
+func SpawnFieldBomb()
+    var gap2 = BOMB_GAP * BOMB_GAP
+    var bx = 0.0
+    var by = 0.0
+    var tries = 0
+    var okPos = false
+    while (tries < 12 and okPos == false)
+        bx = random(FIELD_LEFT + 8, FIELD_RIGHT - 8)
+        by = random(FIELD_TOP + 8, FIELD_BOTTOM - 8)
+        okPos = true
+        var i = 0
+        while (i < MAX_BOMBS)
+            if (bombs[i].alive and bombs[i].flying == false) then
+                if (Dist2(bx, by, bombs[i].x, bombs[i].y) < gap2) then
+                    okPos = false
+                    i = MAX_BOMBS
+                end
+            end
+            i++
+        end
+        tries++
+    end
+    return DropBomb(bx, by)
+end
+
+func DropBomb(px, py)
+    var i = FreeBomb()
+    if (i < 0) then return -1 end
+    var b = bombs[i]
+    b.alive = true
+    b.x = px
+    b.y = py
+    b.z = 0.0
+    b.vx = 0.0
+    b.vy = 0.0
+    b.vz = 0.0
+    b.num = random(BOMB_MIN, BOMB_MAX)
+    b.fuseMs = 0
+    b.armed = false
+    b.flying = false
+    b.owner = -1
+    b.chainAt = 0
+    return i
+end
+
+func GroundBombs()
+    var n = 0
+    var i = 0
+    while (i < MAX_BOMBS)
+        if (bombs[i].alive and bombs[i].flying == false) then n++ end
+        i++
+    end
+    return n
+end
+
+// Bombs that EXIST: on the ground, in the air and in someone's hands.
+//
+// The restocker has to look at this and not just the ground ones. With the ground ones
+// the count goes off by itself: when one is picked up, its object is deactivated and
+// stops being counted, the referee thinks one is missing and drops another; when the picked-up one is
+// thrown and lands, the field ends up with one too many. Multiplied by six
+// bunnies that are almost always carrying one, the pen ended up with 20-22 bombs
+// where there should have been 16 -- right at the start of the round, which is when
+// everyone picks up at the same time.
+func BombsInPlay()
+    var n = 0
+    var i = 0
+    while (i < MAX_BOMBS)
+        if (bombs[i].alive) then n++ end
+        i++
+    end
+    i = 0
+    while (i < MAX_BUNNIES)
+        if (bunnies[i].alive) then n = n + bunnies[i].carry end
+        i++
+    end
+    return n
+end
+
+func FreeBoom()
+    var i = 0
+    while (i < MAX_BOOMS)
+        if (booms[i].alive == false) then return i end
+        i++
+    end
+    return -1
+end
+
+func SpawnBoom(px, py, now)
+    var i = FreeBoom()
+    if (i < 0) then return end
+    booms[i].alive = true
+    booms[i].x = px
+    booms[i].y = py
+    booms[i].bornAt = now
+end
+
+// A bunny hit by the blast. The critter suit wears off and saves
+// you once, just like in the arcade.
+func BlastBunny(idx, now)
+    var b = bunnies[idx]
+    if (b.alive == false) then return end
+    if (b.suit) then
+        b.suit = false
+        b.stunUntil = now + PUNCH_STUN_MS
+        SfxStun()
+        return
+    end
+    b.alive = false
+    SfxDie()
+    // Whatever it was carrying falls to the ground, unarmed: otherwise,
+    // killing someone loaded leaves the field without bombs.
+    var n = 0
+    while (n < b.carry)
+        DropBomb(Clamp(b.x + random(-14, 14), FIELD_LEFT, FIELD_RIGHT),
+                 Clamp(b.y + random(-10, 10), FIELD_TOP, FIELD_BOTTOM))
+        n++
+    end
+    b.carry = 0
+    if (b.player) then
+        lives--
+        respawnAt = now + RESPAWN_MS
+    else
+        rivalsLeft--
+        score = score + 300 + roundNo * 100
+    end
+end
+
+func Explode(idx, now)
+    var b = bombs[idx]
+    if (b.alive == false) then return end
+    b.alive = false
+    SpawnBoom(b.x, b.y, now)
+    AddCrater(b.x, b.y)
+    SfxBoom()
+    if (now - roundStartAt < 2000) then earlyBooms++ end
+
+    // Chain radius of whoever threw it: the star enlarges the radius
+    // with which YOUR bomb ignites the others, not the radius at which
+    // you get killed.
+    var chain = CHAIN_R
+    if (b.owner >= 0) then
+        if (bunnies[b.owner].alive) then
+            chain = CHAIN_R + bunnies[b.owner].chainLv * CHAIN_STEP
+        end
+    end
+
+    var blast2 = BLAST_R * BLAST_R
+    var chain2 = chain * chain
+    var i = 0
+    while (i < MAX_BUNNIES)
+        if (bunnies[i].alive) then
+            if (Dist2(bunnies[i].x, bunnies[i].y - 8, b.x, b.y) < blast2) then
+                BlastBunny(i, now)
+            end
+        end
+        i++
+    end
+
+    i = 0
+    while (i < MAX_BOMBS)
+        var o = bombs[i]
+        if (o.alive and i != idx and o.chainAt == 0) then
+            if (Dist2(o.x, o.y, b.x, b.y) < chain2) then
+                o.armed = true
+                o.chainAt = now + CHAIN_DELAY_MS
+            end
+        end
+        i++
+    end
+end
+
+func UpdateBombs(now, dt)
+    var i = 0
+    while (i < MAX_BOMBS)
+        var b = bombs[i]
+        if (b.alive) then
+            if (b.chainAt > 0 and now >= b.chainAt) then
+                chainCount++
+                Explode(i, now)
+            else
+                if (b.flying) then
+                    b.x = b.x + b.vx * dt
+                    b.y = b.y + b.vy * dt
+                    b.vz = b.vz - GRAVITY_Z * dt
+                    b.z = b.z + b.vz * dt
+
+                    // Bounce off the edges: in the arcade a badly thrown
+                    // bomb comes back at you, and that's half the fun.
+                    if (b.x < FIELD_LEFT) then
+                        b.x = FIELD_LEFT
+                        b.vx = -b.vx
+                        SfxBounce()
+                    elsif (b.x > FIELD_RIGHT) then
+                        b.x = FIELD_RIGHT
+                        b.vx = -b.vx
+                        SfxBounce()
+                    end
+                    if (b.y < FIELD_TOP) then
+                        b.y = FIELD_TOP
+                        b.vy = -b.vy
+                        SfxBounce()
+                    elsif (b.y > FIELD_BOTTOM) then
+                        b.y = FIELD_BOTTOM
+                        b.vy = -b.vy
+                        SfxBounce()
+                    end
+
+                    // Direct hit: only counts at body
+                    // height. A bomb that flies over the
+                    // head doesn't hit, and that's why ducking works.
+                    if (b.z > 2.0 and b.z < 22.0) then
+                        var j = 0
+                        while (j < MAX_BUNNIES)
+                            var t = bunnies[j]
+                            if (t.alive and j != b.owner and t.ducking == false) then
+                                if (Dist2(t.x, t.y - 10, b.x, b.y) < 196.0) then
+                                    Explode(i, now)
+                                    j = MAX_BUNNIES
+                                end
+                            end
+                            j++
+                        end
+                    end
+
+                    if (b.alive and b.z <= 0.0) then
+                        b.z = 0.0
+                        b.flying = false
+                        b.vx = 0.0
+                        b.vy = 0.0
+                        b.vz = 0.0
+                    end
+                end
+
+                // The countdown runs whether it's armed on the ground or in
+                // the air: once lit it never stops.
+                if (b.alive and b.armed) then
+                    b.fuseMs = b.fuseMs + dt * 1000.0
+                    while (b.fuseMs >= 1000.0)
+                        b.fuseMs = b.fuseMs - 1000.0
+                        b.num--
+                        // A single warning per bomb, when CROSSING the threshold. If
+                        // it sounded every second, with fifteen bombs counting
+                        // it would be a continuous beep.
+                        if (b.num == BOMB_WARN) then SfxWarn() end
+                    end
+                    if (b.num <= 0) then Explode(i, now) end
+                end
+            end
+        end
+        i++
+    end
+end
+
+// The bomb carried in hand counts down too.
+//
+// When picked up its object is deactivated and no longer goes through UpdateBombs, so
+// its countdown used to freeze: you picked up an armed bomb and its
+// clock stopped while you carried it. It went unnoticed because until now an
+// armed bomb was drawn the same as an unlit one; with the lit fuse
+// there would be a burning fuse over a number that never goes down.
+//
+// If it reaches zero it blows up in your hands, which is the price of playing
+// hot potato. It's materialized as a real bomb so it blows up the
+// same way as the others -- same blast, same chains, same crater.
+func UpdateCarried(now, dt)
+    var i = 0
+    while (i < MAX_BUNNIES)
+        var b = bunnies[i]
+        if (b.alive and b.carry > 0 and b.carryArmed) then
+            b.carryMs = b.carryMs + dt * 1000.0
+            while (b.carryMs >= 1000.0)
+                b.carryMs = b.carryMs - 1000.0
+                b.carryNum--
+            end
+            if (b.carryNum <= 0) then
+                var k = FreeBomb()
+                if (k >= 0) then
+                    var o = bombs[k]
+                    o.alive = true
+                    o.x = b.x
+                    o.y = b.y - 6.0
+                    o.z = 0.0
+                    o.vx = 0.0
+                    o.vy = 0.0
+                    o.vz = 0.0
+                    o.num = 0
+                    o.fuseMs = 0
+                    o.armed = true
+                    o.flying = false
+                    o.owner = i
+                    o.chainAt = 0
+                    b.carry--
+                    b.carryArmed = false
+                    b.carryMs = 0
+                    if (b.carry > 0) then
+                        b.carryNum = random(BOMB_MIN, BOMB_MAX)
+                    end
+                    Explode(k, now)
+                end
+            end
+        end
+        i++
+    end
+end
+
+// =================================================================
+// Items
+// =================================================================
+func SpawnDrop(now)
+    var i = 0
+    while (i < MAX_ITEMS)
+        if (drops[i].alive == false) then
+            drops[i].alive = true
+            drops[i].kind = random(0, IT_COUNT - 1)
+            drops[i].x = random(FIELD_LEFT + 12, FIELD_RIGHT - 12)
+            drops[i].y = random(FIELD_TOP + 12, FIELD_BOTTOM - 12)
+            drops[i].deadAt = now + ITEM_LIFE_MS
+            return
+        end
+        i++
+    end
+end
+
+func TakeItem(idx, kind, now)
+    var b = bunnies[idx]
+    if (kind == IT_TONIC) then
+        if (b.throwLv < THROW_MAX_LV) then b.throwLv++ end
+    elsif (kind == IT_RICE) then
+        if (b.speedLv < SPEED_MAX_LV) then b.speedLv++ end
+    elsif (kind == IT_GAS) then
+        // Puts EVERYONE to sleep except whoever picks it up. In the arcade it's the
+        // item that turns a lost round around.
+        var j = 0
+        while (j < MAX_BUNNIES)
+            if (j != idx and bunnies[j].alive) then
+                bunnies[j].stunUntil = now + GAS_MS
+            end
+            j++
+        end
+    elsif (kind == IT_STAR) then
+        if (b.chainLv < 3) then b.chainLv++ end
+    elsif (kind == IT_SUIT) then
+        b.suit = true
+    elsif (kind == IT_BAG) then
+        if (b.bag < 4) then b.bag++ end
+    elsif (kind == IT_CARROT) then
+        if (b.player) then score = score + 1000 end
+    elsif (kind == IT_DOLL) then
+        b.throwLv = THROW_MAX_LV
+        b.speedLv = SPEED_MAX_LV
+        b.chainLv = 3
+        b.bag = 4
+        b.suit = true
+    end
+    if (b.player) then score = score + 100 end
+    SfxItem()
+end
+
+func UpdateDrops(now)
+    var pick2 = PICK_R * PICK_R
+    var i = 0
+    while (i < MAX_ITEMS)
+        var d = drops[i]
+        if (d.alive) then
+            if (now >= d.deadAt) then
+                d.alive = false
+            else
+                var j = 0
+                while (j < MAX_BUNNIES)
+                    var b = bunnies[j]
+                    if (b.alive and Dist2(b.x, b.y - 6, d.x, d.y) < pick2) then
+                        TakeItem(j, d.kind, now)
+                        d.alive = false
+                        j = MAX_BUNNIES
+                    end
+                    j++
+                end
+            end
+        end
+        i++
+    end
+end
+
+// =================================================================
+// Bunnies
+// =================================================================
+func SpeedOf(b)
+    return SPEED_BASE + b.speedLv * SPEED_STEP
+end
+
+func TryPickup(idx, now)
+    var b = bunnies[idx]
+    if (b.carry >= b.bag) then return end
+    var pick2 = PICK_R * PICK_R
+    var i = 0
+    while (i < MAX_BOMBS)
+        var o = bombs[i]
+        if (o.alive and o.flying == false and o.chainAt == 0) then
+            if (Dist2(b.x, b.y - 6, o.x, o.y) < pick2) then
+                // It takes the top one: if it was already carrying one, the new one
+                // stacks and only the last one is shown (and counted).
+                b.carryNum = o.num
+                b.carryArmed = o.armed
+                b.carryMs = o.fuseMs
+                b.carry++
+                o.alive = false
+                SfxPick()
+                return
+            end
+        end
+        i++
+    end
+end
+
+func Throw(idx, now, charge)
+    var b = bunnies[idx]
+    if (b.carry <= 0) then return end
+    var i = FreeBomb()
+    if (i < 0) then return end
+
+    var o = bombs[i]
+    // The bomb goes in the LAST walking direction, out of eight, whether the bunny is
+    // walking or standing still.
+    //
+    // This used to look at the velocity and, if standing still, fall back to `face`, which
+    // only has three values because it's for choosing the drawing. And since the rivals
+    // stop to aim, it turned out they ALWAYS threw while standing: the whole game
+    // threw in four directions and not a single diagonal came out.
+    var dx = b.aimX
+    var dy = b.aimY
+    if (DEBUG) then
+        if (Math.abs(dx) > 0.3 and Math.abs(dy) > 0.3) then
+            dbgDiag++
+        else
+            dbgAxis++
+        end
+    end
+
+    var power = THROW_BASE + charge * THROW_CHARGE + b.throwLv * THROW_STEP
+    o.alive = true
+    o.x = b.x + dx * 10.0
+    o.y = b.y - 6.0 + dy * 6.0
+    o.z = 16.0
+    o.vx = dx * power
+    o.vy = dy * power
+    o.vz = THROW_VZ
+    o.num = b.carryNum
+    o.fuseMs = b.carryMs
+    o.armed = true                   // throwing is what lights it
+    o.flying = true
+    o.owner = idx
+    o.chainAt = 0
+
+    b.carry--
+    b.carryArmed = false
+    b.carryMs = 0
+    if (b.carry > 0) then
+        // What's left in the backpack comes out with no known number: a
+        // new one is painted on it, which is what the arcade does when pulling another
+        // bomb out of the sack.
+        b.carryNum = random(BOMB_MIN, BOMB_MAX)
+    end
+    b.throwUntil = now + 180
+    SfxThrow()
+end
+
+func Punch(idx, now)
+    var b = bunnies[idx]
+    if (now < b.punchReady) then return end
+    b.punchUntil = now + PUNCH_MS
+    b.punchReady = now + PUNCH_COOL_MS
+
+    // The punch reaches in the same direction the bomb would be thrown, out of eight
+    // like the bomb: it would be odd to aim diagonally to throw and
+    // straight to punch.
+    var reachX = b.x + b.aimX * 12.0
+    var reachY = b.y - 8 + b.aimY * 12.0
+
+    var punch2 = PUNCH_R * PUNCH_R
+    var i = 0
+    while (i < MAX_BUNNIES)
+        var t = bunnies[i]
+        if (i != idx and t.alive) then
+            if (Dist2(t.x, t.y - 8, reachX, reachY) < punch2) then
+                t.stunUntil = now + PUNCH_STUN_MS
+                SfxPunch()
+                if (b.player) then score = score + 50 end
+            end
+        end
+        i++
+    end
+end
+
+// A single movement path for the player and for the AI. Without this
+// the rivals would end up with their own physics and it would show.
+func MoveBunny(idx, it, now, dt)
+    var b = bunnies[idx]
+
+    if (now < b.stunUntil) then
+        b.vx = 0.0
+        b.vy = 0.0
+        b.charging = false
+        return
+    end
+
+    b.ducking = it.duck
+    if (b.ducking) then
+        b.vx = 0.0
+        b.vy = 0.0
+    else
+        var dx = it.dx
+        var dy = it.dy
+        if (dx != 0.0 and dy != 0.0) then
+            // Diagonal at the same speed as straight, or moving
+            // diagonally would be 1.41 times better and nobody would walk straight.
+            dx = dx * 0.7071
+            dy = dy * 0.7071
+        end
+        var sp = SpeedOf(b)
+        b.vx = dx * sp
+        b.vy = dy * sp
+        b.x = Clamp(b.x + b.vx * dt, FIELD_LEFT, FIELD_RIGHT)
+        b.y = Clamp(b.y + b.vy * dt, FIELD_TOP, FIELD_BOTTOM)
+
+        // Drawing direction: the VERTICAL wins. Diagonals are drawn
+        // facing front or back depending on whether they go up or down, and the side drawing is
+        // reserved for purely horizontal movement. Split of the eight
+        // directions: 3 front, 3 back, 2 side.
+        //
+        // The first version did the opposite -- diagonal = side -- and
+        // measured in game, the bunny was sideways 87 % of the
+        // time it was moving: front and back were never seen and
+        // everyone seemed to be walking sideways.
+        if (dy < 0.0) then
+            b.face = FACE_UP
+        elsif (dy > 0.0) then
+            b.face = FACE_DOWN
+        elsif (dx != 0.0) then
+            b.face = FACE_SIDE
+        end
+        if (dx < 0.0) then b.flip = true end
+        if (dx > 0.0) then b.flip = false end
+        if (dx != 0.0 or dy != 0.0) then
+            b.walkPhase = b.walkPhase + SpeedOf(b) * dt * 0.09
+            // After scaling, (dx, dy) is ALREADY a unit vector: straight
+            // it's 1 and diagonally 0.7071 on each axis. It's stored as is and
+            // it's what aims the throw even if the bunny stops afterwards.
+            b.aimX = dx
+            b.aimY = dy
+        end
+    end
+
+    TryPickup(idx, now)
+
+    // Throw charge: it builds up while the button is
+    // held and is released when you let go. That's what lets the distance
+    // be decided by the player and not by a constant.
+    if (it.hold) then
+        if (b.charging == false) then
+            b.charging = true
+            b.chargeFrom = now
+        end
+    elsif (b.charging) then
+        b.charging = false
+        var held = now - b.chargeFrom
+        if (held > CHARGE_MS) then held = CHARGE_MS end
+        if (b.carry > 0) then
+            Throw(idx, now, held * 1.0 / CHARGE_MS)
+        else
+            Punch(idx, now)
+        end
+    end
+end
+
+// =================================================================
+// Player input
+// =================================================================
+func ReadPlayer(it)
+    it.dx = 0.0
+    it.dy = 0.0
+    it.hold = false
+    it.duck = false
+    if (hasInput == false) then return end
+
+    if (Input.pressed(ACTION.LEFT)) then
+        it.dx = -1.0
+    elsif (Input.pressed(ACTION.RIGHT)) then
+        it.dx = 1.0
+    end
+    if (Input.pressed(ACTION.UP)) then
+        it.dy = -1.0
+    elsif (Input.pressed(ACTION.DOWN)) then
+        it.dy = 1.0
+    end
+    it.hold = Input.pressed(ACTION.THROW)
+    it.duck = Input.pressed(ACTION.DUCK)
+end
+
+// =================================================================
+// AI
+// =================================================================
+func NearestBomb(idx, onlyCold)
+    var b = bunnies[idx]
+    var best = -1
+    var bestD = 99999.0
+    var i = 0
+    while (i < MAX_BOMBS)
+        var o = bombs[i]
+        if (o.alive and o.flying == false) then
+            var take = true
+            if (onlyCold and o.armed) then take = false end
+            if (take) then
+                var d = Dist2(b.x, b.y, o.x, o.y)
+                if (d < bestD) then
+                    bestD = d
+                    best = i
+                end
+            end
+        end
+        i++
+    end
+    return best
+end
+
+func NearestFoe(idx)
+    var b = bunnies[idx]
+    var best = -1
+    var bestD = 99999.0
+    var i = 0
+    while (i < MAX_BUNNIES)
+        if (i != idx and bunnies[i].alive) then
+            var d = Dist2(b.x, b.y, bunnies[i].x, bunnies[i].y)
+            if (d < bestD) then
+                bestD = d
+                best = i
+            end
+        end
+        i++
+    end
+    return best
+end
+
+// The nearest armed bomb it should worry about, or -1.
+func Danger(idx)
+    var b = bunnies[idx]
+    var i = 0
+    while (i < MAX_BOMBS)
+        var o = bombs[i]
+        if (o.alive and o.armed and o.num <= 4) then
+            if (Dist2(b.x, b.y, o.x, o.y) < DANGER_R2) then return i end
+        end
+        i++
+    end
+    return -1
+end
+
+// The AI picks a direction out of EIGHT, like the joystick, and HOLDS it for a while.
+//
+// Without that "for a while" the decision is redone every frame, and when the angle to the
+// target is near the boundary between two sectors (23.6 degrees) the choice jumps
+// from one to the other on alternate frames: measured in game it gave peaks of 32
+// direction changes per second, which is exactly what a critter looks like
+// when it shakes instead of walking. A person doesn't wiggle the joystick sixty
+// times per second either.
+const AI_TURN_MS = 130
+
+// How often a rival redoes its scans (nearest bomb, nearest
+// rival, danger). See AiScan.
+const AI_SCAN_MS = 110
+// Danger radius squared: (BLAST_R + 22)^2 with BLAST_R = 18.
+const DANGER_R2 = 1600.0
+
+func Steer(it, b, tx, ty, away, now)
+    if (now < b.aiTurnAt) then
+        it.dx = b.aiDx
+        it.dy = b.aiDy
+        return
+    end
+
+    var dx = tx - b.x
+    var dy = ty - b.y
+    var n = Math.sqrt(dx * dx + dy * dy)
+    if (n < 1.0) then return end
+    dx = dx / n
+    dy = dy / n
+    if (away) then
+        dx = -dx
+        dy = -dy
+    end
+    // 0.3827 = sin(22.5 degrees), the exact boundary between a straight sector and a
+    // diagonal sector when the circle is split into eight.
+    if (dx > 0.3827) then it.dx = 1.0 elsif (dx < -0.3827) then it.dx = -1.0 end
+    if (dy > 0.3827) then it.dy = 1.0 elsif (dy < -0.3827) then it.dy = -1.0 end
+
+    b.aiDx = it.dx
+    b.aiDy = it.dy
+    b.aiTurnAt = now + AI_TURN_MS
+end
+
+// The AI presses the button just like a person: it holds it for a while
+// (that's the charge) and RELEASES it, and it's on release that MoveBunny
+// throws or punches. If Throw() were called directly instead,
+// the rivals would always throw the same distance and there would be no way
+// to give them the same charge bar as the player.
+func AiPress(b, now, minMs, maxMs)
+    if (b.aiHold > 0) then return end
+    if (now < b.aiActAt) then return end
+    b.aiHold = now + random(minMs, maxMs)
+end
+
+func AiHolding(b, it, now)
+    if (b.aiHold == 0) then return end
+    if (now < b.aiHold) then
+        it.hold = true
+    else
+        b.aiHold = 0
+        b.aiActAt = now + random(900, 1900)
+    end
+end
+
+// --- looking and acting are separate -----------------------------
+// The AI's three scans (danger, nearest bomb, nearest rival)
+// go through ALL the bomb and bunny slots. Doing them every frame and
+// for each rival came to ~620 distance comparisons per frame just to
+// decide which way someone walks.
+//
+// So the scan is done every AI_SCAN_MS and it stores WHO to look at; the
+// acting --heading and button-- still runs every frame, because the
+// exact instant the button is released is what sets the distance of the
+// throw, and there a delay really does show.
+//
+// The next scan gets a random offset so the seven rivals don't
+// land on the same frame: otherwise a spread-out cost turns into a
+// periodic spike, which looks worse than the constant cost.
+func AiScan(idx, now)
+    var b = bunnies[idx]
+    if (DEBUG) then dbgScans++ end
+    b.aiScanAt = now + random(AI_SCAN_MS, AI_SCAN_MS + 40)
+
+    // Fleeing from what's about to blow up overrides everything else, except for the
+    // red one, which doesn't have that instinct and so dies on its own.
+    b.aiDanger = -1
+    if (b.kind != B_RED) then b.aiDanger = Danger(idx) end
+
+    b.aiFoe = NearestFoe(idx)
+
+    // Green and blue only pick up unlit ones; red and yellow
+    // grab whatever they step on.
+    b.aiBomb = -1
+    if (b.carry <= 0) then
+        var cold = (b.kind == B_GREEN) or (b.kind == B_BLUE)
+        b.aiBomb = NearestBomb(idx, cold)
+    end
+end
+
+func ThinkAI(idx, it, now)
+    var b = bunnies[idx]
+
+    // The scan is triggered HERE and not in the caller. When it was outside, the
+    // rival loop did it and the attract-mode white bunny --which is
+    // driven along another path-- never got scanned: no target, and
+    // as soon as it picked up a bomb the "nobody to throw at" branch exited without
+    // ordering any movement and it stood still forever. Moved inside, there's no
+    // way to call ThinkAI and forget about it.
+    if (now >= b.aiScanAt) then AiScan(idx, now) end
+
+    it.dx = 0.0
+    it.dy = 0.0
+    it.hold = false
+    it.duck = false
+
+    // The targets come from the last scan, so we have to check that
+    // they still exist: between scans a bomb may have
+    // blown up and a rival may have died.
+    var dg = b.aiDanger
+    if (dg >= 0) then
+        if (bombs[dg].alive == false) then dg = -1 end
+    end
+    if (dg >= 0) then
+        Steer(it, b, bombs[dg].x, bombs[dg].y, true, now)
+        AiHolding(b, it, now)
+        return
+    end
+
+    var foe = b.aiFoe
+    if (foe >= 0) then
+        if (bunnies[foe].alive == false) then foe = -1 end
+    end
+
+    if (b.carry <= 0) then
+        var bi = b.aiBomb
+        if (bi >= 0) then
+            if (bombs[bi].alive == false or bombs[bi].flying) then bi = -1 end
+        end
+        if (bi >= 0) then
+            Steer(it, b, bombs[bi].x, bombs[bi].y, false, now)
+        else
+            // With nothing to pick up, wander around instead of standing
+            // still: a motionless rival reads as if the game had
+            // frozen.
+            if (now >= b.nextAt) then
+                b.nextAt = now + random(600, 1500)
+                b.aiX = random(FIELD_LEFT + 20, FIELD_RIGHT - 20)
+                b.aiY = random(FIELD_TOP + 20, FIELD_BOTTOM - 20)
+            end
+            Steer(it, b, b.aiX, b.aiY, false, now)
+        end
+
+        // No bomb but someone right next to it: punch. A short tap,
+        // since charging is useless here.
+        if (foe >= 0) then
+            if (Dist2(b.x, b.y, bunnies[foe].x, bunnies[foe].y) < 676.0) then
+                AiPress(b, now, 60, 110)
+            end
+        end
+        AiHolding(b, it, now)
+        return
+    end
+
+    // With a bomb: find someone to give it to. Each color has its own throwing
+    // distance, and that distance is almost all of its personality.
+    if (foe < 0) then
+        AiHolding(b, it, now)
+        return
+    end
+    var d = Dist(b.x, b.y, bunnies[foe].x, bunnies[foe].y)
+
+    var want = 90.0
+    var flee = false
+    if (b.kind == B_RED) then
+        want = 55.0                  // gets right in your face
+    elsif (b.kind == B_BLUE) then
+        // Its distance has to fit within the range of a fully charged
+        // throw (156 px) or it spends the round throwing short.
+        want = 130.0                 // throws from afar and backs off
+        flee = d < 95.0
+    elsif (b.kind == B_YELLOW) then
+        want = 120.0                 // neither approaches nor retreats, does its own thing
+    end
+
+    if (b.aiHold > 0) then
+        // Aiming: it stands still to throw. This IS a legitimate stop, and
+        // it lasts as long as the charge (90-520 ms).
+    elsif (flee) then
+        Steer(it, b, bunnies[foe].x, bunnies[foe].y, true, now)
+    elsif (d > want) then
+        Steer(it, b, bunnies[foe].x, bunnies[foe].y, false, now)
+    else
+        // It's already at the distance it wanted and isn't aiming: CIRCLE the
+        // rival instead of standing still.
+        //
+        // There used to be no branch here, and that gap is what made the
+        // movement not flow: since the cooldown between throws
+        // reaches 1.9 s, the bunny picked up the bomb, got within range and
+        // stood there dumbfounded for almost two seconds before doing anything again.
+        // Measured: half the frames had the rivals standing still.
+        var px = -(bunnies[foe].y - b.y)
+        var py = bunnies[foe].x - b.x
+        // Some circle one way and others the opposite way; if they all turned
+        // the same way they'd move in formation and it would stand out more than standing still.
+        if ((idx mod 2) == 0) then
+            px = -px
+            py = -py
+        end
+        Steer(it, b, b.x + px, b.y + py, false, now)
+    end
+
+    // In range: press. The farther away it is, the longer it holds it, which
+    // is exactly what the player would do.
+    if (d <= want + 30.0) then
+        if (d > 110.0) then
+            AiPress(b, now, 380, CHARGE_MS)
+        else
+            AiPress(b, now, 90, 320)
+        end
+    end
+    AiHolding(b, it, now)
+end
+
+// =================================================================
+// Game
+// =================================================================
+func UpdatePlay(now, dt)
+    // Player respawn after losing a life.
+    if (bunnies[0].alive == false and respawnAt > 0 and now >= respawnAt) then
+        if (lives > 0) then
+            ResetBunny(bunnies[0], B_WHITE, SCREEN_W / 2, FIELD_BOTTOM - 24, true)
+            respawnAt = 0
+        else
+            gameState = ST_GAMEOVER
+            stateAt = now
+            if (score > hiScore) then hiScore = score end
+            return
+        end
+    end
+
+    if (demoMode) then
+        if (bunnies[0].alive) then ThinkAI(0, intent, now) end
+    else
+        ReadPlayer(intent)
+    end
+    if (bunnies[0].alive) then MoveBunny(0, intent, now, dt) end
+
+    var i = 1
+    while (i < MAX_BUNNIES)
+        if (bunnies[i].alive) then
+            ThinkAI(i, aiIntent, now)
+            MoveBunny(i, aiIntent, now, dt)
+        end
+        i++
+    end
+
+    UpdateBombs(now, dt)
+    UpdateCarried(now, dt)
+    UpdateDrops(now)
+
+    i = 0
+    while (i < MAX_BOOMS)
+        if (booms[i].alive and now - booms[i].bornAt > BOOM_MS) then
+            booms[i].alive = false
+        end
+        i++
+    end
+
+    // The referee: it only steps in when the pen is running dry, not every
+    // time one blows up. In the arcade it's a pig with a whistle; here,
+    // for now, they just fall from the sky.
+    if (now >= nextBombAt) then
+        nextBombAt = now + RESTOCK_MS
+        if (GroundBombs() < MIN_GROUND and BombsInPlay() < MAX_IN_PLAY) then
+            SpawnFieldBomb()
+        end
+    end
+
+    if (now >= nextItemAt) then
+        nextItemAt = now + ITEM_EVERY_MS
+        SpawnDrop(now)
+    end
+
+    if (DEBUG) then
+        var k = 1
+        while (k < MAX_BUNNIES)
+            if (bunnies[k].alive) then
+                if (bunnies[k].vx == 0.0 and bunnies[k].vy == 0.0) then
+                    dbgStill++
+                else
+                    dbgMove++
+                end
+            end
+            k++
+        end
+    end
+
+    if (DEBUG and now >= dbgAt) then
+        dbgAt = now + 1000
+        var pct = 0
+        if (dbgMove + dbgStill > 0) then
+            pct = Math.floor(dbgStill * 100 / (dbgMove + dbgStill))
+        end
+        println("t=", now.toString(), " round=", roundNo.toString(),
+                " rivals=", rivalsLeft.toString(),
+                " ground=", GroundBombs().toString(),
+                " craters=", CraterCount().toString(),
+                " | fps=", dbgFrames.toString(),
+                " scans/s=", dbgScans.toString())
+        dbgFrames = 0
+        dbgScans = 0
+        dbgMove = 0
+        dbgStill = 0
+    end
+
+    timeLeft = timeLeft - dt * 1000.0
+    if (timeLeft <= 0.0) then
+        timeLeft = 0.0
+        // Time's up: it costs a life, like in the arcade. The
+        // condition checks it's still alive so this runs ONCE: without
+        // that, with timeLeft already at zero the block would repeat every frame
+        // and with no lives left the game stayed in ST_PLAY
+        // forever.
+        if (bunnies[0].alive) then
+            BlastBunny(0, now)
+            if (lives > 0) then
+                gameState = ST_READY
+                stateAt = now
+            end
+        end
+    end
+
+    if (rivalsLeft <= 0) then
+        // The score has to stay an integer: Digit() breaks it down
+        // with mod 10 and with decimals impossible digits would come out.
+        score = score + 1000 + Math.floor(timeLeft / 100)
+        gameState = ST_CLEAR
+        stateAt = now
+        if (score > hiScore) then hiScore = score end
+    end
+end
+
+// =================================================================
+// Drawing
+// =================================================================
+func FrameOf(b, now)
+    if (now < b.stunUntil) then return F_STUN end
+    if (now < b.punchUntil) then return F_PUNCH end
+    if (now < b.throwUntil) then
+        return F_THROW + b.face
+    end
+    if (b.carry > 0) then
+        return F_CARRY + b.face
+    end
+    // Four-beat cycle with three drawings: 0,1,0,2. With just 0,1,2
+    // the gait looks like a limp because the rest pose comes up only once every three.
+    var step = b.walkPhase mod 4
+    var base = F_WALK + b.face * 3
+    if (step < 1) then return base end
+    if (step < 2) then return base + 1 end
+    if (step < 3) then return base end
+    return base + 2
+end
+
+// Medium gray, not almost black: draw.ellipse anchors at the CENTER, so the
+// shadow goes right where the feet are. A big dark shadow, besides,
+// weighs more than the critter itself and pulls the eye.
+//
+// The gray is (109,109,85) because in RGB332 the only exact neutral grays
+// are black and white: any other gets quantized when drawn, so it's
+// better to pick one that already lands on the grid.
+func Shadow(px, py, rx)
+    draw.color = 0x6D6D55
+    draw.ellipse(px, py, rx, rx * 0.4, true)
+end
+
+func DrawField()
+    draw.scene(scene)
+end
+
+// The dirt marks go after the ground and before everything else: they are
+// part of the terrain, not objects.
+// The pit is drawn in TWO passes: first the whole silhouette in the dark
+// shade, shifted 2 px UP, and on top the same silhouette in dirt
+// without the shift. What peeks out at the top edge is the inner wall of the
+// pit.
+//
+// The direction of the shift is what decides whether it reads as a depression or
+// as a bump, and it's the opposite of what it seems: an object that STICKS OUT has
+// its shadow BELOW, so dark at the bottom draws a mound. A pit
+// shows its wall at the TOP, which is the side facing the viewer. The
+// first attempt had it backwards and the craters looked like sweet potatoes.
+//
+// The two passes are SEPARATE (all the dark ones and then all the light ones)
+// and not crater by crater: if they alternated, one crater's wall would be drawn
+// over the neighbor's dirt where they overlap, and dark seams would show up
+// through the middle of the hollow.
+func DrawCraters()
+    // The dark pass uses ONE single wide ellipse, not the three of the
+    // outline: of the wall only the top strip shows, so replicating
+    // the three lobes meant paying triple for an edge that ends up
+    // covered anyway. With this the crater goes from six ellipses to four.
+    draw.color = craterDark
+    var i = 0
+    while (i < MAX_CRATERS)
+        var c = craters[i]
+        if (c.alive) then
+            draw.ellipse(c.x, c.y - 2, c.r * 1.15, c.r * 0.46, true)
+        end
+        i++
+    end
+
+    draw.color = craterColor
+    i = 0
+    while (i < MAX_CRATERS)
+        var c = craters[i]
+        if (c.alive) then
+            draw.ellipse(c.x, c.y, c.r, c.r * 0.42, true)
+            draw.ellipse(c.x + c.ax, c.y + c.ay, c.r * 0.62, c.r * 0.3, true)
+            draw.ellipse(c.x + c.bx, c.y + c.by, c.r * 0.55, c.r * 0.26, true)
+        end
+        i++
+    end
+end
+
+func DrawDrops()
+    var i = 0
+    while (i < MAX_ITEMS)
+        var d = drops[i]
+        if (d.alive) then
+            Shadow(d.x, d.y + 4, 6.0)
+            DrawSpr(sprItems, d.kind, d.x, d.y - 4, false)
+        end
+        i++
+    end
+end
+
+func DrawGroundBombs(now)
+    var i = 0
+    while (i < MAX_BOMBS)
+        var b = bombs[i]
+        if (b.alive and b.flying == false) then
+            Shadow(b.x, b.y + 2, 7.0)
+            DrawBomb(b, now)
+        end
+        i++
+    end
+end
+
+func DrawFlyingBombs(now)
+    var i = 0
+    while (i < MAX_BOMBS)
+        var b = bombs[i]
+        if (b.alive and b.flying) then
+            Shadow(b.x, b.y + 2, 5.0)
+            DrawBomb(b, now)
+        end
+        i++
+    end
+end
+
+// Red is NOT the "armed" state: a thrown bomb still looks BLACK
+// while it has more than BOMB_WARN seconds left, just like one lying on the
+// ground. Only when it reaches the short countdown does it start FLASHING between red and
+// black; it doesn't stay solid red.
+// Which drawing a bomb gets depending on its state. It's separate because both
+// the ones on the field and the one a bunny carries in hand need it, and
+// having it in two places was asking for them to drift apart.
+func BombFrame(armed, num, now)
+    if (armed == false) then return FB_OFF end
+
+    // Armed: the spark flickers from the very first second. That lit fuse
+    // is the ONLY thing that gives away a bomb counting down, because the body
+    // stays black until the final stretch.
+    var frame = FB_LIT
+    if ((now mod (FUSE_FLICK_MS * 2)) < FUSE_FLICK_MS) then frame = FB_LIT2 end
+
+    // And in the last seconds the body also alternates red and black. The
+    // flashing goes between red and BLACK-WITH-FUSE, never with the unlit frame:
+    // otherwise the bomb would seem to go out now and then right when it's most
+    // dangerous.
+    if (num <= BOMB_WARN) then
+        if ((now mod (BOMB_RED_MS + BOMB_BLACK_MS)) < BOMB_RED_MS) then
+            frame = FB_HOT
+        end
+    end
+    return frame
+end
+
+func DrawBomb(b, now)
+    // The ball takes rows 4..14 of the 16 px sprite, so with the center
+    // at b.y-6 the bottom of the bomb rests on b.y, which is its ground point.
+    DrawSpr(sprBomb, BombFrame(b.armed, b.num, now), b.x, b.y - 6 - b.z, false)
+    DrawBombNumber(b.x, b.y - 3 - b.z, b.num)
+end
+
+// Bunnies are drawn from top to bottom so the one in front covers the one
+// behind. There are eight: a selection sort is more than enough.
+//
+// The order list is global and reused. With `var order = []` inside
+// it was eight new slots every frame, and on the board the garbage
+// collector ends up paying for that.
+func DrawBunnies(now)
+    var n = 0
+    var i = 0
+    while (i < MAX_BUNNIES)
+        if (bunnies[i].alive) then
+            drawOrder[n] = i
+            n++
+        end
+        i++
+    end
+
+    var a = 0
+    while (a < n)
+        var bmin = a
+        var c = a + 1
+        while (c < n)
+            if (bunnies[drawOrder[c]].y < bunnies[drawOrder[bmin]].y) then bmin = c end
+            c++
+        end
+        var tmp = drawOrder[a]
+        drawOrder[a] = drawOrder[bmin]
+        drawOrder[bmin] = tmp
+        a++
+    end
+
+    a = 0
+    while (a < n)
+        var b = bunnies[drawOrder[a]]
+        Shadow(b.x, b.y + 1, 8.0)
+        var cy = b.y - BUNNY_CY
+        if (b.ducking) then cy = cy + 4 end
+        DrawSpr(sprBunny[b.kind], FrameOf(b, now), b.x, cy, b.flip)
+
+        // The bomb it carries is drawn ON TOP of the body, at chest
+        // height, not floating over the head. Measured on a screenshot of the
+        // original: the ball starts at half the pig's height and its bottom reaches
+        // almost to the feet, covering its belly and the lower part of the face.
+        // The character sprite doesn't have it drawn in; it's a separate sprite,
+        // like the rest of the objects.
+        if (b.carry > 0) then
+            var bz = 0
+            if (b.charging) then bz = 2 end
+            // The bomb is carried IN FRONT, offset in the walking direction:
+            // walking sideways it covers the edge of the body, and diagonally it shifts
+            // slightly toward that diagonal.
+            //
+            // It comes from the walking vector (already a unit vector) and not from a case
+            // per direction: that way all eight come out by themselves and the diagonals end up
+            // at 0.7071 of the straight offset, which is exactly that "slightly"
+            // seen in the original.
+            //
+            // The vertical offset is smaller than the horizontal one on
+            // purpose: the bunny is 24 px tall but its useful body is
+            // 8, so a large vertical offset goes off the critter.
+            var bx = b.x + b.aimX * 8.0
+            var by = cy + 3 - bz + b.aimY * 3.0
+            DrawSpr(sprBomb, BombFrame(b.carryArmed, b.carryNum, now), bx, by, false)
+            DrawBombNumber(bx, by + 3, b.carryNum)
+        end
+        a++
+    end
+end
+
+func DrawBooms(now)
+    var i = 0
+    while (i < MAX_BOOMS)
+        var b = booms[i]
+        if (b.alive) then
+            var t = Math.floor((now - b.bornAt) * 4 / BOOM_MS)
+            if (t > 3) then t = 3 end
+            DrawSpr(sprBoom, t, b.x, b.y - 4, false)
+        end
+        i++
+    end
+end
+
+// The scoreboard is drawn ON TOP of the field, with no strip of its own, like the
+// arcade. The labels come from draw.text (about 9 px per character) and the
+// digits from the sprite font (exactly 8 px); the two grids don't match,
+// so the positions were measured on a screenshot, not calculated.
+// The labels are drawn as a SPRITE, not with draw.text.
+//
+// draw.text rasterizes the TTF font every frame. Measured in game: the
+// five text calls that used to be here cost 3.4 ms of the 4.8 the
+// frame took -- more than the ground, the bombs, the bunnies and the AI combined.
+// Removing them took it from 207 to 697 frames per second.
+//
+// The label cell is 64x8 and the text is flush left in it, so
+// the center draw.sprite asks for is the left edge + 32.
+func DrawLabel(which, left, top)
+    DrawSpr(sprLabels, which, left + 32, top + 4, false)
+end
+
+func DrawHud(now)
+    DrawLabel(L_1P, 6, 4)
+    DrawNumber(28, 4, score, 6)
+
+    DrawLabel(L_ROUND, 116, 4)
+    DrawNumber(164, 4, roundNo, 2)
+
+    DrawLabel(L_HISCORE, 222, 4)
+    DrawNumber(248, 16, hiScore, 6)
+
+    // Timer mm'ss"cc, just like the arcade. timeLeft is a float
+    // (it's decremented with the real delta), so it has to be rounded to an
+    // integer BEFORE splitting it into digits.
+    var total = Math.floor(timeLeft)
+    if (total < 0) then total = 0 end
+    var secs = Math.floor(total / 1000)
+    var mm = Math.floor(secs / 60)
+    var ss = secs mod 60
+    // Only minutes and seconds. The arcade's hundredths have been removed: at that
+    // speed they're an unreadable blur that only adds noise to the scoreboard.
+    // The positions are re-centered so the clock lines up with the
+    // "ROUND nn" of the row above.
+    DrawNumber(128, 16, mm, 2)
+    // The clock's apostrophe is a couple of pixels: it's worth neither a glyph nor
+    // a text call.
+    draw.color = 0xFFE000
+    draw.rect(147, 17, 2, 4, true)
+    DrawNumber(154, 16, ss, 2)
+
+    // Lives: little bunnies at the bottom left, like in the arcade. The step is
+    // 20 and not 16 because the sprite is 24 wide and at 16 they overlap.
+    var i = 0
+    while (i < lives)
+        DrawSpr(sprBunny[B_WHITE], F_WALK, 14 + i * 20, SCREEN_H - 14, false)
+        i++
+    end
+end
+
+func DrawPlay(now)
+    DrawField()
+    DrawCraters()
+    DrawDrops()
+    DrawGroundBombs(now)
+    DrawBunnies(now)
+    DrawFlyingBombs(now)
+    DrawBooms(now)
+    DrawHud(now)
+    if (demoMode and (now mod 1200) < 800) then
+        DrawLabel(L_DEMO, SCREEN_W / 2 - 16, SCREEN_H - 20)
+    end
+end
+
+func DrawTitle(now)
+    draw.color = 0x00A000
+    draw.rect(0, 0, SCREEN_W, SCREEN_H, true)
+    TextCentered(58, "JARUBUNNY", 0xFF4060)
+    TextCentered(84, "BUNNY'S & BOMBER'S", 0xFFE000)
+
+    // The four rivals in a row, like the arcade's cast lineup.
+    var i = 0
+    while (i < 5)
+        var bounce = 0
+        if ((Math.floor(now / 160) mod 5) == i) then bounce = 4 end
+        DrawSpr(sprBunny[i], F_WALK, 74 + i * 40, 142 - bounce, false)
+        i++
+    end
+
+    if ((now mod 1000) < 620) then
+        TextCentered(190, "PRESS ENTER", 0xFFFFFF)
+    end
+    TextCentered(216, "Z THROW   X DUCK", 0x60FF60)
+end
+
+func DrawReady(now)
+    DrawField()
+    DrawCraters()
+    DrawBunnies(now)
+    DrawHud(now)
+    TextCentered(110, "ROUND " + roundNo.toString(), 0xFFE000)
+    TextCentered(134, "READY", 0xFFFFFF)
+end
+
+func DrawClear(now)
+    DrawPlay(now)
+    TextCentered(110, "ROUND CLEAR", 0xFFE000)
+end
+
+func DrawGameOver(now)
+    if (wonGame) then
+        draw.color = 0x00A000
+        draw.rect(0, 0, SCREEN_W, SCREEN_H, true)
+        TextCentered(76, "BUNNY CHAMPION", 0xFFE000)
+        DrawSpr(sprBunny[B_WHITE], F_THROW + FACE_DOWN, SCREEN_W / 2, 116, false)
+        TextCentered(146, "SCORE " + score.toString(), 0xFFFFFF)
+        return
+    end
+    draw.color = 0x000000
+    draw.rect(0, 0, SCREEN_W, SCREEN_H, true)
+    TextCentered(100, "GAME OVER", 0xFF2020)
+    TextCentered(130, "SCORE " + score.toString(), 0xFFE000)
+end
+
+// =================================================================
+// Main loop
+// =================================================================
+// random() is NOT seeded: three different runs of the VM give the
+// SAME sequence. Without this, the layout of the 16 starting bombs was
+// identical in every game, and since the rivals and the player also
+// spawn at fixed spots, round 1 always started exactly the same --
+// including the pile of bombs that blew up in the same place every time.
+//
+// It's seeded with clock() when the game starts: for a person that's the
+// instant they press ENTER, which never repeats; for the title demo it's
+// the accumulated attract time, which carries the frame jitter.
+func NewGame(now, demo)
+    // In benchmark mode the seed is fixed: with it and the loop's fixed dt,
+    // two runs simulate EXACTLY the same game and the only
+    // difference between two builds is the code. Without that the fps can't
+    // be compared -- each demo diverges and ends with a different number of critters,
+    // bombs and craters on screen.
+    if (PERF) then
+        randomize(12345)
+    else
+        randomize(now)
+    end
+    score = 0
+    lives = START_LIVES
+    roundNo = 1
+    wonGame = false
+    demoMode = demo
+    gameState = ST_READY
+    stateAt = now
+end
+
+func main()
+    InitScreen()
+    SetupInput()
+    gamepad = GamepadStart()
+    if (gamepad != nil) then hasInput = true end
+    InitSound()
+    LoadArt()
+    InitPools()
+
+    println(">>> JaruBunny - BUNNY'S & BOMBER'S")
+
+    gameState = ST_TITLE
+    stateAt = clock()
+    scene.setGridMap(arenas[0])
+
+    // The VM sets the pace: Display.update() waits until the next
+    // 1/30 s frame, and Display.dt gives how long the previous one took, measured in
+    // microseconds. With PERF there is no pacing: it runs as fast as it can.
+    if (PERF == false) then Display.fps = 30 end
+    while (true)
+        var now = clock()
+        var dt = Display.dt
+        // A dt spike (a system pause, an Alt-Tab) would make
+        // bombs pass through people from one frame to the next.
+        if (dt > 0.05) then dt = 0.05 end
+        if (PERF) then dt = 0.0166 end   // fixed step: reproducible game
+
+        GamepadUpdate()
+        if (hasInput) then Input.update() end
+
+        if (gameState == ST_TITLE) then
+            MusicPlay(MUS_TITLE, true)
+            if (hasInput and Input.justPressed(ACTION.START)) then
+                NewGame(now, false)
+            elsif (now - stateAt > ATTRACT_MS) then
+                NewGame(now, true)
+            end
+            DrawTitle(now)
+        elsif (gameState == ST_READY) then
+            // Silence before the whistle: the abrupt cut of the music is what
+            // makes the "READY" read as a moment and not as a pause.
+            MusicPlay(MUS_NONE, false)
+            if (now - stateAt > READY_MS) then
+                StartRound(now)
+                gameState = ST_PLAY
+            end
+            DrawReady(now)
+        elsif (gameState == ST_PLAY) then
+            MusicPlay(MUS_GAME, true)
+            if (demoMode and hasInput and Input.justPressed(ACTION.START)) then
+                NewGame(now, false)
+            else
+                UpdatePlay(now, dt)
+            end
+            DrawPlay(now)
+        elsif (gameState == ST_CLEAR) then
+            MusicPlay(MUS_CLEAR, false)
+            if (now - stateAt > CLEAR_MS) then
+                if (roundNo >= LAST_ROUND) then
+                    wonGame = true
+                    gameState = ST_GAMEOVER
+                    stateAt = now
+                else
+                    roundNo++
+                    gameState = ST_READY
+                    stateAt = now
+                end
+            end
+            DrawClear(now)
+        else
+            if (wonGame) then
+                MusicPlay(MUS_WIN, false)
+            else
+                MusicPlay(MUS_OVER, false)
+            end
+            if (hasInput and Input.justPressed(ACTION.START)) then
+                gameState = ST_TITLE
+                stateAt = now
+            elsif (demoMode and now - stateAt > 3000) then
+                gameState = ST_TITLE
+                stateAt = now
+            end
+            DrawGameOver(now)
+        end
+
+        Display.update()
+        dbgFrames++
+    end
+end
+
+main()

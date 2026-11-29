@@ -5,17 +5,17 @@
 
 
 //==================================================================
-// Función que invierte una cadena de texto.
-// Recibe: Un string.
-// Devuelve: Un nuevo string que es el reverso del original.
+// Function that reverses a text string.
+// Takes: a string.
+// Returns: a new string that is the reverse of the original.
 //==================================================================
 func invertirCadena(cadena)
     var cadenaInvertida = ""
 
-    // Bucle 'for' que recorre la cadena desde el final hasta el principio.
-    // len(cadena) da la longitud[cite: 101]. Se resta 1 porque el índice empieza en 0.
+    // 'for' loop that walks the string from the end to the beginning.
+    // len(cadena) gives the length[cite: 101]. We subtract 1 because the index starts at 0.
     for (var i = len(cadena) - 1; i >= 0; i--)
-        // Se concatena cada caracter al nuevo string
+        // Each character is appended to the new string
         cadenaInvertida = cadenaInvertida + cadena[i]
     end
 
@@ -24,22 +24,22 @@ end
 
 
 //==================================================================
-// Programa Principal
+// Main Program
 //==================================================================
-println("--- Verificador de Palíndromos ---")
-println("Introduce una palabra para comprobar si es un palíndromo:")
+println("--- Palindrome Checker ---")
+println("Enter a word to check whether it is a palindrome:")
 
 var textoOriginal = readLine()
 
-// Llamamos a la función para obtener la versión invertida del texto
+// Call the function to get the reversed version of the text
 var textoInvertido = invertirCadena(textoOriginal)
 
-println("-> Texto original: ", textoOriginal)
-println("-> Texto invertido: ", textoInvertido)
+println("-> Original text: ", textoOriginal)
+println("-> Reversed text: ", textoInvertido)
 
-// Comparamos el texto original con su versión invertida
+// Compare the original text with its reversed version
 if (textoOriginal == textoInvertido) then
-    println("Resultado: ¡Es un palíndromo!")
+    println("Result: It is a palindrome!")
 else
-    println("Resultado: No es un palíndromo.")
+    println("Result: It is not a palindrome.")
 end

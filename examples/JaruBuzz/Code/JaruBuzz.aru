@@ -1,0 +1,3003 @@
+// JaruBuzz. Bizzy the bumblebee flies around a garden whose patches are shaped
+// like a ring: keep flying one way and you come back to where you started.
+// Knock down the wasp nests with the sting and with seeds, pick up the nectar
+// they leave and spend it at the Snail Cart. With the six nests down the Hollow
+// opens, and in it waits the boss of the patch: Lady Scythe in Clover Meadow,
+// Big Strider in Lily Pond, Hundred Legs in Cactus Corner.
+//
+// The game starts on the title screen. Out of lives, it asks whether to carry
+// on: yes starts the patch again, no (or nine seconds) goes back to the title.
+//
+// Each patch is a different corner of the garden, with a look of its own: a
+// meadow, a pond, a desert. Each has its room (Zone, Pond, Veggie: the desert
+// keeps the name it had as a vegetable patch), made in the Scene Editor: it only holds
+// the scenery, four tile layers. Everything that moves is here: the code keeps its place in the
+// ring and draws it where the screen is.
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Screen.aru"
+import "Text.aru"
+import "Zone.gen.aru"
+import "Pond.gen.aru"
+import "Veggie.gen.aru"
+
+use Display, Draw, GC, Input, Math, Sound, Sprite
+
+// --- sound. The music has the tone channels 0 to 2 and the drums; the effects have channel 3 and
+// share the noise with the drums. An effect needs a priority above 0, or the next note of the
+// music would cut it; and a small one (the sting) keeps quiet while a bigger one sounds
+const SFX_CH = 3
+const PRI_SMALL = 1
+const PRI_SFX = 2
+const MUSIC_VOLUME = 150      // below the effects
+var soundOk = Sound.init()
+var sfxEnd = 0
+var sfxPri = 0
+var musicNow = ""
+if (soundOk) then Sound.setMusicVolume(MUSIC_VOLUME) end
+
+// An effect on the tone channel: a note that slides to another one (0: it does not slide)
+func Sfx(freq, vol, wave, ms, slideTo, pri)
+    var now = clock()
+    if (now < sfxEnd and pri < sfxPri) then return nil end
+    sfxEnd = now + ms
+    sfxPri = pri
+    Sound.tone(SFX_CH, freq, vol, wave, ms, pri)
+    if (slideTo > 0) then Sound.slideFreq(SFX_CH, slideTo, ms) end
+    return nil
+end
+
+// Starts a tune. Only one is loaded at a time, so a change of tune is a file load. It silences
+// every channel: an effect that goes with the change has to start after it
+func Music(name, loop)
+    if (soundOk == false or musicNow == name) then return nil end
+    musicNow = name
+    Sound.stopMusic()
+    if (Sound.loadMusic("Music/" + name + ".jmu")) then Sound.playMusic(loop) end
+    return nil
+end
+
+const ACT_LEFT = 0            // the controls of the game, by their action number
+const ACT_RIGHT = 1
+const ACT_UP = 2
+const ACT_DOWN = 3
+const ACT_STING = 4
+const ACT_SEED = 5
+const ACT_QUIT = 9            // a number no control of the game uses
+
+const RING_W = 1600.0         // the ring: after this many pixels the garden starts again
+const RING_HALF = 800.0
+const HUD_H = 24              // the strip at the top, with the score
+const GROUND_Y = 216          // the top of the grass
+const FLY_MIN = 34.0          // how high Bizzy can go...
+const FLY_MAX = 207.0         // ...and how low: brushing the grass
+const SPEED = 90.0            // pixels a second, with Bizzy's own wings
+const SPEED_UP = 600.0        // how fast Bizzy reaches that speed, pixels a second squared
+const SLOW_DOWN = 900.0       // and how fast it stops
+const LOOK_AHEAD = 107.0      // Bizzy sits a third of the screen from the edge behind it
+const LOOK_SHIFT = 0.6        // when Bizzy turns round, the screen goes to the other side this much faster than Bizzy flies...
+const LOOK_MAX = 60.0         // ...but never more than this, in pixels a second
+const LOOK_EASE = 24.0        // the last pixels of the way it slows down
+
+const MAX_STING = 16          // three volleys of three, with room to spare
+const STING_SPEED = 260.0
+const STING_EVERY = 0.25      // seconds between volleys while the button is held
+const MAX_SEED = 4            // two, or four with the Twin Seed
+const SEED_GRAVITY = 420.0
+const MAX_FLY = 16
+const MAX_WAVE = 3
+const WAVE_SIZE = 5
+const FLY_SPEED = 72.0
+const LADY_SPEED = 62.0       // a Ladybug goes on this fast, in pixels a second...
+const LADY_LOOP = 16.0        // ...while it flies round a circle of this radius...
+const LADY_TURN = 4.6         // ...this fast, in radians a second: fast enough to curl back over itself
+const LOCUST_SPEED = 78.0     // a Locust crosses this fast, in pixels a second...
+const LOCUST_HOPS = 2.6       // ...in hops: this is how fast one goes by, in radians a second
+const WASP_SPEED = 100.0      // a wedge of Wasps flies faster than Bizzy's own wings...
+const WASP_DIVE = 150.0       // ...and this fast it comes down, in pixels a second
+const WASP_CLIMB = 120.0      // how fast it goes up: out of the nest, and back after a dive
+const WASP_NEAR = 120.0       // it dives when Bizzy is this close ahead of it...
+const WASP_TOO_NEAR = 70.0    // ...but not closer than this: then there would be no time to get out of the way
+const N_NEST = 6
+const NEST_HP = 16
+const NEST_NEAR = 480.0       // a nest only sends waves when Bizzy is this close
+const NEST_EVERY = 5.0        // seconds between its waves
+const MAX_DROP = 12
+const DROP_LIFE = 6.0         // seconds a drop of nectar lasts
+const MAX_PUFF = 8
+const START_LIVES = 3
+const MAX_LIVES = 6
+const BOSS_HP = 30
+
+func Filled(n, value)
+    var l = []
+    for (var i = 0; i < n; i++)
+        l.append(value)
+    end
+    return l
+end
+
+// --- the ring
+func Wrap(x)
+    if (x < 0) then return x + RING_W end
+    if (x >= RING_W) then return x - RING_W end
+    return x
+end
+
+// How far a is from b going the short way round: negative when a is to the left
+func Delta(a, b)
+    var d = a - b
+    if (d > RING_HALF) then d = d - RING_W end
+    if (d < 0 - RING_HALF) then d = d + RING_W end
+    return d
+end
+
+func Approach(v, goal, step)
+    if (v < goal) then
+        v = v + step
+        if (v > goal) then v = goal end
+    elsif (v > goal) then
+        v = v - step
+        if (v < goal) then v = goal end
+    end
+    return v
+end
+
+// --- the sprites. Each one is drawn as many times as it is needed in a frame
+// These stay loaded all the time: Bizzy, what it shoots, the nectar and the score strip
+var sprBizzy = Sprite.load("Sprites/Bizzy.spr")
+var sprSting = Sprite.load("Sprites/Sting.spr")
+var sprThorn = Sprite.load("Sprites/Thorn.spr")
+var sprSeed = Sprite.load("Sprites/Seed.spr")
+var sprConker = Sprite.load("Sprites/Conker.spr")
+var sprDrop = Sprite.load("Sprites/Drop.spr")
+var sprDropBig = Sprite.load("Sprites/DropBig.spr")
+var sprPuff = Sprite.load("Sprites/Puff.spr")
+var sprLife = Sprite.load("Sprites/BizzyIcon.spr")
+var sprIcon = Sprite.load("Sprites/ShopIcons.spr")
+// --- the patches of the garden. Each one has its own room, its nests, its shop,
+// its Hollow and its boss, and only one is loaded at a time
+const PATCH_MEADOW = 0
+const PATCH_POND = 1
+const PATCH_DESERT = 2
+const N_PATCH = 3
+var patch = PATCH_MEADOW
+var roomOf = -1               // the patch whose room is loaded
+var pace = 1.0                // how fast the enemies and their shots go: 8 % more in each patch
+var shopX = 532.0             // where the Snail Cart stands, in pixels of the ring
+var hollowX = 640.0           // where the Hollow opens
+var bossCam = 480             // the left side of the screen during the fight: it does not move
+var patchMsgT = 0.0           // seconds the name of the patch stays on the screen
+// The sky of each patch, by day and at the dusk of its fight: five bands, from the
+// top down. The tiles that dither one band into the next are in its tile sheet
+var skyMeadow = [0x74C6F2, 0x93D5F5, 0xB4E3F7, 0xD5F0F5, 0xF7EFD8]
+var skyPond = [0x3FB9A9, 0x67CBB6, 0x93DCC4, 0xBFEAD3, 0xE6F6E2]
+var skyDesert = [0x34B1C9, 0x63C6CF, 0x95D9D0, 0xC9E9C9, 0xF7EFC0]
+var duskMeadow = [0x5B4B8A, 0x8E5C9B, 0xC97AA0, 0xF2A27E, 0xFAD08A]
+var duskPond = [0x2E6F8A, 0x4C8FA0, 0x7FB3A6, 0xC9CFA0, 0xF6E2A8]
+var duskDesert = [0x3B2C6E, 0x7A3F86, 0xC65A7C, 0xF08A5A, 0xFBC56A]
+var skyDay = skyMeadow
+var skyDusk = duskMeadow
+
+// What lives in a patch and its boss are never in memory together: the sheets
+// of a boss weigh more than everything else, so the patch goes before the boss
+// is loaded, and the boss goes before a patch comes back
+var sprFly = nil              // the Fruit Flies and the Wasps only live in the meadow...
+var sprWasp = nil
+var sprLady = nil             // ...and the Ladybugs in Lily Pond
+var sprHop = nil              // the Locusts and the Hornet Guards of Cactus Corner
+var sprHornet = nil
+var sprNest = nil
+var sprNestHang = nil
+var sprCart = nil
+var sprHollow = nil
+var sprBeetle = nil           // these three only live in Lily Pond
+var sprStink = nil
+var sprShot = nil
+var sprBody = nil             // the boss: the body of Lady Scythe, or of Big Strider
+var sprHead = nil             // Lady Scythe's head and scythes
+var sprArms = nil
+var sprLegs = nil             // Big Strider's legs, and the wave it raises
+var sprWave = nil
+var sprLogo = nil             // the name of the game: only loaded while the title screen is up
+
+func SpritesDrop()
+    sprFly = nil
+    sprWasp = nil
+    sprLady = nil
+    sprHop = nil
+    sprHornet = nil
+    sprNest = nil
+    sprNestHang = nil
+    sprCart = nil
+    sprHollow = nil
+    sprBeetle = nil
+    sprStink = nil
+    sprShot = nil
+    sprBody = nil
+    sprHead = nil
+    sprArms = nil
+    sprLegs = nil
+    sprWave = nil
+    GC.collect()
+end
+
+// The sprites of the patch Bizzy is in. The nests are of paper in the meadow and of mud in the pond
+func PatchSprites()
+    SpritesDrop()
+    if (patch == PATCH_POND) then
+        sprLady = Sprite.load("Sprites/Ladybug.spr")
+        sprNest = Sprite.load("Sprites/NestMud.spr")
+        sprNestHang = Sprite.load("Sprites/NestHangMud.spr")
+        sprBeetle = Sprite.load("Sprites/Beetle.spr")
+        sprStink = Sprite.load("Sprites/StinkBug.spr")
+        sprShot = Sprite.load("Sprites/Shot.spr")
+    elsif (patch == PATCH_DESERT) then
+        sprHop = Sprite.load("Sprites/Locust.spr")
+        sprHornet = Sprite.load("Sprites/Hornet.spr")
+        sprNest = Sprite.load("Sprites/Nest.spr")
+        sprNestHang = Sprite.load("Sprites/NestHang.spr")
+    else
+        sprFly = Sprite.load("Sprites/FruitFly.spr")
+        sprWasp = Sprite.load("Sprites/Wasp.spr")
+        sprNest = Sprite.load("Sprites/Nest.spr")
+        sprNestHang = Sprite.load("Sprites/NestHang.spr")
+    end
+    sprCart = Sprite.load("Sprites/SnailCart.spr")
+    sprHollow = Sprite.load("Sprites/Hollow.spr")
+end
+
+// The sprites of the boss of the patch
+func BossSprites()
+    SpritesDrop()
+    if (patch == PATCH_POND) then
+        sprBody = Sprite.load("Sprites/StriderBody.spr")
+        sprLegs = Sprite.load("Sprites/StriderLegs.spr")
+        sprWave = Sprite.load("Sprites/Wave.spr")
+    elsif (patch == PATCH_DESERT) then
+        // Hundred Legs: one ring, drawn once for each ring it has left, and its head
+        sprBody = Sprite.load("Sprites/CentiRing.spr")
+        sprHead = Sprite.load("Sprites/CentiHead.spr")
+    else
+        sprBody = Sprite.load("Sprites/MantisBody.spr")
+        sprHead = Sprite.load("Sprites/MantisHead.spr")
+        sprArms = Sprite.load("Sprites/MantisArms.spr")
+    end
+end
+
+// --- where the game is: on the title screen, playing, or asking whether to carry on
+const MODE_TITLE = 0
+const MODE_PLAY = 1
+const MODE_OVER = 2
+const TITLE_PAN = 24.0        // the meadow goes by behind the title, this many pixels a second
+const OVER_COUNT = 10.0       // seconds to decide: the screen counts from 9 down to 0
+const MENU_WAIT = 0.8         // seconds a screen is up before it listens to the buttons
+var gameMode = MODE_TITLE
+var hiScore = 0               // the best score since the game was switched on: it is not saved
+var titleT = 0.0              // seconds on the title screen
+var titleX = 0.0              // the left side of the screen behind the title, with its fraction
+var overT = 0.0               // seconds left to decide
+var mnSting = true            // the buttons as they were the frame before, on these two screens
+var mnSeed = true
+
+var room = nil
+var camX = 0                  // the left side of the screen, in pixels of the ring
+var gameT = 0.0               // seconds since the zone started
+var nCount = N_NEST           // the nests in play: all of them in the meadow, none during the fight
+var nestsLeft = N_NEST        // nests still standing
+// --- the fight with Lady Scythe, the mantis. Her states, in order: 0 she comes
+// in, 1 she waits, 2 she hops near Bizzy, 3 she raises the scythes (the warning),
+// 4 she slashes, 5 she pulls them out of the ground with her head down (only
+// then can she be hurt), 6 beaten, on her back, 7 she runs away, 8 the rain of
+// nectar, 9 the patch is clear
+var inBoss = false
+var bossState = 0
+var bossT = 0.0               // seconds in this state
+var bossX = 0.0               // the middle of her body, in pixels of the ring
+var bossY = 0.0
+var bossFace = -1             // -1 she looks left, 1 right
+var bossHp = BOSS_HP
+var bossHitT = 0.0            // seconds her head stays white after a hit
+var bossFromX = 0.0
+var bossToX = 0.0
+var bossSlashes = 0           // slashes left in this attack
+var bossRain = 0              // drops of the rain still to fall
+
+// Where something of the ring is on the screen, across
+func ScreenX(x)
+    return Delta(x, camX + 160.0) + 160.0
+end
+
+func Put(spr, x, y, frame)
+    var sx = ScreenX(x)
+    if (sx < -40 or sx > 360) then return nil end
+    spr.x = int(sx)
+    spr.y = int(y)
+    spr.frame = frame
+    Draw.sprite(spr)
+    return nil
+end
+
+// --- Bizzy
+var bx = 268.0
+var by = 100.0
+var bvx = 0.0
+var bvy = 0.0
+var face = 1                  // 1 looks right, -1 looks left
+var lookX = LOOK_AHEAD        // where Bizzy is on the screen, across
+var hurtT = 2.0               // seconds Bizzy cannot be hurt again
+var lives = START_LIVES
+var nectar = 0
+var score = 0
+var fireT = 0.0
+var wasSeed = false
+
+// --- what the Snail Cart sells, and what Bizzy has of it
+var weapon = 0                // the sting: 0 Twin Sting, 1 Back Sting, 2 Fan Sting, 3 Thorn Lance
+var weaponT = 0.0             // seconds it has left: the bought ones do not last
+var weaponMax = 1.0
+var twinSeed = false          // two seeds for each press
+var conker = 0                // 1 with a Conker in the hold: the seed button drops it first
+var wings = 0                 // 0 Bizzy's own, 1 Dragonfly, 2 Hawk Moth Wings
+var shell = false             // the Beetle Shell takes the next hit
+const SHOP_ITEMS = 9
+var itemBase = [150, 200, 500, 300, 250, 150, 500, 350, 1500]
+var itemPrice = Filled(SHOP_ITEMS, 0)     // what each thing costs now: it goes up with every buy
+var inShop = false
+var shopArmed = true          // false until Bizzy moves away from the cart it has just left
+var shopSel = 0
+var shopMsg = 0               // 0 nothing, 1 not enough nectar, 2 thank you
+var shopMsgT = 0.0
+var shUp = true               // the buttons as they were the frame before, inside the shop
+var shDown = true
+var shSting = true
+var shSeed = true
+
+// --- stings, seeds, drops of nectar and puffs
+var sOn = Filled(MAX_STING, false)
+var sX = Filled(MAX_STING, 0.0)
+var sY = Filled(MAX_STING, 0.0)
+var sVX = Filled(MAX_STING, 0.0)
+var sVY = Filled(MAX_STING, 0.0)
+var sKind = Filled(MAX_STING, 0)   // 0 a sting, 1 a Thorn Lance (it goes through the enemies)
+var eOn = Filled(MAX_SEED, false)
+var eX = Filled(MAX_SEED, 0.0)
+var eY = Filled(MAX_SEED, 0.0)
+var eVX = Filled(MAX_SEED, 0.0)
+var eVY = Filled(MAX_SEED, 0.0)
+var eConker = Filled(MAX_SEED, false)
+var dOn = Filled(MAX_DROP, false)
+var dX = Filled(MAX_DROP, 0.0)
+var dY = Filled(MAX_DROP, 0.0)
+var dVY = Filled(MAX_DROP, 0.0)
+var dVal = Filled(MAX_DROP, 0)
+var dBig = Filled(MAX_DROP, false)
+var dLife = Filled(MAX_DROP, 0.0)
+var pOn = Filled(MAX_PUFF, false)
+var pX = Filled(MAX_PUFF, 0.0)
+var pY = Filled(MAX_PUFF, 0.0)
+var pT = Filled(MAX_PUFF, 0.0)
+
+// --- the nests and the waves they send: Fruit Flies and Wasps, in turn
+// Some stand on the ground and some hang from the canes, which are tiles of the
+// ground map: nX and nY are the middle of each nest, and have to match the map
+// of the patch. In the pond the ones on the ground stand on lily pads.
+var meadowNX = [136.0, 392.0, 664.0, 936.0, 1200.0, 1464.0]
+var meadowNY = [192.0, 104.0, 192.0, 72.0, 192.0, 136.0]
+var pondNX = [200.0, 472.0, 728.0, 1016.0, 1272.0, 1544.0]
+var pondNY = [192.0, 88.0, 192.0, 120.0, 192.0, 72.0]
+var desertNX = [168.0, 424.0, 696.0, 968.0, 1240.0, 1480.0]
+var desertNY = [192.0, 104.0, 192.0, 72.0, 192.0, 120.0]
+var nX = meadowNX
+var nY = meadowNY
+var nHang = [false, true, false, true, false, true]
+var nHp = Filled(N_NEST, NEST_HP)
+var nShake = Filled(N_NEST, 0.0)
+var nTimer = Filled(N_NEST, 2.5)
+var nWaves = Filled(N_NEST, 0)
+var nTurn = Filled(N_NEST, 0)       // waves the nest has sent: the even ones are flies, the odd ones Wasps
+var hollowMsgT = 0.0          // seconds the notice of the open Hollow stays on the screen
+var rowsMost = MAX_WAVE       // how many waves can be out at a time in this patch...
+var rowsRest = 0.0            // ...and how many seconds of quiet follow each one
+var rowsQuiet = 0.0           // seconds of that quiet still to go
+var fOn = Filled(MAX_FLY, false)
+var fX = Filled(MAX_FLY, 0.0)
+var fY = Filled(MAX_FLY, 0.0)
+var fBase = Filled(MAX_FLY, 0.0)
+var fGoal = Filled(MAX_FLY, 0.0)
+var fDir = Filled(MAX_FLY, 1)
+var fT = Filled(MAX_FLY, 0.0)      // seconds flying; below zero it is still inside the nest
+var fWave = Filled(MAX_FLY, 0)
+var fSeen = Filled(MAX_FLY, false)   // true once it has been on the screen
+var fSlot = Filled(MAX_FLY, 0)       // a Wasp's place in its wedge
+var wOn = Filled(MAX_WAVE, false)
+var wNest = Filled(MAX_WAVE, 0)
+var wLeft = Filled(MAX_WAVE, 0)
+var wKills = Filled(MAX_WAVE, 0)
+var wKind = Filled(MAX_WAVE, 0)      // 0 a row of Fruit Flies, 1 a wedge of Wasps, 2 a row of Ladybugs, 3 of Locusts
+// A wedge flies as one thing: this is where its leader is, dead or alive, and
+// the others keep their place behind it
+var wX = Filled(MAX_WAVE, 0.0)
+var wY = Filled(MAX_WAVE, 0.0)
+var wDir = Filled(MAX_WAVE, 1)
+var wCruise = Filled(MAX_WAVE, 0.0)  // the height it flies at, and climbs back to
+var wGoal = Filled(MAX_WAVE, 0.0)    // where Bizzy was when it started to dive
+var wState = Filled(MAX_WAVE, 0)     // 0 flying level, 1 diving, 2 climbing back
+var wSeenT = Filled(MAX_WAVE, 0.0)   // seconds its leader has been on the screen
+var wedgeBack = [0.0, 16.0, 16.0, 32.0, 32.0]
+var wedgeSide = [0.0, -11.0, 11.0, -22.0, 22.0]
+
+// --- what the enemies shoot: a round, warm ball, never faster than 110 pixels a
+// second. hG pulls it down: that is the jet of a beetle
+const MAX_SHOT = 12
+const SHOT_SPEED = 100.0
+var hOn = Filled(MAX_SHOT, false)
+var hX = Filled(MAX_SHOT, 0.0)
+var hY = Filled(MAX_SHOT, 0.0)
+var hVX = Filled(MAX_SHOT, 0.0)
+var hVY = Filled(MAX_SHOT, 0.0)
+var hG = Filled(MAX_SHOT, 0.0)
+
+// --- the Bombardier Beetles of Lily Pond. Each one walks up and down its lily
+// pads, and when Bizzy comes near it lifts its tail and sprays a jet upwards
+const N_BEETLE = 4
+const BEETLE_Y = 208.0
+const BEETLE_HP = 3
+var pondBeetleX = [576.0, 1168.0, 1416.0, 120.0]     // the middle of the pads each one walks on...
+var pondBeetleR = [38.0, 38.0, 14.0, 14.0]           // ...and how far it goes to each side
+var btOn = Filled(N_BEETLE, false)
+var btX = Filled(N_BEETLE, 0.0)
+var btDir = Filled(N_BEETLE, 1)
+var btHp = Filled(N_BEETLE, 0)
+var btState = Filled(N_BEETLE, 0)     // 0 it walks, 1 tail up: it is about to spray, 2 it sprays
+var btT = Filled(N_BEETLE, 0.0)       // seconds in this state; once shot down, seconds until it comes back
+var btWait = Filled(N_BEETLE, 0.0)    // seconds until it may spray again
+var btSeenT = Filled(N_BEETLE, 0.0)   // seconds it has been on the screen
+var btBalls = Filled(N_BEETLE, 0)     // balls of the jet still to come
+
+// --- the Stink Bugs of Lily Pond. One flies in now and then, stops a third of a
+// screen from Bizzy and shoots three balls aimed at it, twice; then it leaves
+const MAX_STINK = 2
+const STINK_HP = 2
+var kOn = Filled(MAX_STINK, false)
+var kX = Filled(MAX_STINK, 0.0)
+var kY = Filled(MAX_STINK, 0.0)
+var kSide = Filled(MAX_STINK, 1)      // the side it came from: 1 from ahead of where Bizzy looked right
+var kHp = Filled(MAX_STINK, 0)
+var kState = Filled(MAX_STINK, 0)     // 0 it flies in, 1 it hovers, 2 it shoots, 3 it leaves
+var kT = Filled(MAX_STINK, 0.0)
+var kLeft = Filled(MAX_STINK, 0)      // balls left in this burst
+var kBursts = Filled(MAX_STINK, 0)    // bursts left
+var stinkT = 6.0              // seconds until the next one comes
+
+// --- the columns of water Big Strider raises
+const STRIDER_HP = 36
+const STRIDER_Y = 196.0       // the middle of its body, over the water
+const MAX_COL = 6
+var vOn = Filled(MAX_COL, false)
+var vX = Filled(MAX_COL, 0.0)
+var vT = Filled(MAX_COL, 0.0)
+var vTop = Filled(MAX_COL, 0.0)       // how high it goes, in pixels
+var bossDash = 0              // dashes it has left before it brakes
+var bossSpots = [0.0, 0.0, 0.0]       // how far into this dash it stamps and raises a column
+var bossSpotN = 0
+var bossNext = 0
+
+// --- Cactus Corner: tall cacti stand in the way. Each one is a wall from its tip
+// down to the ground; they are tiles of the ground map, and this has to match it
+const N_BAR = 5
+var barX = [232.0, 616.0, 744.0, 1400.0, 1560.0]
+var barTop = [133.0, 85.0, 149.0, 101.0, 149.0]
+
+// --- the Hornet Guards of Cactus Corner: one for each nest. It flies round its
+// nest, and when Bizzy comes near it stops, shakes and darts at where Bizzy is
+const GUARD_HP = 2
+const GUARD_RADIUS = 36.0
+const GUARD_TURN = 2.4        // radians a second round the nest
+const GUARD_NEAR = 110.0      // it goes for Bizzy when Bizzy is this close to its nest
+const GUARD_DART = 160.0      // pixels a second
+var hgOn = Filled(N_NEST, false)
+var hgX = Filled(N_NEST, 0.0)
+var hgY = Filled(N_NEST, 0.0)
+var hgA = Filled(N_NEST, 0.0)         // where it is round its nest, in radians
+var hgState = Filled(N_NEST, 0)       // 0 round the nest, 1 it shakes (the warning), 2 it darts, 3 back to the nest, 4 it leaves
+var hgT = Filled(N_NEST, 0.0)
+var hgVX = Filled(N_NEST, 0.0)
+var hgVY = Filled(N_NEST, 0.0)
+var hgHp = Filled(N_NEST, 0)
+var hgSeenT = Filled(N_NEST, 0.0)     // seconds on the screen, round its nest, since it last darted
+var hgWait = Filled(N_NEST, 0.0)      // once shot down, seconds until another one comes
+
+// --- Hundred Legs, the centipede: a head and six rings that follow it round a
+// figure of eight. Each ring has to be broken before the head can be hurt
+const CENTI_RINGS = 6
+const RING_HP = 4
+const CENTI_HP = 10           // its head, once the rings are gone
+const CENTI_GAP = 0.107       // from one ring to the next along the eight, in radians
+var cHp = Filled(CENTI_RINGS, RING_HP)
+var cLeft = CENTI_RINGS       // rings it still has
+var cPhase = 0.0              // where its head is along the eight, in radians
+
+func PuffAt(x, y)
+    for (var i = 0; i < MAX_PUFF; i++)
+        if (pOn[i] == false) then
+            pOn[i] = true
+            pX[i] = x
+            pY[i] = y
+            pT[i] = 0.0
+            return nil
+        end
+    end
+    return nil
+end
+
+func DropAt(x, y, value, big)
+    for (var i = 0; i < MAX_DROP; i++)
+        if (dOn[i] == false) then
+            dOn[i] = true
+            dX[i] = x
+            dY[i] = y
+            dVY[i] = -90.0
+            dVal[i] = value
+            dBig[i] = big
+            dLife[i] = DROP_LIFE
+            return nil
+        end
+    end
+    return nil
+end
+
+// A Fruit Fly, a Wasp or a Ladybug is gone: shot down, or flown away
+func FlyEnd(i, shot)
+    var w = fWave[i]
+    fOn[i] = false
+    if (shot) then
+        PuffAt(fX[i], fY[i])
+        Sound.noise(70, 6, Sound.NOISE_SHORT, 90, PRI_SFX)
+        wKills[w] = wKills[w] + 1
+        var points = 100
+        var nectarLeft = 30
+        if (wKind[w] == 1) then
+            points = 150
+            nectarLeft = 50
+        end
+        score = score + points
+        // only a whole wave pays: the last one leaves the nectar
+        if (wKills[w] == WAVE_SIZE) then
+            DropAt(fX[i], fY[i], nectarLeft, true)
+            score = score + 500
+        end
+    end
+    wLeft[w] = wLeft[w] - 1
+    if (wLeft[w] <= 0) then
+        wOn[w] = false
+        rowsQuiet = rowsRest
+        nWaves[wNest[w]] = nWaves[wNest[w]] - 1
+    end
+end
+
+func WaveStart(n)
+    var w = -1
+    var flying = 0
+    for (var i = 0; i < MAX_WAVE; i++)
+        if (wOn[i]) then flying = flying + 1 end
+        if (wOn[i] == false and w < 0) then w = i end
+    end
+    if (w < 0 or flying >= rowsMost or rowsQuiet > 0) then return false end
+    var free = 0
+    for (var i = 0; i < MAX_FLY; i++)
+        if (fOn[i] == false) then free = free + 1 end
+    end
+    if (free < WAVE_SIZE) then return false end
+    var dir = 1
+    if (Delta(bx, nX[n]) < 0) then dir = -1 end
+    // Fruit Flies and Wasps in turn. In the pond, where there are beetles and
+    // Stink Bugs to mind, the nests only send one thing: rows of Ladybugs
+    var kind = nTurn[n] mod 2
+    if (patch == PATCH_POND) then kind = 2 end
+    if (patch == PATCH_DESERT) then kind = 3 end
+    var goal = random(70, 150)
+    // for the Locusts it is how high they hop
+    if (kind == 3) then goal = random(70, 125) end
+    var k = 0
+    for (var i = 0; i < MAX_FLY; i++)
+        if (fOn[i] == false and k < WAVE_SIZE) then
+            fOn[i] = true
+            fX[i] = nX[n]
+            fY[i] = nY[n]
+            fBase[i] = nY[n]
+            fGoal[i] = goal
+            fDir[i] = dir
+            fT[i] = 0.0 - k * 0.28      // they come out one after another
+            // a Wasp comes out when its place in the wedge reaches the nest
+            if (kind == 1) then fT[i] = 0.0 - wedgeBack[k] / (WASP_SPEED * pace) end
+            fWave[i] = w
+            fSeen[i] = false
+            fSlot[i] = k
+            k = k + 1
+        end
+    end
+    wOn[w] = true
+    wNest[w] = n
+    wLeft[w] = WAVE_SIZE
+    wKills[w] = 0
+    wKind[w] = kind
+    wX[w] = nX[n]
+    wY[w] = nY[n]
+    wDir[w] = dir
+    wCruise[w] = random(58, 90)
+    wState[w] = 0
+    wSeenT[w] = 0.0
+    nWaves[n] = nWaves[n] + 1
+    nTurn[n] = nTurn[n] + 1
+    return true
+end
+
+func NestHit(n, damage)
+    nHp[n] = nHp[n] - damage
+    nShake[n] = 0.12
+    if (nHp[n] <= 0) then
+        nHp[n] = 0
+        PuffAt(nX[n], nY[n])
+        PuffAt(nX[n] - 9, nY[n] + 14)
+        PuffAt(nX[n] + 8, nY[n] - 12)
+        DropAt(nX[n], nY[n], 100, true)
+        score = score + 1000
+        nestsLeft = nestsLeft - 1
+        // the last one opens the Hollow
+        if (nestsLeft <= 0) then hollowMsgT = 4.0 end
+        Sound.noise(150, 22, Sound.NOISE_DARK, 380, PRI_SFX)
+    else
+        Sfx(170, 90, Sound.SQUARE, 45, 0, PRI_SFX)
+    end
+end
+
+// A Hornet Guard takes its place round its nest
+func GuardNew(n)
+    hgOn[n] = true
+    hgA[n] = random(0, 62) / 10.0
+    hgState[n] = 0
+    hgT[n] = 0.0
+    hgHp[n] = GUARD_HP
+    hgSeenT[n] = 0.0
+    hgX[n] = nX[n]
+    hgY[n] = nY[n]
+end
+
+// The bugs that live in a patch go back to their places (or go away, with false):
+// the beetles of the pond, the guards of the desert
+func BugsReset(there)
+    for (var i = 0; i < N_BEETLE; i++)
+        btOn[i] = (there and patch == PATCH_POND)
+        btX[i] = pondBeetleX[i]
+        btDir[i] = 1
+        btHp[i] = BEETLE_HP
+        btState[i] = 0
+        btT[i] = 0.0
+        btWait[i] = 1.5
+        btSeenT[i] = 0.0
+    end
+    stinkT = 6.0
+    for (var n = 0; n < N_NEST; n++)
+        hgOn[n] = false
+        hgWait[n] = 0.0
+        if (there and patch == PATCH_DESERT) then GuardNew(n) end
+    end
+end
+
+// Everything that flies, falls or bursts goes away at once
+func PoolsClear()
+    for (var i = 0; i < MAX_SHOT; i++)
+        hOn[i] = false
+    end
+    for (var i = 0; i < MAX_STINK; i++)
+        kOn[i] = false
+    end
+    for (var i = 0; i < MAX_COL; i++)
+        vOn[i] = false
+    end
+    rowsQuiet = 0.0
+    for (var i = 0; i < MAX_FLY; i++)
+        fOn[i] = false
+    end
+    for (var i = 0; i < MAX_WAVE; i++)
+        wOn[i] = false
+    end
+    for (var i = 0; i < N_NEST; i++)
+        nWaves[i] = 0
+        nTimer[i] = 2.5
+    end
+    for (var i = 0; i < MAX_STING; i++)
+        sOn[i] = false
+    end
+    for (var i = 0; i < MAX_SEED; i++)
+        eOn[i] = false
+    end
+    for (var i = 0; i < MAX_DROP; i++)
+        dOn[i] = false
+    end
+    for (var i = 0; i < MAX_PUFF; i++)
+        pOn[i] = false
+    end
+end
+
+// The whole patch as it was at the start: the six nests up and the Hollow shut
+func ZoneReset()
+    for (var i = 0; i < N_NEST; i++)
+        nHp[i] = NEST_HP
+        nShake[i] = 0.0
+        nTurn[i] = 0
+    end
+    nestsLeft = N_NEST
+    nCount = N_NEST
+    hollowMsgT = 0.0
+    PoolsClear()
+    BugsReset(true)
+end
+
+// The music of the patch Bizzy is in
+func PatchMusic()
+    if (patch == PATCH_POND) then
+        Music("LilyPond", true)
+    elsif (patch == PATCH_DESERT) then
+        Music("VeggiePatch", true)
+    else
+        Music("CloverMeadow", true)
+    end
+end
+
+// Goes to a patch: its room and its sprites take the place of the ones that
+// were loaded, and everything in it starts afresh
+func PatchSet(p)
+    patch = p
+    inBoss = false
+    if (p == PATCH_POND) then
+        nX = pondNX
+        nY = pondNY
+        shopX = 872.0
+        hollowX = 352.0
+        bossCam = 1088
+        pace = 1.08
+        skyDay = skyPond
+        skyDusk = duskPond
+        rowsMost = MAX_WAVE
+        rowsRest = 0.0
+    elsif (p == PATCH_DESERT) then
+        nX = desertNX
+        nY = desertNY
+        shopX = 560.0
+        hollowX = 800.0
+        bossCam = 1040
+        pace = 1.166
+        skyDay = skyDesert
+        skyDusk = duskDesert
+        // the Locusts keep to the ground, where Bizzy has to come down to: one row
+        // of them at a time, and four seconds of quiet after it
+        rowsMost = 1
+        rowsRest = 4.0
+    else
+        nX = meadowNX
+        nY = meadowNY
+        shopX = 532.0
+        hollowX = 640.0
+        bossCam = 480
+        pace = 1.0
+        skyDay = skyMeadow
+        skyDusk = duskMeadow
+        rowsMost = MAX_WAVE
+        rowsRest = 0.0
+    end
+    if (roomOf != p) then
+        room = nil
+        GC.collect()
+        if (p == PATCH_POND) then
+            room = PondLoad(nil)
+        elsif (p == PATCH_DESERT) then
+            room = VeggieLoad(nil)
+        else
+            room = ZoneLoad(nil)
+        end
+        roomOf = p
+    end
+    PatchSprites()
+    ZoneReset()
+end
+
+// The scenery of the patch: its four layers of tiles
+func RoomDraw()
+    if (patch == PATCH_POND) then
+        PondDraw(room)
+    elsif (patch == PATCH_DESERT) then
+        VeggieDraw(room)
+    else
+        ZoneDraw(room)
+    end
+end
+
+// The title screen comes up: at the start, and when a game ends
+func TitleEnter()
+    // the title is always the meadow
+    if (inBoss or patch != PATCH_MEADOW) then
+        PatchSet(PATCH_MEADOW)
+    else
+        ZoneReset()
+    end
+    inShop = false
+    patchMsgT = 0.0
+    if (sprLogo == nil) then sprLogo = Sprite.load("Sprites/Logo.spr") end
+    titleT = 0.0
+    titleX = camX * 1.0
+    mnSting = true
+    gameMode = MODE_TITLE
+    Music("Title", true)
+end
+
+// Bizzy goes back to where every game starts, looking right, and safe for two seconds
+func BizzyHome()
+    bx = 268.0
+    by = 100.0
+    bvx = 0.0
+    bvy = 0.0
+    face = 1
+    lookX = LOOK_AHEAD
+    hurtT = 2.0
+    fireT = 0.3
+    wasSeed = true
+end
+
+// A new game: three lives, no nectar, nothing bought, and the shop at its first prices
+func GameStart()
+    sprLogo = nil
+    GC.collect()
+    lives = START_LIVES
+    nectar = 0
+    score = 0
+    weapon = 0
+    weaponT = 0.0
+    twinSeed = false
+    conker = 0
+    wings = 0
+    shell = false
+    for (var i = 0; i < SHOP_ITEMS; i++)
+        itemPrice[i] = itemBase[i]
+    end
+    shopArmed = true
+    BizzyHome()
+    gameT = 0.0
+    ZoneReset()
+    patchMsgT = 3.0
+    gameMode = MODE_PLAY
+    PatchMusic()
+    Sfx(660, 110, Sound.TRIANGLE, 90, 990, PRI_SFX)
+end
+
+// Out of lives: the game stops where it is and asks whether to carry on
+func OverEnter()
+    gameMode = MODE_OVER
+    overT = OVER_COUNT
+    mnSting = true
+    mnSeed = true
+    if (score > hiScore) then hiScore = score end
+    Music("GameOver", false)
+    Sfx(220, 150, Sound.SAW, 260, 70, PRI_SFX)
+end
+
+// "Yes": the patch starts again from where a game starts, with half the nectar,
+// no points, and without the wings and the Twin Seed
+func GameContinue()
+    lives = START_LIVES
+    nectar = nectar div 2
+    score = 0
+    wings = 0
+    twinSeed = false
+    BizzyHome()
+    if (inBoss) then PatchSprites() end
+    inBoss = false
+    ZoneReset()
+    patchMsgT = 3.0
+    gameMode = MODE_PLAY
+    PatchMusic()
+end
+
+func Hurt()
+    if (hurtT > 0) then return nil end
+    if (shell) then
+        // the Beetle Shell breaks instead of Bizzy
+        shell = false
+        hurtT = 1.5
+        PuffAt(bx, by)
+        Sound.noise(110, 14, Sound.NOISE_SHORT, 140, PRI_SFX)
+        return nil
+    end
+    lives = lives - 1
+    hurtT = 2.0
+    // a hit takes away what does not last: the bought sting and the Conker
+    weapon = 0
+    weaponT = 0.0
+    conker = 0
+    PuffAt(bx, by)
+    if (lives <= 0) then
+        OverEnter()
+        return nil
+    end
+    Sfx(220, 150, Sound.SAW, 260, 70, PRI_SFX)
+    return nil
+end
+
+func StingAdd(vx, vy, dy, kind)
+    for (var i = 0; i < MAX_STING; i++)
+        if (sOn[i] == false) then
+            sOn[i] = true
+            sX[i] = Wrap(bx + vx * 0.054)
+            sY[i] = by + dy + vy * 0.054
+            sVX[i] = vx
+            sVY[i] = vy
+            sKind[i] = kind
+            return nil
+        end
+    end
+    return nil
+end
+
+func SeedAdd(heavy, push)
+    var flying = 0
+    for (var i = 0; i < MAX_SEED; i++)
+        if (eOn[i]) then flying = flying + 1 end
+    end
+    var most = 2
+    if (twinSeed) then most = 4 end
+    if (flying >= most) then return false end
+    for (var i = 0; i < MAX_SEED; i++)
+        if (eOn[i] == false) then
+            eOn[i] = true
+            eX[i] = Wrap(bx + face * 6)
+            eY[i] = by + 8
+            eVX[i] = face * (70.0 + push) + bvx * 0.5
+            eVY[i] = 30.0
+            eConker[i] = heavy
+            return true
+        end
+    end
+    return false
+end
+
+// --- the shop, the Snail Cart. Flying into it opens it; Bizzy has to move away
+// before it opens again
+func ShopCheck()
+    var near = (Math.abs(Delta(bx, shopX)) < 16 and by > 170)
+    if (near == false) then
+        shopArmed = true
+    elsif (shopArmed) then
+        inShop = true
+        shopSel = 0
+        shopMsg = 0
+        shopMsgT = 0.0
+        shUp = true
+        shDown = true
+        shSting = true
+        shSeed = true
+        Music("Shop", true)
+        Sfx(660, 110, Sound.TRIANGLE, 90, 990, PRI_SFX)
+    end
+end
+
+// --- the Hollow: it opens once the six nests are down. Flying
+// into it starts the fight, and there is no way back out
+func HollowCheck()
+    if (nestsLeft > 0) then return nil end
+    if (Math.abs(Delta(bx, hollowX)) >= 14 or by <= 180) then return nil end
+    inBoss = true
+    PoolsClear()
+    BugsReset(false)
+    BossSprites()
+    Music("LadyScythe", true)
+    nCount = 0
+    bx = bossCam + 70.0
+    by = 110.0
+    bvx = 0.0
+    bvy = 0.0
+    face = 1
+    hurtT = 2.0
+    hollowMsgT = 0.0
+    bossHp = BOSS_HP
+    bossX = bossCam + 390.0
+    bossY = GROUND_Y - 31.0
+    if (patch == PATCH_POND) then
+        bossHp = STRIDER_HP
+        bossY = STRIDER_Y
+    end
+    if (patch == PATCH_DESERT) then
+        bossHp = CENTI_HP
+        for (var i = 0; i < CENTI_RINGS; i++)
+            cHp[i] = RING_HP
+        end
+        cLeft = CENTI_RINGS
+        cPhase = 1.5708
+        bossFromX = 270.0
+    end
+    bossFace = -1
+    bossHitT = 0.0
+    bossState = 0
+    bossT = 0.0
+    Sfx(110, 160, Sound.SAW, 700, 220, PRI_SFX)
+    return nil
+end
+
+// --- the tall cacti of Cactus Corner are walls: Bizzy goes over them, not through
+func BarsBlock(wasX, wasY)
+    for (var i = 0; i < N_BAR; i++)
+        if (Math.abs(Delta(bx, barX[i])) < 11 and by > barTop[i] - 6) then
+            if (wasY <= barTop[i] - 6) then
+                // it came from above: it stays on the tip
+                by = barTop[i] - 6
+                bvy = 0.0
+            else
+                // it bumps into the side it came from
+                var side = 1
+                if (Delta(wasX, barX[i]) < 0) then side = -1 end
+                bx = Wrap(barX[i] + side * 11.0)
+                bvx = 0.0
+            end
+        end
+    end
+end
+
+// A sting or a seed at x, y: is it inside one of them?
+func BarsHit(x, y)
+    for (var i = 0; i < N_BAR; i++)
+        if (Math.abs(Delta(x, barX[i])) < 6 and y > barTop[i]) then return true end
+    end
+    return false
+end
+
+// --- Bizzy: flight, the screen that follows, the sting and the seeds
+func BizzyStep(dt)
+    var wasX = bx
+    var wasY = by
+    var dx = 0.0
+    var dy = 0.0
+    if (Input.pressed(ACT_LEFT)) then dx = dx - 1 end
+    if (Input.pressed(ACT_RIGHT)) then dx = dx + 1 end
+    if (Input.pressed(ACT_UP)) then dy = dy - 1 end
+    if (Input.pressed(ACT_DOWN)) then dy = dy + 1 end
+    if (dx < 0) then face = -1 end
+    if (dx > 0) then face = 1 end
+    if (dx != 0 and dy != 0) then
+        dx = dx * 0.7071
+        dy = dy * 0.7071
+    end
+    var speed = SPEED
+    if (wings == 1) then speed = 110.0 end
+    if (wings == 2) then speed = 135.0 end
+    var rate = SPEED_UP
+    if (dx == 0) then rate = SLOW_DOWN end
+    bvx = Approach(bvx, dx * speed, rate * dt)
+    rate = SPEED_UP
+    if (dy == 0) then rate = SLOW_DOWN end
+    bvy = Approach(bvy, dy * speed, rate * dt)
+    bx = Wrap(bx + bvx * dt)
+    by = by + bvy * dt
+    if (inBoss) then
+        if (bx < bossCam + 12) then bx = bossCam + 12.0 end
+        if (bx > bossCam + 308) then bx = bossCam + 308.0 end
+    end
+    if (by < FLY_MIN) then
+        by = FLY_MIN
+        bvy = 0.0
+    end
+    if (by > FLY_MAX) then
+        by = FLY_MAX
+        bvy = 0.0
+    end
+    if (patch == PATCH_DESERT and inBoss == false) then BarsBlock(wasX, wasY) end
+    if (hurtT > 0) then hurtT = hurtT - dt end
+
+    // the screen shows two thirds ahead of Bizzy. When Bizzy turns round the screen does not
+    // swing to the other side: it gets there little by little, and only while Bizzy flies that way
+    var want = LOOK_AHEAD
+    if (face < 0) then want = 320.0 - LOOK_AHEAD end
+    var shift = bvx * face * LOOK_SHIFT
+    if (shift < 0) then shift = 0.0 end
+    if (shift > LOOK_MAX) then shift = LOOK_MAX end
+    var togo = Math.abs(want - lookX)
+    if (togo < LOOK_EASE) then shift = shift * (0.25 + 0.75 * togo / LOOK_EASE) end
+    lookX = Approach(lookX, want, shift * dt)
+    camX = Math.floor(Wrap(bx - lookX))
+    if (inBoss) then camX = bossCam end     // the screen stays still during the fight
+    room.scene.setCamera(camX, 0)
+
+    // a bought sting lasts a while, and warns when it has five seconds left
+    if (weaponT > 0) then
+        if (weaponT >= 5 and weaponT - dt < 5) then Sfx(440, 90, Sound.SQUARE, 120, 0, PRI_SFX) end
+        weaponT = weaponT - dt
+        if (weaponT <= 0) then
+            weaponT = 0.0
+            weapon = 0
+        end
+    end
+
+    // the sting: volleys while the button is held, three of them on the screen at most
+    if (Input.pressed(ACT_STING)) then
+        fireT = fireT - dt
+        if (fireT <= 0) then
+            var each = 2
+            if (weapon == 1 or weapon == 2) then each = 3 end
+            if (weapon == 3) then each = 1 end
+            var most = each * 2
+            var flying = 0
+            for (var i = 0; i < MAX_STING; i++)
+                if (sOn[i]) then flying = flying + 1 end
+            end
+            if (flying <= most) then
+                var v = face * STING_SPEED
+                if (weapon == 2) then
+                    StingAdd(v, -70.0, 0.0, 0)
+                    StingAdd(v, 0.0, 0.0, 0)
+                    StingAdd(v, 70.0, 0.0, 0)
+                elsif (weapon == 3) then
+                    StingAdd(face * 300.0, 0.0, 0.0, 1)
+                else
+                    StingAdd(v, 0.0, -3.0, 0)
+                    StingAdd(v, 0.0, 3.0, 0)
+                    if (weapon == 1) then StingAdd(0 - v, 0.0, 0.0, 0) end
+                end
+                fireT = STING_EVERY
+                Sfx(1320, 45, Sound.TRIANGLE, 40, 880, PRI_SMALL)
+            end
+        end
+    else
+        fireT = 0.0
+    end
+
+    // a seed for each press; the Conker goes first, if there is one
+    var seedDown = Input.pressed(ACT_SEED)
+    if (seedDown and wasSeed == false) then
+        var dropped = false
+        if (conker > 0) then
+            dropped = SeedAdd(true, 0.0)
+            if (dropped) then conker = 0 end
+        else
+            dropped = SeedAdd(false, 0.0)
+            if (twinSeed) then SeedAdd(false, 45.0) end
+        end
+        if (dropped) then
+            Sfx(520, 80, Sound.TRIANGLE, 110, 260, PRI_SFX)
+        end
+    end
+    wasSeed = seedDown
+    if (inBoss == false) then
+        ShopCheck()
+        if (inShop == false) then HollowCheck() end
+    end
+end
+
+// --- the shots of the enemies
+func ShotAdd(x, y, vx, vy, g)
+    for (var i = 0; i < MAX_SHOT; i++)
+        if (hOn[i] == false) then
+            hOn[i] = true
+            hX[i] = x
+            hY[i] = y
+            hVX[i] = vx
+            hVY[i] = vy
+            hG[i] = g
+            return true
+        end
+    end
+    return false
+end
+
+func ShotsStep(dt)
+    for (var i = 0; i < MAX_SHOT; i++)
+        if (hOn[i] == false) then continue end
+        hVY[i] = hVY[i] + hG[i] * dt
+        hX[i] = Wrap(hX[i] + hVX[i] * dt)
+        hY[i] = hY[i] + hVY[i] * dt
+        var sx = ScreenX(hX[i])
+        if (sx < -12 or sx > 332 or hY[i] < HUD_H - 8 or hY[i] > GROUND_Y) then
+            hOn[i] = false
+            continue
+        end
+        if (Math.abs(Delta(hX[i], bx)) < 7 and Math.abs(hY[i] - by) < 7 and hurtT <= 0) then
+            hOn[i] = false
+            Hurt()
+        end
+    end
+end
+
+// --- the bugs of Lily Pond
+func BeetleEnd(i)
+    btOn[i] = false
+    btT[i] = 15.0
+    PuffAt(btX[i], BEETLE_Y)
+    DropAt(btX[i], BEETLE_Y - 6, 20, false)
+    score = score + 200
+    Sound.noise(90, 8, Sound.NOISE_SHORT, 110, PRI_SFX)
+end
+
+func StinkEnd(i, shot)
+    kOn[i] = false
+    if (shot) then
+        PuffAt(kX[i], kY[i])
+        DropAt(kX[i], kY[i], 20, false)
+        score = score + 300
+        Sound.noise(90, 8, Sound.NOISE_SHORT, 110, PRI_SFX)
+    end
+end
+
+// --- the Hornet Guards of Cactus Corner
+func GuardEnd(n, shot)
+    hgOn[n] = false
+    hgWait[n] = 12.0
+    if (shot) then
+        PuffAt(hgX[n], hgY[n])
+        DropAt(hgX[n], hgY[n], 20, false)
+        score = score + 250
+        Sound.noise(90, 8, Sound.NOISE_SHORT, 110, PRI_SFX)
+    end
+end
+
+func GuardsStep(dt)
+    for (var n = 0; n < N_NEST; n++)
+        if (hgOn[n] == false) then
+            // another one comes after a while, when nobody is looking, while its nest stands
+            hgWait[n] = hgWait[n] - dt
+            if (hgWait[n] <= 0 and nHp[n] > 0) then
+                var home = ScreenX(nX[n])
+                if (home < -60 or home > 380) then GuardNew(n) end
+            end
+            continue
+        end
+        hgT[n] = hgT[n] + dt
+        var sx = ScreenX(hgX[n])
+        if (hgState[n] == 0) then
+            hgA[n] = hgA[n] + GUARD_TURN * dt
+            hgX[n] = Wrap(nX[n] + GUARD_RADIUS * Math.cos(hgA[n]))
+            hgY[n] = nY[n] + GUARD_RADIUS * 0.8 * Math.sin(hgA[n])
+            if (hgY[n] > GROUND_Y - 10.0) then hgY[n] = GROUND_Y - 10.0 end
+            if (sx > 8 and sx < 312) then
+                hgSeenT[n] = hgSeenT[n] + dt
+            else
+                hgSeenT[n] = 0.0
+            end
+            if (nHp[n] <= 0) then
+                // its nest is down: it goes away
+                hgState[n] = 4
+            elsif (hgSeenT[n] > 0.5 and Math.abs(Delta(bx, nX[n])) < GUARD_NEAR and Math.abs(by - nY[n]) < 110) then
+                hgState[n] = 1
+                hgT[n] = 0.0
+                Sfx(520, 80, Sound.SAW, 350, 780, PRI_SFX)
+            end
+        elsif (hgState[n] == 1) then
+            // it stops and shakes for half a second: the warning. Then it darts at where Bizzy is
+            if (hgT[n] >= 0.5) then
+                var ax = Delta(bx, hgX[n])
+                var ay = by - hgY[n]
+                var d = Math.sqrt(ax * ax + ay * ay)
+                if (d < 1) then d = 1.0 end
+                hgVX[n] = ax / d * GUARD_DART * pace
+                hgVY[n] = ay / d * GUARD_DART * pace
+                hgState[n] = 2
+                hgT[n] = 0.0
+            end
+        elsif (hgState[n] == 2) then
+            hgX[n] = Wrap(hgX[n] + hgVX[n] * dt)
+            hgY[n] = hgY[n] + hgVY[n] * dt
+            if (hgT[n] >= 1.1 or hgY[n] < HUD_H + 10 or hgY[n] > GROUND_Y - 10) then
+                hgState[n] = 3
+                hgT[n] = 0.0
+            end
+        elsif (hgState[n] == 3) then
+            // back to its nest, slowly: the moment to shoot it
+            var tx = Delta(nX[n] + GUARD_RADIUS, hgX[n])
+            var ty = nY[n] - hgY[n]
+            var d = Math.sqrt(tx * tx + ty * ty)
+            if (d < 4) then
+                hgState[n] = 0
+                hgA[n] = 0.0
+                hgSeenT[n] = -1.0
+            else
+                hgX[n] = Wrap(hgX[n] + tx / d * 70.0 * dt)
+                hgY[n] = hgY[n] + ty / d * 70.0 * dt
+            end
+        else
+            hgY[n] = hgY[n] - 90.0 * dt
+            if (hgY[n] < HUD_H - 12) then
+                hgOn[n] = false
+                hgWait[n] = 9999.0
+            end
+        end
+        if (hgOn[n] and Math.abs(Delta(hgX[n], bx)) < 11 and Math.abs(hgY[n] - by) < 10) then Hurt() end
+    end
+end
+
+// A sting or a seed is at x, y: if a bug of the patch is there, it takes the
+// damage and the answer is true
+func BugsHit(x, y, damage, reach)
+    for (var n = 0; n < N_NEST; n++)
+        if (hgOn[n] and Math.abs(Delta(x, hgX[n])) < reach and Math.abs(y - hgY[n]) < reach) then
+            hgHp[n] = hgHp[n] - damage
+            if (hgHp[n] <= 0) then
+                GuardEnd(n, true)
+            else
+                Sfx(170, 90, Sound.SQUARE, 45, 0, PRI_SFX)
+            end
+            return true
+        end
+    end
+    for (var i = 0; i < N_BEETLE; i++)
+        if (btOn[i] and Math.abs(Delta(x, btX[i])) < reach + 2 and Math.abs(y - BEETLE_Y) < reach) then
+            btHp[i] = btHp[i] - damage
+            if (btHp[i] <= 0) then
+                BeetleEnd(i)
+            else
+                Sfx(170, 90, Sound.SQUARE, 45, 0, PRI_SFX)
+            end
+            return true
+        end
+    end
+    for (var i = 0; i < MAX_STINK; i++)
+        if (kOn[i] and Math.abs(Delta(x, kX[i])) < reach and Math.abs(y - kY[i]) < reach) then
+            kHp[i] = kHp[i] - damage
+            if (kHp[i] <= 0) then
+                StinkEnd(i, true)
+            else
+                Sfx(170, 90, Sound.SQUARE, 45, 0, PRI_SFX)
+            end
+            return true
+        end
+    end
+    return false
+end
+
+func BeetlesStep(dt)
+    for (var i = 0; i < N_BEETLE; i++)
+        if (btOn[i] == false) then
+            // it comes back after a while, when nobody is looking, while a nest still stands
+            btT[i] = btT[i] - dt
+            var home = ScreenX(pondBeetleX[i])
+            if (btT[i] <= 0 and nestsLeft > 0 and (home < -60 or home > 380)) then
+                btOn[i] = true
+                btX[i] = pondBeetleX[i]
+                btHp[i] = BEETLE_HP
+                btState[i] = 0
+                btT[i] = 0.0
+                btWait[i] = 1.5
+                btSeenT[i] = 0.0
+            end
+            continue
+        end
+        btT[i] = btT[i] + dt
+        if (btWait[i] > 0) then btWait[i] = btWait[i] - dt end
+        var sx = ScreenX(btX[i])
+        if (sx > 8 and sx < 312) then
+            btSeenT[i] = btSeenT[i] + dt
+        else
+            btSeenT[i] = 0.0
+        end
+        var far = Delta(bx, btX[i])          // where Bizzy is, from the beetle
+        if (btState[i] == 0) then
+            btX[i] = btX[i] + btDir[i] * 14.0 * dt
+            var astray = Delta(btX[i], pondBeetleX[i])
+            if (astray > pondBeetleR[i]) then btDir[i] = -1 end
+            if (astray < 0 - pondBeetleR[i]) then btDir[i] = 1 end
+            // nobody shoots in its first half second on the screen
+            if (btSeenT[i] > 0.5 and btWait[i] <= 0 and Math.abs(far) < 120) then
+                btState[i] = 1
+                btT[i] = 0.0
+                btDir[i] = 1
+                if (far < 0) then btDir[i] = -1 end
+            end
+        elsif (btState[i] == 1) then
+            if (btT[i] >= 0.6) then
+                btState[i] = 2
+                btT[i] = 0.14
+                btBalls[i] = 3
+            end
+        else
+            // the jet: three balls, one after another, that go up and come down near Bizzy
+            if (btBalls[i] > 0 and btT[i] >= 0.14) then
+                btT[i] = 0.0
+                btBalls[i] = btBalls[i] - 1
+                var vx = far / 2.6 + (btBalls[i] - 1) * 8.0
+                if (vx > 48) then vx = 48.0 end
+                if (vx < -48) then vx = -48.0 end
+                ShotAdd(btX[i], BEETLE_Y - 6, vx * pace, -88.0 * pace, 60.0)
+                Sound.noise(70, 4, Sound.NOISE_SHORT, 60, PRI_SMALL)
+            end
+            if (btBalls[i] <= 0 and btT[i] >= 0.4) then
+                btState[i] = 0
+                btT[i] = 0.0
+                btWait[i] = 2.6
+            end
+        end
+        if (Math.abs(far) < 13 and Math.abs(by - BEETLE_Y) < 10) then Hurt() end
+    end
+end
+
+func StinksStep(dt)
+    // one comes every so often while a nest stands, from the side Bizzy looks at
+    stinkT = stinkT - dt
+    if (stinkT <= 0) then
+        stinkT = 2.0
+        var made = false
+        for (var i = 0; i < MAX_STINK; i++)
+            if (kOn[i] == false and made == false and nestsLeft > 0) then
+                made = true
+                kOn[i] = true
+                kSide[i] = face
+                kX[i] = Wrap(bx + face * 250.0)
+                kY[i] = random(60, 150) * 1.0
+                kHp[i] = STINK_HP
+                kState[i] = 0
+                kT[i] = 0.0
+                kLeft[i] = 0
+                kBursts[i] = 2
+                stinkT = 9.0
+            end
+        end
+    end
+    for (var i = 0; i < MAX_STINK; i++)
+        if (kOn[i] == false) then continue end
+        kT[i] = kT[i] + dt
+        var far = Delta(kX[i], bx)           // where it is, from Bizzy
+        var sx = ScreenX(kX[i])
+        if (kState[i] == 0) then
+            // it flies in until it is a third of a screen from Bizzy, and stops
+            kX[i] = Wrap(kX[i] - kSide[i] * 80.0 * pace * dt)
+            if (Math.abs(far) < 110 and sx > 16 and sx < 304) then
+                kState[i] = 1
+                kT[i] = 0.0
+            end
+            if (kT[i] > 8) then StinkEnd(i, false) end
+        elsif (kState[i] == 1) then
+            // it hovers a moment before each burst: that is the warning
+            var wait = 0.7
+            if (kBursts[i] < 2) then wait = 1.6 end
+            if (kT[i] >= wait) then
+                if (sx > 8 and sx < 312) then
+                    kState[i] = 2
+                    kT[i] = 0.3
+                    kLeft[i] = 3
+                else
+                    // Bizzy has flown off: nobody shoots from outside the screen
+                    kState[i] = 3
+                    kT[i] = 0.0
+                end
+            end
+        elsif (kState[i] == 2) then
+            if (kT[i] >= 0.3) then
+                kT[i] = 0.0
+                kLeft[i] = kLeft[i] - 1
+                var ax = Delta(bx, kX[i])
+                var ay = by - kY[i]
+                var d = Math.sqrt(ax * ax + ay * ay)
+                if (d < 1) then d = 1.0 end
+                ShotAdd(kX[i], kY[i] + 4, ax / d * SHOT_SPEED * pace, ay / d * SHOT_SPEED * pace, 0.0)
+                Sfx(700, 80, Sound.SQUARE, 60, 350, PRI_SFX)
+                if (kLeft[i] <= 0) then
+                    kBursts[i] = kBursts[i] - 1
+                    kState[i] = 1
+                    if (kBursts[i] <= 0) then kState[i] = 3 end
+                    kT[i] = 0.0
+                end
+            end
+        else
+            // it leaves, up and away
+            kX[i] = Wrap(kX[i] + kSide[i] * 90.0 * dt)
+            kY[i] = kY[i] - 50.0 * dt
+            if (sx < -30 or sx > 350 or kY[i] < HUD_H - 10) then StinkEnd(i, false) end
+        end
+        if (kOn[i] and Math.abs(far) > 420) then StinkEnd(i, false) end
+        if (kOn[i] and Math.abs(far) < 12 and Math.abs(kY[i] - by) < 10 and hurtT <= 0) then
+            StinkEnd(i, true)
+            Hurt()
+        end
+    end
+end
+
+func StingsStep(dt)
+    for (var i = 0; i < MAX_STING; i++)
+        if (sOn[i] == false) then continue end
+        sX[i] = Wrap(sX[i] + sVX[i] * dt)
+        sY[i] = sY[i] + sVY[i] * dt
+        var sx = ScreenX(sX[i])
+        if (sx < -8 or sx > 328 or sY[i] < HUD_H + 2 or sY[i] > GROUND_Y - 2) then
+            sOn[i] = false
+            continue
+        end
+        // a tall cactus of the desert stops it
+        if (patch == PATCH_DESERT and inBoss == false) then
+            if (BarsHit(sX[i], sY[i])) then
+                sOn[i] = false
+                continue
+            end
+        end
+        for (var j = 0; j < MAX_FLY; j++)
+            if (sOn[i] and fOn[j] and fT[j] >= 0) then
+                if (Math.abs(Delta(sX[i], fX[j])) < 10 and Math.abs(sY[i] - fY[j]) < 8) then
+                    // a Thorn Lance goes on; anything else stops here
+                    if (sKind[i] != 1) then sOn[i] = false end
+                    FlyEnd(j, true)
+                end
+            end
+        end
+        if (sOn[i] and patch != PATCH_MEADOW) then
+            var harm = 1
+            if (sKind[i] == 1) then harm = 2 end
+            if (BugsHit(sX[i], sY[i], harm, 9)) then
+                if (sKind[i] != 1) then sOn[i] = false end
+            end
+        end
+        for (var n = 0; n < nCount; n++)
+            if (sOn[i] and nHp[n] > 0 and Math.abs(sY[i] - nY[n]) < 21) then
+                if (Math.abs(Delta(sX[i], nX[n])) < 13) then
+                    sOn[i] = false
+                    if (sKind[i] == 1) then
+                        NestHit(n, 2)
+                    else
+                        NestHit(n, 1)
+                    end
+                end
+            end
+        end
+    end
+end
+
+func SeedsStep(dt)
+    for (var i = 0; i < MAX_SEED; i++)
+        if (eOn[i] == false) then continue end
+        eVY[i] = eVY[i] + SEED_GRAVITY * dt
+        eX[i] = Wrap(eX[i] + eVX[i] * dt)
+        eY[i] = eY[i] + eVY[i] * dt
+        if (patch == PATCH_DESERT and inBoss == false) then
+            if (BarsHit(eX[i], eY[i])) then
+                eOn[i] = false
+                PuffAt(eX[i], eY[i])
+                continue
+            end
+        end
+        // a seed is what reaches the beetles on their pads: one is enough
+        if (patch != PATCH_MEADOW) then
+            var harm = 4
+            if (eConker[i]) then harm = 8 end
+            if (BugsHit(eX[i], eY[i], harm, 11)) then
+                eOn[i] = false
+                PuffAt(eX[i], eY[i])
+                continue
+            end
+        end
+        if (eY[i] >= GROUND_Y - 3) then
+            eOn[i] = false
+            PuffAt(eX[i], GROUND_Y - 6)
+            Sound.noise(60, 10, Sound.NOISE_DARK, 80, PRI_SFX)
+            continue
+        end
+        for (var j = 0; j < MAX_FLY; j++)
+            if (eOn[i] and fOn[j] and fT[j] >= 0) then
+                if (Math.abs(Delta(eX[i], fX[j])) < 10 and Math.abs(eY[i] - fY[j]) < 10) then
+                    FlyEnd(j, true)
+                end
+            end
+        end
+        for (var n = 0; n < nCount; n++)
+            if (eOn[i] and nHp[n] > 0 and Math.abs(eY[i] - nY[n]) < 23) then
+                if (Math.abs(Delta(eX[i], nX[n])) < 15) then
+                    eOn[i] = false
+                    PuffAt(eX[i], eY[i])
+                    // a seed takes a quarter of a nest; a Conker, all of it
+                    if (eConker[i]) then
+                        NestHit(n, NEST_HP)
+                    else
+                        NestHit(n, 4)
+                    end
+                end
+            end
+        end
+    end
+end
+
+func NestsStep(dt)
+    if (hollowMsgT > 0) then hollowMsgT = hollowMsgT - dt end
+    if (rowsQuiet > 0) then rowsQuiet = rowsQuiet - dt end
+    for (var n = 0; n < nCount; n++)
+        if (nShake[n] > 0) then nShake[n] = nShake[n] - dt end
+        if (nHp[n] <= 0) then continue end
+        var far = Math.abs(Delta(bx, nX[n]))
+        if (far < 16 and Math.abs(by - nY[n]) < 25) then Hurt() end
+        if (far < NEST_NEAR) then
+            nTimer[n] = nTimer[n] - dt
+            if (nTimer[n] <= 0 and nWaves[n] < 2) then
+                if (WaveStart(n)) then
+                    nTimer[n] = NEST_EVERY
+                else
+                    nTimer[n] = 0.5
+                end
+            end
+        end
+    end
+end
+
+// The wedges of Wasps: each one flies level, high up, until Bizzy is close ahead
+// of it. Then it comes down to where Bizzy was at that moment, goes past, and
+// climbs back. It does not dive in its first half second on the screen, nor
+// when Bizzy is already too close: then it flies past overhead
+func WedgesStep(dt)
+    for (var w = 0; w < MAX_WAVE; w++)
+        if (wOn[w] == false or wKind[w] != 1) then continue end
+        wX[w] = Wrap(wX[w] + wDir[w] * WASP_SPEED * pace * dt)
+        var ahead = wDir[w] * Delta(bx, wX[w])
+        var sx = ScreenX(wX[w])
+        if (sx > 0 and sx < 320) then wSeenT[w] = wSeenT[w] + dt end
+        if (wState[w] == 0) then
+            wY[w] = Approach(wY[w], wCruise[w], WASP_CLIMB * dt)
+            if (wSeenT[w] > 0.5 and ahead > WASP_TOO_NEAR and ahead < WASP_NEAR) then
+                wState[w] = 1
+                wGoal[w] = by
+                if (wGoal[w] < HUD_H + 30.0) then wGoal[w] = HUD_H + 30.0 end
+                if (wGoal[w] > GROUND_Y - 30.0) then wGoal[w] = GROUND_Y - 30.0 end
+                Sfx(190, 70, Sound.SAW, 220, 380, PRI_SFX)
+            end
+        elsif (wState[w] == 1) then
+            wY[w] = Approach(wY[w], wGoal[w], WASP_DIVE * pace * dt)
+            // the whole wedge has gone past Bizzy
+            if (ahead < -44) then wState[w] = 2 end
+        else
+            wY[w] = Approach(wY[w], wCruise[w], WASP_CLIMB * dt)
+        end
+    end
+end
+
+func FliesStep(dt)
+    WedgesStep(dt)
+    for (var i = 0; i < MAX_FLY; i++)
+        if (fOn[i] == false) then continue end
+        fT[i] = fT[i] + dt
+        if (fT[i] < 0) then continue end
+        var w = fWave[i]
+        if (wKind[w] == 1) then
+            // a Wasp keeps its place behind the leader; the wedge opens as it comes out
+            var k = fSlot[i]
+            var open = fT[i] * 2.5
+            if (open > 1) then open = 1.0 end
+            fX[i] = Wrap(wX[w] - wDir[w] * wedgeBack[k])
+            fY[i] = wY[w] + wedgeSide[k] * open
+        elsif (wKind[w] == 3) then
+            // a Locust hops: it comes down to the ground and crosses in long jumps
+            fX[i] = Wrap(fX[i] + fDir[i] * LOCUST_SPEED * pace * dt)
+            fBase[i] = Approach(fBase[i], GROUND_Y - 8.0, 140.0 * dt)
+            fY[i] = fBase[i] - fGoal[i] * Math.abs(Math.sin(fT[i] * LOCUST_HOPS))
+            if (fY[i] < HUD_H + 12.0) then fY[i] = HUD_H + 12.0 end
+        elsif (wKind[w] == 2) then
+            // a Ladybug flies in loops: it goes on, curls up and back over itself, and goes on.
+            // The five of a row go through the same loop one after another
+            var curl = fT[i] * LADY_TURN
+            fX[i] = Wrap(fX[i] + fDir[i] * (LADY_SPEED * pace - LADY_LOOP * LADY_TURN * Math.cos(curl)) * dt)
+            fBase[i] = Approach(fBase[i], fGoal[i], 60.0 * dt)
+            fY[i] = fBase[i] - LADY_LOOP * (1.0 - Math.cos(curl))
+        else
+            fX[i] = Wrap(fX[i] + fDir[i] * FLY_SPEED * pace * dt)
+            fBase[i] = Approach(fBase[i], fGoal[i], 60.0 * dt)
+            fY[i] = fBase[i] + 14.0 * Math.sin(fT[i] * 4.0)
+        end
+        var far = Delta(fX[i], bx)
+        var sx = ScreenX(fX[i])
+        if (sx > 0 and sx < 320) then fSeen[i] = true end
+        // it leaves once it has crossed the screen, or if Bizzy got too far away
+        if (Math.abs(far) > 560 or (fSeen[i] and (sx < -60 or sx > 380))) then
+            FlyEnd(i, false)
+        elsif (Math.abs(far) < 12 and Math.abs(fY[i] - by) < 9 and hurtT <= 0) then
+            FlyEnd(i, true)
+            Hurt()
+        end
+    end
+end
+
+func DropsStep(dt)
+    for (var i = 0; i < MAX_DROP; i++)
+        if (dOn[i] == false) then continue end
+        dLife[i] = dLife[i] - dt
+        if (dLife[i] <= 0) then
+            dOn[i] = false
+            continue
+        end
+        dVY[i] = dVY[i] + 300.0 * dt
+        dY[i] = dY[i] + dVY[i] * dt
+        if (dY[i] > GROUND_Y - 7) then
+            dY[i] = GROUND_Y - 7
+            if (dVY[i] > 50) then
+                dVY[i] = 0.0 - dVY[i] * 0.45
+            else
+                dVY[i] = 0.0
+            end
+        end
+        if (Math.abs(Delta(dX[i], bx)) < 13 and Math.abs(dY[i] - by) < 13) then
+            dOn[i] = false
+            nectar = nectar + dVal[i]
+            if (nectar > 9999) then nectar = 9999 end
+            Sfx(988, 110, Sound.SQUARE, 60, 1976, PRI_SFX)
+        end
+    end
+end
+
+func PuffsStep(dt)
+    for (var i = 0; i < MAX_PUFF; i++)
+        if (pOn[i]) then
+            pT[i] = pT[i] + dt
+            if (pT[i] >= 0.3) then pOn[i] = false end
+        end
+    end
+end
+
+// --- the sky: five plain bands of colour. Between two bands, a row of tiles of
+// the layer Sky of the room dithers one colour into the next. It is painted this
+// way, and not with an image, because a full-screen image takes a third of the
+// time of a frame on a board.
+var skyY = [0, 64, 96, 144, 176, 240]
+
+func SkyDraw()
+    for (var i = 0; i < 5; i++)
+        Draw.color = skyDay[i]
+        Draw.rect(0, skyY[i], 320, skyY[i + 1] - skyY[i], true)
+    end
+end
+
+// --- the strip at the top: points, nectar and lives, and under them the sting
+// in use, the radar and the seed in use
+const RADAR_X = 80
+const RADAR_Y = 12
+const RADAR_W = 160           // 160 pixels for the 1600 of the ring: one for every ten
+const RADAR_H = 10
+var frScore = TxtFrames("SCORE")
+var frWeapon = [TxtFrames("TWIN"), TxtFrames("BACK"), TxtFrames("FAN"), TxtFrames("LANCE")]
+var frSeed = TxtFrames("SEED")
+var frTwinSeed = TxtFrames("TWIN")
+var frConker = TxtFrames("CONKER")
+var frHollow = TxtFrames("THE HOLLOW IS OPEN!")
+var frWarning = TxtFrames("WARNING")
+var frBossName = [TxtFrames("LADY SCYTHE"), TxtFrames("BIG STRIDER"), TxtFrames("HUNDRED LEGS")]
+var frPatchClear = [TxtFrames("CLOVER MEADOW CLEAR!"), TxtFrames("LILY POND CLEAR!"), TxtFrames("CACTUS CORNER CLEAR!")]
+var frPatch = [TxtFrames("PATCH 1 - CLOVER MEADOW"), TxtFrames("PATCH 2 - LILY POND"), TxtFrames("PATCH 3 - CACTUS CORNER")]
+
+// A line of text in the middle of the screen, across, on a dark plate
+func Plate(frames, color, y)
+    var w = len(frames) * TXT_STEP + 10
+    Draw.color = 0x241634
+    Draw.rect(int((320 - w) / 2), y - 3, w, 13, true)
+    TxtDrawCentered(frames, color, y)
+end
+
+// A notice during the game
+func Notice(frames, color)
+    Plate(frames, color, 59)
+end
+
+// Bizzy is always in the middle of the radar and the ring turns around it, so
+// the nearest nest on each side is the nearest dot on each side. How high a dot
+// is says how high the nest hangs. The square is the shop.
+func RadarDraw()
+    Draw.color = 0x4E4070
+    Draw.rect(RADAR_X, RADAR_Y, RADAR_W, RADAR_H, true)
+    Draw.color = 0x170D24
+    Draw.rect(RADAR_X + 1, RADAR_Y + 1, RADAR_W - 2, RADAR_H - 2, true)
+    if (inBoss) then
+        // there is nowhere to go during the fight: the radar gives her name
+        TxtDrawCentered(frBossName[patch], TXT_WHITE, RADAR_Y + 1)
+        return nil
+    end
+    // the part of the ring that is on the screen
+    var left = 160 - int(lookX / 10)
+    Draw.color = 0xB9A8DC
+    Draw.rect(left, RADAR_Y + 1, 1, RADAR_H - 2, true)
+    Draw.rect(left + 32, RADAR_Y + 1, 1, RADAR_H - 2, true)
+    Draw.rect(left + 1, RADAR_Y + 1, 1, 1, true)
+    Draw.rect(left + 1, RADAR_Y + RADAR_H - 2, 1, 1, true)
+    Draw.rect(left + 31, RADAR_Y + 1, 1, 1, true)
+    Draw.rect(left + 31, RADAR_Y + RADAR_H - 2, 1, 1, true)
+    var cart = 160 + int(Delta(shopX, bx) / 10)
+    Draw.color = 0x74D6C6
+    Draw.rect(cart - 1, RADAR_Y + 5, 3, 3, true)
+    for (var n = 0; n < nCount; n++)
+        if (nHp[n] > 0) then
+            var rx = 160 + int(Delta(nX[n], bx) / 10)
+            if (rx < RADAR_X + 2) then rx = RADAR_X + 2 end
+            if (rx > RADAR_X + RADAR_W - 3) then rx = RADAR_X + RADAR_W - 3 end
+            var ry = RADAR_Y + 2 + int(nY[n] / 40)
+            Draw.color = 0xF47B2A
+            Draw.rect(rx - 1, ry - 1, 3, 3, true)
+            Draw.color = 0xFFD84A
+            Draw.rect(rx, ry, 1, 1, true)
+        end
+    end
+    // the open Hollow blinks
+    if (nestsLeft <= 0 and int(gameT * 4) mod 2 == 0) then
+        var hx = 160 + int(Delta(hollowX, bx) / 10)
+        Draw.color = 0xFFD84A
+        Draw.rect(hx - 1, RADAR_Y + 5, 3, 3, true)
+    end
+    var my = RADAR_Y + 2 + int(by / 40)
+    Draw.color = 0xFFF4B0
+    Draw.rect(159, my, 3, 1, true)
+    Draw.rect(160, my - 1, 1, 3, true)
+end
+
+func HudDraw()
+    Draw.color = 0x241634
+    Draw.rect(0, 0, 320, HUD_H - 1, true)
+    Draw.color = 0x4E4070
+    Draw.rect(0, HUD_H - 1, 320, 1, true)
+    TxtDraw(frScore, TXT_LILAC, 4, 2)
+    TxtNumber(score, 6, TXT_WHITE, 40, 2)
+    sprDrop.x = 127
+    sprDrop.y = 6
+    sprDrop.frame = 0
+    Draw.sprite(sprDrop)
+    TxtNumber(nectar, 4, TXT_YELLOW, 135, 2)
+    if (shell) then
+        sprIcon.x = 176
+        sprIcon.y = 6
+        sprIcon.frame = 7
+        Draw.sprite(sprIcon)
+    end
+    sprLife.y = 5
+    for (var i = 0; i < lives; i++)
+        sprLife.x = 312 - i * 11
+        Draw.sprite(sprLife)
+    end
+    // the sting in use, and how long it lasts: the bar blinks in its last five seconds
+    TxtDraw(frWeapon[weapon], TXT_LILAC, 4, 13)
+    if (weaponT > 0) then
+        Draw.color = 0x4E4070
+        Draw.rect(38, 14, 38, 5, true)
+        Draw.color = 0x170D24
+        Draw.rect(39, 15, 36, 3, true)
+        if (weaponT > 5 or int(weaponT * 6) mod 2 == 0) then
+            Draw.color = 0x4AA6EA
+            Draw.rect(39, 15, int(36 * weaponT / weaponMax), 3, true)
+        end
+    end
+    if (conker > 0) then
+        TxtDrawRight(frConker, TXT_YELLOW, 316, 13)
+    elsif (twinSeed) then
+        TxtDrawRight(frTwinSeed, TXT_LILAC, 316, 13)
+    else
+        TxtDrawRight(frSeed, TXT_LILAC, 316, 13)
+    end
+    RadarDraw()
+    if (inBoss) then
+        if (bossState == 0 and int(bossT * 5) mod 2 == 0) then Notice(frWarning, TXT_YELLOW) end
+        if (bossState == 9) then Notice(frPatchClear[patch], TXT_YELLOW) end
+    elsif (hollowMsgT > 0 and inShop == false) then
+        Notice(frHollow, TXT_WHITE)
+    elsif (patchMsgT > 0 and inShop == false) then
+        Notice(frPatch[patch], TXT_WHITE)
+    end
+end
+
+// What flies, falls and bursts, in the order it is painted
+func ThingsDraw()
+    for (var i = 0; i < MAX_DROP; i++)
+        if (dOn[i]) then
+            // a drop blinks in its last two seconds
+            if (dLife[i] > 2 or int(dLife[i] * 10) mod 2 == 0) then
+                if (dBig[i]) then
+                    Put(sprDropBig, dX[i], dY[i], 0)
+                else
+                    Put(sprDrop, dX[i], dY[i], 0)
+                end
+            end
+        end
+    end
+    var wing = int(gameT * 14) mod 2
+    for (var i = 0; i < MAX_FLY; i++)
+        if (fOn[i] and fT[i] >= 0) then
+            if (wKind[fWave[i]] == 1) then
+                // the Wasp is drawn heading left
+                sprWasp.flipX = (wDir[fWave[i]] > 0)
+                Put(sprWasp, fX[i], fY[i], (wing + i) mod 2)
+            elsif (wKind[fWave[i]] == 2) then
+                Put(sprLady, fX[i], fY[i], (wing + i) mod 2)
+            elsif (wKind[fWave[i]] == 3) then
+                // the Locust is drawn heading left: legs folded near the ground, stretched in the air
+                var hop = 1
+                if (fY[i] > GROUND_Y - 22) then hop = 0 end
+                sprHop.flipX = (fDir[i] > 0)
+                Put(sprHop, fX[i], fY[i], hop)
+            else
+                Put(sprFly, fX[i], fY[i], (wing + i) mod 2)
+            end
+        end
+    end
+    if (patch == PATCH_POND and inBoss == false) then
+        for (var i = 0; i < N_BEETLE; i++)
+            if (btOn[i]) then
+                // the beetle is drawn heading left
+                var bf = (int(gameT * 6) + i) mod 2
+                if (btState[i] >= 1) then bf = 2 end
+                sprBeetle.flipX = (btDir[i] > 0)
+                Put(sprBeetle, btX[i], BEETLE_Y, bf)
+            end
+        end
+        for (var i = 0; i < MAX_STINK; i++)
+            if (kOn[i]) then Put(sprStink, kX[i], kY[i] + 2.0 * Math.sin(kT[i] * 6.0), (wing + i) mod 2) end
+        end
+    end
+    if (patch == PATCH_DESERT and inBoss == false) then
+        for (var n = 0; n < N_NEST; n++)
+            if (hgOn[n]) then
+                var jit = 0
+                if (hgState[n] == 1) then jit = (int(hgT[n] * 30) mod 2) * 2 - 1 end
+                Put(sprHornet, hgX[n] + jit, hgY[n], (wing + n) mod 2)
+            end
+        end
+    end
+    for (var i = 0; i < MAX_SHOT; i++)
+        if (hOn[i]) then Put(sprShot, hX[i], hY[i], 0) end
+    end
+    for (var i = 0; i < MAX_SEED; i++)
+        if (eOn[i]) then
+            if (eConker[i]) then
+                Put(sprConker, eX[i], eY[i], 0)
+            else
+                Put(sprSeed, eX[i], eY[i], 0)
+            end
+        end
+    end
+    for (var i = 0; i < MAX_STING; i++)
+        if (sOn[i]) then
+            if (sKind[i] == 1) then
+                sprThorn.flipX = (sVX[i] < 0)
+                Put(sprThorn, sX[i], sY[i], 0)
+            else
+                sprSting.flipX = (sVX[i] < 0)
+                Put(sprSting, sX[i], sY[i], 0)
+            end
+        end
+    end
+    if (gameMode == MODE_PLAY and (hurtT <= 0 or int(hurtT * 10) mod 2 == 1)) then
+        sprBizzy.flipX = (face < 0)
+        Put(sprBizzy, bx, by, wing)
+    end
+    for (var i = 0; i < MAX_PUFF; i++)
+        if (pOn[i]) then Put(sprPuff, pX[i], pY[i], int(pT[i] * 10)) end
+    end
+end
+
+// The meadow as it stands: the sky, the layers of tiles, the cart, the Hollow and the nests
+func MeadowDraw()
+    SkyDraw()
+    RoomDraw()
+    Put(sprCart, shopX, GROUND_Y - 24, 0)
+    if (nestsLeft <= 0) then
+        Put(sprHollow, hollowX, GROUND_Y - 8, int(gameT * 2) mod 2)
+    end
+    for (var n = 0; n < nCount; n++)
+        if (nHp[n] > 0) then
+            var shake = 0
+            if (nShake[n] > 0) then shake = (int(nShake[n] * 60) mod 2) * 2 - 1 end
+            var f = 0
+            if (nHp[n] <= 10) then f = 1 end
+            if (nHp[n] <= 5) then f = 2 end
+            if (nHang[n]) then
+                Put(sprNestHang, nX[n] + shake, nY[n], f)
+            else
+                Put(sprNest, nX[n] + shake, nY[n], f)
+            end
+        end
+    end
+end
+
+func DrawAll()
+    MeadowDraw()
+    ThingsDraw()
+    HudDraw()
+end
+
+// --- inside the shop. The garden waits outside: nothing moves there
+var frWelcome = TxtFrames("WELCOME!")
+var frExit = TxtFrames("EXIT")
+var frOwned = TxtFrames("OWNED")
+var frNoNectar = TxtFrames("NOT ENOUGH NECTAR")
+var frThanks = TxtFrames("THANK YOU!")
+var frItem = [TxtFrames("BACK STING"), TxtFrames("FAN STING"), TxtFrames("THORN LANCE"), TxtFrames("TWIN SEED"), TxtFrames("CONKER"), TxtFrames("DRAGONFLY WINGS"), TxtFrames("HAWK MOTH WINGS"), TxtFrames("BEETLE SHELL"), TxtFrames("ROYAL JELLY")]
+var frAbout = [TxtFrames("ONE MORE STING BACKWARDS - 30 S"), TxtFrames("THREE STINGS IN A FAN - 20 S"), TxtFrames("GOES THROUGH ENEMIES - 15 S"), TxtFrames("TWO SEEDS AT A TIME"), TxtFrames("KNOCKS A NEST DOWN IN ONE HIT"), TxtFrames("FLY FASTER"), TxtFrames("FLY MUCH FASTER"), TxtFrames("TAKES ONE HIT FOR YOU"), TxtFrames("ONE MORE LIFE")]
+var frAboutExit = TxtFrames("BACK TO THE MEADOW")
+
+// true when Bizzy already has it, or something better
+func ShopOwned(i)
+    if (i == 3) then return twinSeed end
+    if (i == 4) then return (conker > 0) end
+    if (i == 5) then return (wings >= 1) end
+    if (i == 6) then return (wings >= 2) end
+    if (i == 7) then return shell end
+    if (i == 8) then return (lives >= MAX_LIVES) end
+    return false
+end
+
+func ShopSay(what)
+    shopMsg = what
+    shopMsgT = 1.6
+end
+
+func ShopBuy(i)
+    if (ShopOwned(i)) then return nil end
+    if (nectar < itemPrice[i]) then
+        ShopSay(1)
+        Sfx(150, 110, Sound.SQUARE, 160, 0, PRI_SFX)
+        return nil
+    end
+    nectar = nectar - itemPrice[i]
+    if (i == 0) then
+        weapon = 1
+        weaponMax = 30.0
+    elsif (i == 1) then
+        weapon = 2
+        weaponMax = 20.0
+    elsif (i == 2) then
+        weapon = 3
+        weaponMax = 15.0
+    elsif (i == 3) then
+        twinSeed = true
+    elsif (i == 4) then
+        conker = 1
+    elsif (i == 5) then
+        wings = 1
+    elsif (i == 6) then
+        wings = 2
+    elsif (i == 7) then
+        shell = true
+    else
+        lives = lives + 1
+    end
+    if (i <= 2) then weaponT = weaponMax end
+    // every purchase makes that thing dearer for the rest of the game:
+    // a fifth more, and the life twice as much
+    if (i == 8) then
+        itemPrice[i] = itemPrice[i] * 2
+    else
+        itemPrice[i] = ((itemPrice[i] * 12 + 50) div 100) * 10
+    end
+    if (itemPrice[i] > 9990) then itemPrice[i] = 9990 end
+    ShopSay(2)
+    Sfx(784, 120, Sound.SQUARE, 70, 1568, PRI_SFX)
+    return nil
+end
+
+func ShopLeave()
+    inShop = false
+    shopArmed = false
+    hurtT = 1.5
+    by = by - 28
+    if (by < FLY_MIN) then by = FLY_MIN end
+    bvx = 0.0
+    bvy = 0.0
+    wasSeed = true            // so the press that leaves does not drop a seed
+    fireT = 0.3
+    PatchMusic()
+end
+
+func ShopStep(dt)
+    var up = Input.pressed(ACT_UP)
+    var down = Input.pressed(ACT_DOWN)
+    var sting = Input.pressed(ACT_STING)
+    var seed = Input.pressed(ACT_SEED)
+    if (shopMsgT > 0) then shopMsgT = shopMsgT - dt end
+    if (up and shUp == false) then
+        shopSel = (shopSel + SHOP_ITEMS) mod (SHOP_ITEMS + 1)
+        shopMsgT = 0.0
+    end
+    if (down and shDown == false) then
+        shopSel = (shopSel + 1) mod (SHOP_ITEMS + 1)
+        shopMsgT = 0.0
+    end
+    if (sting and shSting == false) then
+        if (shopSel == SHOP_ITEMS) then
+            ShopLeave()
+        else
+            ShopBuy(shopSel)
+        end
+    end
+    if (seed and shSeed == false) then ShopLeave() end
+    shUp = up
+    shDown = down
+    shSting = sting
+    shSeed = seed
+end
+
+func ShopDraw()
+    Draw.color = 0x322744
+    Draw.rect(0, HUD_H, 320, 240 - HUD_H, true)
+    Draw.color = 0x241634
+    Draw.rect(88, 30, 226, 172, true)
+    HudDraw()
+    sprCart.x = 44
+    sprCart.y = 130
+    sprCart.frame = 0
+    Draw.sprite(sprCart)
+    TxtDraw(frWelcome, TXT_YELLOW, 20, 164)
+    for (var i = 0; i <= SHOP_ITEMS; i++)
+        var y = 36 + i * 16
+        if (i == shopSel) then
+            Draw.color = 0x473A5E
+            Draw.rect(90, y - 3, 222, 14, true)
+            sprSting.flipX = false
+            sprSting.x = 98
+            sprSting.y = y + 4
+            sprSting.frame = 0
+            Draw.sprite(sprSting)
+        end
+        if (i == SHOP_ITEMS) then
+            TxtDraw(frExit, TXT_WHITE, 122, y)
+        else
+            sprIcon.x = 111
+            sprIcon.y = y + 3
+            sprIcon.frame = i
+            Draw.sprite(sprIcon)
+            if (ShopOwned(i)) then
+                TxtDraw(frItem[i], TXT_LILAC, 122, y)
+                TxtDrawRight(frOwned, TXT_LILAC, 308, y)
+            elsif (nectar < itemPrice[i]) then
+                TxtDraw(frItem[i], TXT_LILAC, 122, y)
+                TxtValue(itemPrice[i], TXT_LILAC, 308, y)
+            else
+                TxtDraw(frItem[i], TXT_WHITE, 122, y)
+                TxtValue(itemPrice[i], TXT_YELLOW, 308, y)
+            end
+        end
+    end
+    if (shopMsgT > 0 and shopMsg == 1) then
+        TxtDrawCentered(frNoNectar, TXT_WHITE, 214)
+    elsif (shopMsgT > 0 and shopMsg == 2) then
+        TxtDrawCentered(frThanks, TXT_YELLOW, 214)
+    elsif (shopSel == SHOP_ITEMS) then
+        TxtDrawCentered(frAboutExit, TXT_LILAC, 214)
+    else
+        TxtDrawCentered(frAbout[shopSel], TXT_LILAC, 214)
+    end
+end
+
+// --- the fight with Lady Scythe
+
+func BossGo(state)
+    bossState = state
+    bossT = 0.0
+end
+
+func BossHurt(damage)
+    bossHp = bossHp - damage
+    bossHitT = 0.15
+    score = score + 50 * damage
+    if (bossHp <= 0) then
+        bossHp = 0
+        score = score + 5000
+        BossGo(6)
+        Music("Clear", false)
+        Sound.noise(170, 26, Sound.NOISE_DARK, 600, PRI_SFX)
+    else
+        Sfx(330, 130, Sound.SQUARE, 70, 165, PRI_SFX)
+    end
+end
+
+// A sting or a seed that hits her anywhere but the bowed head just bounces off
+func BossBounce(x, y)
+    PuffAt(x, y)
+    Sfx(1760, 50, Sound.SQUARE, 25, 0, PRI_SMALL)
+end
+
+func BossShots()
+    if (bossState < 1 or bossState > 5) then return nil end
+    var open = (bossState == 5)
+    var hx = bossX + bossFace * 9.0
+    var hy = bossY - 15.0
+    if (open) then
+        hx = bossX + bossFace * 22.0
+        hy = bossY + 2.0
+    end
+    for (var i = 0; i < MAX_STING; i++)
+        if (sOn[i] == false) then continue end
+        if (Math.abs(sX[i] - hx) < 13 and Math.abs(sY[i] - hy) < 11) then
+            sOn[i] = false
+            if (open == false) then
+                BossBounce(sX[i], sY[i])
+            elsif (sKind[i] == 1) then
+                BossHurt(2)
+            else
+                BossHurt(1)
+            end
+        elsif (Math.abs(sX[i] - bossX) < 20 and Math.abs(sY[i] - bossY) < 26) then
+            sOn[i] = false
+            BossBounce(sX[i], sY[i])
+        end
+    end
+    for (var i = 0; i < MAX_SEED; i++)
+        if (eOn[i] == false) then continue end
+        if (Math.abs(eX[i] - hx) < 13 and Math.abs(eY[i] - hy) < 12) then
+            eOn[i] = false
+            if (open == false) then
+                BossBounce(eX[i], eY[i])
+            elsif (eConker[i]) then
+                BossHurt(8)
+            else
+                BossHurt(4)
+            end
+        elsif (Math.abs(eX[i] - bossX) < 20 and Math.abs(eY[i] - bossY) < 26) then
+            eOn[i] = false
+            BossBounce(eX[i], eY[i])
+        end
+    end
+    return nil
+end
+
+// The fight is over: on to the next patch. After the last one the garden starts again
+func BossLeave()
+    PatchSet((patch + 1) mod N_PATCH)
+    BizzyHome()
+    patchMsgT = 3.0
+    PatchMusic()
+end
+
+func BossStep(dt)
+    bossT = bossT + dt
+    if (bossHitT > 0) then bossHitT = bossHitT - dt end
+    // she gets quicker with each third of her strength she loses
+    var third = 0
+    if (bossHp <= 20) then third = 1 end
+    if (bossHp <= 10) then third = 2 end
+    if (bossState == 0) then
+        bossX = Approach(bossX, bossCam + 250.0, 70.0 * dt)
+        if (bossT >= 2.0) then BossGo(1) end
+    elsif (bossState == 1) then
+        if (bossT >= 0.7 - third * 0.2) then
+            // a hop that leaves her within reach of Bizzy, facing it
+            bossFace = -1
+            if (bx > bossX) then bossFace = 1 end
+            bossFromX = bossX
+            bossToX = bx - bossFace * 58.0
+            if (bossToX < bossCam + 40) then bossToX = bossCam + 40.0 end
+            if (bossToX > bossCam + 280) then bossToX = bossCam + 280.0 end
+            BossGo(2)
+        end
+    elsif (bossState == 2) then
+        var t = bossT / 0.5
+        if (t > 1) then t = 1.0 end
+        bossX = bossFromX + (bossToX - bossFromX) * t
+        bossY = GROUND_Y - 31.0 - 26.0 * Math.sin(3.1416 * t)
+        if (t >= 1) then
+            bossY = GROUND_Y - 31.0
+            bossFace = -1
+            if (bx > bossX) then bossFace = 1 end
+            bossSlashes = 1
+            if (third >= 1) then bossSlashes = 2 end
+            BossGo(3)
+            Sfx(880, 110, Sound.TRIANGLE, 200, 1320, PRI_SFX)
+        end
+    elsif (bossState == 3) then
+        if (bossT >= 0.7 - third * 0.1) then
+            BossGo(4)
+            Sound.noise(140, 5, Sound.NOISE_SHORT, 160, PRI_SFX)
+        end
+    elsif (bossState == 4) then
+        // the slash takes everything in front of her, from above her head down to the grass
+        var front = (bx - bossX) * bossFace
+        if (front > 4 and front < 74 and by > bossY - 62) then Hurt() end
+        if (bossT >= 0.25) then
+            bossSlashes = bossSlashes - 1
+            if (bossSlashes > 0) then
+                // the second one comes a step further on, with a shorter warning
+                bossX = bossX + bossFace * 30.0
+                if (bossX < bossCam + 40) then bossX = bossCam + 40.0 end
+                if (bossX > bossCam + 280) then bossX = bossCam + 280.0 end
+                BossGo(3)
+                bossT = 0.3
+            else
+                BossGo(5)
+            end
+        end
+    elsif (bossState == 5) then
+        if (bossT >= 1.4 - third * 0.2) then BossGo(1) end
+    elsif (bossState == 6) then
+        if (bossT >= 2.0) then
+            bossFace = 1
+            BossGo(7)
+        end
+    elsif (bossState == 7) then
+        bossX = bossX + 130.0 * dt
+        if (bossX > bossCam + 390) then
+            bossRain = 10
+            BossGo(8)
+        end
+    elsif (bossState == 8) then
+        // the rain of nectar: ten big drops
+        if (bossRain > 0 and bossT >= 0.45) then
+            bossT = 0.0
+            bossRain = bossRain - 1
+            DropAt(bossCam + random(30, 290), 34.0, 50, true)
+        end
+        if (bossRain <= 0 and bossT >= 4.5) then BossGo(9) end
+    else
+        if (bossT >= 3.0) then BossLeave() end
+    end
+    // touching her hurts while she fights
+    if (inBoss and bossState >= 1 and bossState <= 5) then
+        if (Math.abs(bx - bossX) < 20 and Math.abs(by - bossY) < 28) then Hurt() end
+    end
+    if (inBoss) then BossShots() end
+end
+
+// The meadow at dusk, still: the far and the mid tiles and the ground, with the
+// sky in plain bands
+func BossSceneDraw()
+    for (var i = 0; i < 5; i++)
+        Draw.color = skyDusk[i]
+        Draw.rect(0, skyY[i], 320, skyY[i + 1] - skyY[i], true)
+    end
+    var g = room.grids[1]
+    g.x = 0 - bossCam * 0.2
+    g.y = 0
+    Draw.tilemap(g)
+    g = room.grids[2]
+    g.x = 0 - bossCam * 0.5
+    g.y = 0
+    Draw.tilemap(g)
+    Draw.scene(room.scene)
+end
+
+// She is three sprites: the body, the head and the two scythes. The body has
+// two frames for each state of her shell: upright, and bowed
+func BossSpriteDraw()
+    if (bossState >= 8) then return nil end
+    var sx = int(bossX) - bossCam
+    var sy = int(bossY)
+    if (sx > 370) then return nil end
+    var flip = (bossFace > 0)
+    var f = 0
+    if (bossHp <= 20) then f = 2 end
+    if (bossHp <= 10) then f = 4 end
+    sprBody.flipX = flip
+    sprBody.flipY = false
+    if (bossState == 6) then
+        // beaten: on her back, kicking
+        sprBody.flipY = true
+        sprBody.frame = 4
+        sprBody.x = sx + (int(bossT * 16) mod 2) * 2 - 1
+        sprBody.y = sy + 6
+        Draw.sprite(sprBody)
+        return nil
+    end
+    var hx = sx + bossFace * 9
+    var hy = sy - 15
+    var ax = sx + bossFace * 29
+    var ay = sy
+    var hf = 0
+    var af = 0
+    if (bossState == 3) then af = 1 end
+    if (bossState == 4) then af = 2 end
+    if (bossState == 5) then
+        f = f + 1
+        af = 3
+        hx = sx + bossFace * 22
+        hy = sy + 2
+        ax = sx + bossFace * 35
+        ay = sy + 8
+        hf = 1
+    end
+    if (bossHitT > 0) then hf = 2 end
+    sprBody.frame = f
+    sprBody.x = sx
+    sprBody.y = sy
+    Draw.sprite(sprBody)
+    sprArms.flipX = flip
+    sprArms.x = ax
+    sprArms.y = ay
+    sprArms.frame = af
+    Draw.sprite(sprArms)
+    sprHead.flipX = flip
+    sprHead.x = hx
+    sprHead.y = hy
+    sprHead.frame = hf
+    Draw.sprite(sprHead)
+    return nil
+end
+
+// --- the fight with Big Strider, the water strider of Lily Pond. Its states:
+// 0 it comes in, 1 it gathers itself, 2 it dashes to the other side of the
+// screen, stamping on the way (a column of water rises a moment later where it
+// stamped), 3 it brakes, 5 it rests with its wing cases up and its soft back in
+// sight (only then, and only a seed, hurts it), 6 beaten, on its back, 7 it
+// skates away, 8 the rain of nectar, 9 the patch is clear
+func ColAdd(x, top)
+    for (var i = 0; i < MAX_COL; i++)
+        if (vOn[i] == false) then
+            vOn[i] = true
+            vX[i] = x
+            vT[i] = 0.0
+            vTop[i] = top
+            Sfx(140, 90, Sound.TRIANGLE, 300, 280, PRI_SFX)
+            return nil
+        end
+    end
+    return nil
+end
+
+// How tall a column is now: 0.6 seconds of bubbles (the warning), then it
+// shoots up, stands and falls
+func ColHeight(i)
+    var t = vT[i]
+    if (t < 0.6) then return 0.0 end
+    if (t < 0.85) then return vTop[i] * (t - 0.6) / 0.25 end
+    if (t < 1.5) then return vTop[i] end
+    if (t < 1.8) then return vTop[i] * (1.8 - t) / 0.3 end
+    return 0.0
+end
+
+func ColsStep(dt)
+    for (var i = 0; i < MAX_COL; i++)
+        if (vOn[i] == false) then continue end
+        var before = vT[i]
+        vT[i] = vT[i] + dt
+        if (before < 0.6 and vT[i] >= 0.6) then Sound.noise(120, 12, Sound.NOISE_DARK, 300, PRI_SFX) end
+        if (vT[i] >= 1.8) then
+            vOn[i] = false
+            continue
+        end
+        var h = ColHeight(i)
+        if (h > 8 and Math.abs(bx - vX[i]) < 11 and by > GROUND_Y - h) then Hurt() end
+    end
+end
+
+// A dash to the other side of the screen. On the way it stamps in two places,
+// in three once it is tired
+func StriderDash(third)
+    bossFromX = bossX
+    if (bossX > bossCam + 160) then
+        bossToX = bossCam + 64.0
+        bossFace = -1
+    else
+        bossToX = bossCam + 256.0
+        bossFace = 1
+    end
+    var way = Math.abs(bossToX - bossFromX)
+    bossSpotN = 2
+    bossSpots[0] = way * 0.3
+    bossSpots[1] = way * 0.7
+    if (third >= 1) then
+        bossSpotN = 3
+        bossSpots[0] = way * 0.15
+        bossSpots[1] = way * 0.4
+        bossSpots[2] = way * 0.65
+    end
+    bossNext = 0
+    bossY = STRIDER_Y
+    BossGo(2)
+    Sfx(260, 80, Sound.SAW, 200, 520, PRI_SFX)
+end
+
+// The stings bounce off it. A seed that lands on its back while it rests hurts it
+func StriderShots()
+    if (bossState < 1 or bossState > 5) then return nil end
+    var open = (bossState == 5)
+    var backX = bossX - bossFace * 5.0
+    var backY = bossY - 3.0
+    for (var i = 0; i < MAX_STING; i++)
+        if (sOn[i] == false) then continue end
+        if (Math.abs(sX[i] - bossX) < 24 and Math.abs(sY[i] - bossY) < 11) then
+            sOn[i] = false
+            BossBounce(sX[i], sY[i])
+        end
+    end
+    for (var i = 0; i < MAX_SEED; i++)
+        if (eOn[i] == false) then continue end
+        if (open and Math.abs(eX[i] - backX) < 16 and Math.abs(eY[i] - backY) < 9) then
+            eOn[i] = false
+            PuffAt(eX[i], eY[i])
+            if (eConker[i]) then
+                BossHurt(8)
+            else
+                BossHurt(4)
+            end
+        elsif (Math.abs(eX[i] - bossX) < 24 and Math.abs(eY[i] - bossY) < 11) then
+            eOn[i] = false
+            BossBounce(eX[i], eY[i])
+        end
+    end
+    return nil
+end
+
+func StriderStep(dt)
+    bossT = bossT + dt
+    if (bossHitT > 0) then bossHitT = bossHitT - dt end
+    // it gets quicker with each third of its strength it loses
+    var third = 0
+    if (bossHp <= 24) then third = 1 end
+    if (bossHp <= 12) then third = 2 end
+    if (bossState == 0) then
+        bossX = Approach(bossX, bossCam + 270.0, 70.0 * dt)
+        if (bossT >= 2.0) then BossGo(1) end
+    elsif (bossState == 1) then
+        bossY = STRIDER_Y
+        if (bossT >= 0.8 - third * 0.2) then
+            bossDash = 1
+            if (third >= 1) then bossDash = 2 end
+            StriderDash(third)
+        end
+    elsif (bossState == 2) then
+        bossX = Approach(bossX, bossToX, (150.0 + third * 30.0) * dt)
+        // it stamps as it goes by each place: a column of water will rise there
+        if (bossNext < bossSpotN) then
+            if (Math.abs(bossX - bossFromX) >= bossSpots[bossNext]) then
+                ColAdd(bossX, 118.0 + third * 16.0)
+                bossNext = bossNext + 1
+            end
+        end
+        if (Math.abs(bossX - bossToX) < 0.01) then
+            bossDash = bossDash - 1
+            if (bossDash > 0) then
+                StriderDash(third)
+            else
+                bossY = STRIDER_Y + 5.0
+                BossGo(3)
+                Sound.noise(100, 9, Sound.NOISE_SHORT, 220, PRI_SFX)
+            end
+        end
+    elsif (bossState == 3) then
+        // it brakes: a short slide that slows down
+        var t = bossT / 0.35
+        if (t > 1) then t = 1.0 end
+        bossX = bossToX + bossFace * 24.0 * (1.0 - (1.0 - t) * (1.0 - t))
+        if (t >= 1) then
+            BossGo(5)
+            Sfx(880, 110, Sound.TRIANGLE, 200, 440, PRI_SFX)
+        end
+    elsif (bossState == 5) then
+        if (bossT >= 1.7 - third * 0.25) then BossGo(1) end
+    elsif (bossState == 6) then
+        if (bossT >= 2.0) then
+            bossFace = 1
+            bossY = STRIDER_Y
+            BossGo(7)
+        end
+    elsif (bossState == 7) then
+        bossX = bossX + 150.0 * dt
+        if (bossX > bossCam + 400) then
+            bossRain = 10
+            BossGo(8)
+        end
+    elsif (bossState == 8) then
+        // the rain of nectar: ten big drops
+        if (bossRain > 0 and bossT >= 0.45) then
+            bossT = 0.0
+            bossRain = bossRain - 1
+            DropAt(bossCam + random(30, 290), 34.0, 50, true)
+        end
+        if (bossRain <= 0 and bossT >= 4.5) then BossGo(9) end
+    else
+        if (bossT >= 3.0) then BossLeave() end
+    end
+    if (inBoss) then
+        ColsStep(dt)
+        // touching its body hurts while it fights
+        if (bossState >= 1 and bossState <= 5) then
+            if (Math.abs(bx - bossX) < 22 and Math.abs(by - bossY) < 13) then Hurt() end
+        end
+        StriderShots()
+    end
+end
+
+// It is two sprites: the four long legs, and the body over their middle. Behind
+// it, the columns of water: bubbles first, then the foot, the column and the crest
+func StriderDraw()
+    for (var i = 0; i < MAX_COL; i++)
+        if (vOn[i]) then
+            var h = ColHeight(i)
+            sprWave.x = int(vX[i]) - bossCam
+            if (h <= 0) then
+                sprWave.y = GROUND_Y - 8
+                sprWave.frame = 0
+                Draw.sprite(sprWave)
+            else
+                var y = GROUND_Y - 8
+                sprWave.y = y
+                sprWave.frame = 3
+                Draw.sprite(sprWave)
+                var top = int(GROUND_Y - h + 8)
+                sprWave.frame = 2
+                y = y - 16
+                while (y > top)
+                    sprWave.y = y
+                    Draw.sprite(sprWave)
+                    y = y - 16
+                end
+                if (top < GROUND_Y - 8) then
+                    sprWave.y = top
+                    sprWave.frame = 1
+                    Draw.sprite(sprWave)
+                end
+            end
+        end
+    end
+    if (bossState >= 8) then return nil end
+    var sx = int(bossX) - bossCam
+    if (sx > 380) then return nil end
+    var flip = (bossFace > 0)
+    var f = 0
+    if (bossHp <= 24) then f = 2 end
+    if (bossHp <= 12) then f = 4 end
+    sprLegs.flipX = flip
+    sprLegs.flipY = false
+    sprBody.flipX = flip
+    sprBody.flipY = false
+    sprLegs.x = sx
+    if (bossState == 6) then
+        // beaten: on its back, its legs in the air
+        sprLegs.flipY = true
+        sprLegs.frame = int(bossT * 8) mod 2
+        sprLegs.y = GROUND_Y - 24
+        Draw.sprite(sprLegs)
+        sprBody.flipY = true
+        sprBody.frame = 4
+        sprBody.x = sx + (int(bossT * 16) mod 2) * 2 - 1
+        sprBody.y = GROUND_Y - 12
+        Draw.sprite(sprBody)
+        return nil
+    end
+    // the legs: stretched and pulled in while it skates, gathered before a dash, braced when it brakes
+    var lf = 0
+    var lift = 0
+    if (bossState == 0 or bossState == 2 or bossState == 7) then lf = int(bossT * 7) mod 2 end
+    if (bossState == 1) then lf = 1 end
+    if (bossState == 3 or bossState == 5) then lf = 2 end
+    if (lf == 1) then lift = 2 end
+    sprLegs.frame = lf
+    sprLegs.y = GROUND_Y - 14
+    Draw.sprite(sprLegs)
+    if (bossState == 5) then f = f + 1 end
+    var shake = 0
+    if (bossHitT > 0) then shake = (int(bossHitT * 60) mod 2) * 2 - 1 end
+    sprBody.frame = f
+    sprBody.x = sx + bossFace * 2 + shake
+    sprBody.y = int(bossY) - lift
+    Draw.sprite(sprBody)
+    return nil
+end
+
+// --- the fight with Hundred Legs, the centipede of Cactus Corner. It goes round
+// a figure of eight that fills the screen, its six rings behind its head. A
+// sting breaks a ring after a few hits, and each ring broken makes it faster;
+// with no rings left its head can be hurt. Its states: 0 it comes in, 1 it goes
+// round, 6 beaten, on its back, 7 it runs away, 8 the rain of nectar, 9 the
+// patch is clear
+func CentiX(ph)
+    return bossCam + 160.0 + 120.0 * Math.sin(ph) + bossFromX
+end
+
+func CentiY(ph)
+    return 120.0 + 56.0 * Math.sin(2.0 * ph)
+end
+
+// Where along the eight the ring number k is (0 is the one behind the head),
+// among the rings it still has
+func CentiRingPhase(k)
+    return cPhase - 0.13 - k * CENTI_GAP
+end
+
+func CentiRingHit(j, damage)
+    cHp[j] = cHp[j] - damage
+    if (cHp[j] <= 0) then
+        cHp[j] = 0
+        cLeft = cLeft - 1
+        score = score + 300
+        Sound.noise(130, 14, Sound.NOISE_DARK, 220, PRI_SFX)
+        if (cLeft <= 0) then Sfx(880, 110, Sound.TRIANGLE, 300, 440, PRI_SFX) end
+    else
+        Sfx(330, 130, Sound.SQUARE, 70, 165, PRI_SFX)
+    end
+end
+
+// What a sting or a seed at x, y does to it: 0 nothing, 1 it is used up
+func CentiTake(x, y, damage)
+    var k = 0
+    for (var j = 0; j < CENTI_RINGS; j++)
+        if (cHp[j] > 0) then
+            var ph = CentiRingPhase(k)
+            if (Math.abs(x - CentiX(ph)) < 10 and Math.abs(y - CentiY(ph)) < 10) then
+                PuffAt(x, y)
+                CentiRingHit(j, damage)
+                return 1
+            end
+            k = k + 1
+        end
+    end
+    if (Math.abs(x - bossX) < 13 and Math.abs(y - bossY) < 11) then
+        if (cLeft > 0) then
+            BossBounce(x, y)
+        else
+            PuffAt(x, y)
+            BossHurt(damage)
+        end
+        return 1
+    end
+    return 0
+end
+
+func CentiShots()
+    if (bossState != 1) then return nil end
+    for (var i = 0; i < MAX_STING; i++)
+        if (sOn[i] == false) then continue end
+        var harm = 1
+        if (sKind[i] == 1) then harm = 2 end
+        if (CentiTake(sX[i], sY[i], harm) == 1) then sOn[i] = false end
+    end
+    for (var i = 0; i < MAX_SEED; i++)
+        if (eOn[i] == false) then continue end
+        var harm = 4
+        if (eConker[i]) then harm = 8 end
+        if (CentiTake(eX[i], eY[i], harm) == 1) then eOn[i] = false end
+    end
+    return nil
+end
+
+func CentiStep(dt)
+    bossT = bossT + dt
+    if (bossHitT > 0) then bossHitT = bossHitT - dt end
+    if (bossState == 0) then
+        // the whole of it slides in from the right, already in the shape of its eight
+        bossFromX = Approach(bossFromX, 0.0, 135.0 * dt)
+        if (bossT >= 2.0 and bossFromX <= 0) then BossGo(1) end
+    elsif (bossState == 1) then
+        // every ring it has lost makes it faster
+        cPhase = cPhase + (0.8 + (CENTI_RINGS - cLeft) * 0.09) * dt
+    elsif (bossState == 6) then
+        // beaten: its head drops to the ground
+        bossY = Approach(bossY, GROUND_Y - 12.0, 160.0 * dt)
+        if (bossT >= 2.0) then BossGo(7) end
+    elsif (bossState == 7) then
+        bossX = bossX + 150.0 * dt
+        if (bossX > bossCam + 400) then
+            bossRain = 10
+            BossGo(8)
+        end
+    elsif (bossState == 8) then
+        // the rain of nectar: ten big drops
+        if (bossRain > 0 and bossT >= 0.45) then
+            bossT = 0.0
+            bossRain = bossRain - 1
+            DropAt(bossCam + random(30, 290), 34.0, 50, true)
+        end
+        if (bossRain <= 0 and bossT >= 4.5) then BossGo(9) end
+    elsif (bossState == 9) then
+        if (bossT >= 3.0) then BossLeave() end
+    end
+    if (inBoss and bossState <= 1) then
+        bossX = CentiX(cPhase)
+        bossY = CentiY(cPhase)
+    end
+    if (inBoss and bossState == 1) then
+        // touching its head or any of its rings hurts
+        if (Math.abs(bx - bossX) < 13 and Math.abs(by - bossY) < 11) then Hurt() end
+        var k = 0
+        for (var j = 0; j < CENTI_RINGS; j++)
+            if (cHp[j] > 0) then
+                var ph = CentiRingPhase(k)
+                if (Math.abs(bx - CentiX(ph)) < 11 and Math.abs(by - CentiY(ph)) < 10) then Hurt() end
+                k = k + 1
+            end
+        end
+        CentiShots()
+    end
+end
+
+// The rings are drawn from the tail to the head, so each one overlaps the one behind it
+func CentiDraw()
+    if (bossState >= 8) then return nil end
+    if (bossState <= 1) then
+        var left = cLeft
+        for (var j = CENTI_RINGS - 1; j >= 0; j--)
+            if (cHp[j] > 0) then
+                left = left - 1
+                var ph = CentiRingPhase(left)
+                var f = (int(gameT * 8) + j) mod 2
+                if (cHp[j] <= 2) then f = f + 2 end
+                sprBody.x = int(CentiX(ph)) - bossCam
+                sprBody.y = int(CentiY(ph))
+                sprBody.frame = f
+                Draw.sprite(sprBody)
+            end
+        end
+    end
+    var sx = int(bossX) - bossCam
+    if (sx > 380) then return nil end
+    // its head is drawn heading left: it turns to the way it goes
+    sprHead.flipX = (Math.cos(cPhase) > 0)
+    sprHead.flipY = false
+    sprHead.frame = 0
+    if (cLeft <= 0) then sprHead.frame = 1 end
+    if (bossState == 6) then
+        sprHead.flipY = true
+        sx = sx + (int(bossT * 16) mod 2) * 2 - 1
+    end
+    if (bossState == 7) then sprHead.flipX = true end
+    if (bossHitT > 0) then sx = sx + (int(bossHitT * 60) mod 2) * 2 - 1 end
+    sprHead.x = sx
+    sprHead.y = int(bossY)
+    Draw.sprite(sprHead)
+    return nil
+end
+
+func BossDraw()
+    BossSceneDraw()
+    if (patch == PATCH_POND) then
+        StriderDraw()
+    elsif (patch == PATCH_DESERT) then
+        CentiDraw()
+    else
+        BossSpriteDraw()
+    end
+    ThingsDraw()
+    HudDraw()
+end
+
+// --- the title screen and the game over. The buttons have their name on a
+// board and their key on Windows
+var frHiScore = TxtFrames("HI SCORE")
+var frPress = TxtFrames("PRESS A TO START")
+var frGameOver = TxtFrames("GAME OVER")
+var frContinue = TxtFrames("CONTINUE?")
+var frYesNo = TxtFrames("A: YES   B: NO")
+if (platform() == HW_WIN32) then
+    frPress = TxtFrames("PRESS Z TO START")
+    frYesNo = TxtFrames("Z: YES   X: NO")
+end
+
+// The meadow goes by on its own, with its nests up and nobody in it
+func TitleStep(dt)
+    titleT = titleT + dt
+    gameT = gameT + dt
+    titleX = Wrap(titleX + TITLE_PAN * dt)
+    camX = Math.floor(titleX)
+    room.scene.setCamera(camX, 0)
+    room.scene.update()
+    var sting = Input.pressed(ACT_STING)
+    if (sting and mnSting == false and titleT > MENU_WAIT) then GameStart() end
+    mnSting = sting
+end
+
+func TitleDraw()
+    MeadowDraw()
+    sprLogo.x = 160
+    sprLogo.y = 62
+    Draw.sprite(sprLogo)
+    // Bizzy flies along under the name
+    sprBizzy.flipX = false
+    sprBizzy.x = 160
+    sprBizzy.y = 112 + int(Math.sin(titleT * 3.0) * 5.0)
+    sprBizzy.frame = int(titleT * 14) mod 2
+    Draw.sprite(sprBizzy)
+    Draw.color = 0x241634
+    Draw.rect(0, 0, 320, 13, true)
+    Draw.color = 0x4E4070
+    Draw.rect(0, 13, 320, 1, true)
+    TxtDraw(frHiScore, TXT_LILAC, 115, 3)
+    TxtNumber(hiScore, 6, TXT_WHITE, 169, 3)
+    if (int(titleT * 2) mod 2 == 0) then Plate(frPress, TXT_WHITE, 156) end
+end
+
+// The game is still, as it was when the last life went. The sting button carries
+// on; the seed button, or letting the count run out, ends the game
+func OverStep(dt)
+    PuffsStep(dt)
+    overT = overT - dt
+    var sting = Input.pressed(ACT_STING)
+    var seed = Input.pressed(ACT_SEED)
+    if (overT <= 0) then
+        TitleEnter()
+    elsif (overT < OVER_COUNT - MENU_WAIT) then
+        if (sting and mnSting == false) then
+            GameContinue()
+        elsif (seed and mnSeed == false) then
+            TitleEnter()
+        end
+    end
+    mnSting = sting
+    mnSeed = seed
+end
+
+func OverDraw()
+    if (inBoss) then
+        BossDraw()
+    else
+        DrawAll()
+    end
+    Draw.color = 0x4E4070
+    Draw.rect(88, 80, 144, 66, true)
+    Draw.color = 0x241634
+    Draw.rect(89, 81, 142, 64, true)
+    TxtDrawCentered(frGameOver, TXT_YELLOW, 88)
+    TxtDraw(frScore, TXT_LILAC, 124, 104)
+    TxtNumber(score, 6, TXT_WHITE, 160, 104)
+    var count = int(overT)
+    if (count > 9) then count = 9 end
+    if (count < 0) then count = 0 end
+    TxtDraw(frContinue, TXT_WHITE, 127, 118)
+    TxtNumber(count, 1, TXT_YELLOW, 187, 118)
+    TxtDrawCentered(frYesNo, TXT_LILAC, 132)
+end
+
+func Step()
+    var dt = Display.dt
+    if (dt <= 0) then dt = 0.0333 end
+    if (dt > 0.05) then dt = 0.05 end
+    // a screen that ends goes straight on to the next one, in the same frame
+    if (gameMode == MODE_OVER) then OverStep(dt) end
+    if (gameMode == MODE_OVER) then
+        OverDraw()
+        return nil
+    end
+    if (gameMode == MODE_TITLE) then TitleStep(dt) end
+    if (gameMode == MODE_TITLE) then
+        TitleDraw()
+        return nil
+    end
+    if (inShop) then
+        ShopStep(dt)
+        ShopDraw()
+        return nil
+    end
+    if (inBoss) then
+        gameT = gameT + dt
+        BizzyStep(dt)
+        room.scene.update()
+        StingsStep(dt)
+        SeedsStep(dt)
+        DropsStep(dt)
+        PuffsStep(dt)
+        if (patch == PATCH_POND) then
+            StriderStep(dt)
+        elsif (patch == PATCH_DESERT) then
+            CentiStep(dt)
+        else
+            BossStep(dt)
+        end
+        if (inBoss) then BossDraw() end
+        return nil
+    end
+    gameT = gameT + dt
+    if (patchMsgT > 0) then patchMsgT = patchMsgT - dt end
+    BizzyStep(dt)
+    // Bizzy has just flown into the Hollow: the patch is no longer loaded, and
+    // the fight starts on the next frame
+    if (inBoss) then return nil end
+    room.scene.update()
+    if (patch == PATCH_POND) then
+        PondResolve(room)
+    elsif (patch == PATCH_DESERT) then
+        VeggieResolve(room)
+    else
+        ZoneResolve(room)
+    end
+    NestsStep(dt)
+    FliesStep(dt)
+    if (patch == PATCH_POND) then
+        BeetlesStep(dt)
+        StinksStep(dt)
+    end
+    if (patch == PATCH_DESERT) then GuardsStep(dt) end
+    ShotsStep(dt)
+    StingsStep(dt)
+    SeedsStep(dt)
+    DropsStep(dt)
+    PuffsStep(dt)
+    DrawAll()
+    return nil
+end
+
+randomize(clock())
+SceneInputMap()
+if (platform() == HW_WIN32) then Input.map(ACT_QUIT, "ESC") end
+
+PatchSet(PATCH_MEADOW)
+TitleEnter()
+while (not Input.pressed(ACT_QUIT))
+    Step()
+    Display.update()
+end
+Display.close()
+

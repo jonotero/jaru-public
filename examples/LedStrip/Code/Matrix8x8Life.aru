@@ -3,7 +3,7 @@ use LED
 const WIDTH  = 8
 const HEIGHT = 8
 
-// ─── helpers básicos ──────────────────────────────────────────
+// ─── basic helpers ────────────────────────────────────────────
 func xy(x, y)
     return y * WIDTH + x
 end
@@ -23,9 +23,9 @@ func flashAll(strip, r, g, b, ms)
     pause(ms)
 end
 
-// ─── lógica del Juego de la Vida ─────────────────────────────
+// ─── Game of Life logic ──────────────────────────────────────
 
-// Devuelve el valor de una célula; bordes = muertos
+// Returns the value of a cell; edges = dead
 func getCell(grid, x, y)
     if (x < 0 or x >= WIDTH or y < 0 or y >= HEIGHT) then
         return 0
@@ -33,7 +33,7 @@ func getCell(grid, x, y)
     return grid[y * WIDTH + x]
 end
 
-// Cuenta los 8 vecinos vivos
+// Counts the 8 live neighbors
 func countNeighbors(grid, x, y)
     var n = 0
     n = n + getCell(grid, x - 1, y - 1)
@@ -47,11 +47,11 @@ func countNeighbors(grid, x, y)
     return n
 end
 
-// Dibuja el grid con color según edad de cada célula:
-//   recién nacida (age=1) → cian vivo
-//   joven        (age<5)  → verde brillante
-//   veterana     (age>=5) → verde oscuro
-//   muerta               → casi negro
+// Draws the grid with a color based on each cell's age:
+//   newborn  (age=1)  -> bright cyan
+//   young    (age<5)  -> bright green
+//   veteran  (age>=5) -> dark green
+//   dead              -> almost black
 func drawGrid(strip, grid, age)
     for (var y = 0; y < HEIGHT; y++)
         for (var x = 0; x < WIDTH; x++)
@@ -74,7 +74,7 @@ func drawGrid(strip, grid, age)
     end
 end
 
-// Aplica las reglas de Conway; actualiza grid y age en el mismo paso
+// Applies Conway's rules; updates grid and age in the same pass
 func evolve(grid, nxt, age)
     for (var y = 0; y < HEIGHT; y++)
         for (var x = 0; x < WIDTH; x++)
@@ -84,20 +84,20 @@ func evolve(grid, nxt, age)
 
             if (alive == 1) then
                 if (n == 2 or n == 3) then
-                    // Sobrevive → envejece
+                    // Survives -> gets older
                     nxt[idx] = 1
                     age[idx] = age[idx] + 1
                     if (age[idx] > 12) then
                         age[idx] = 12
                     end
                 else
-                    // Muere por soledad o superpoblación
+                    // Dies of loneliness or overcrowding
                     nxt[idx] = 0
                     age[idx] = 0
                 end
             else
                 if (n == 3) then
-                    // Nace → age = 1 (cian)
+                    // Born -> age = 1 (cyan)
                     nxt[idx] = 1
                     age[idx] = 1
                 else
@@ -108,21 +108,21 @@ func evolve(grid, nxt, age)
         end
     end
 
-    // Copiar nxt → grid
+    // Copy nxt -> grid
     for (var i = 0; i < 64; i++)
         grid[i] = nxt[i]
     end
 end
 
-// Población aleatoria ~50 %
+// Random population ~50 %
 func randomFill(grid, age)
     for (var i = 0; i < 64; i++)
         grid[i] = random(0, 1)
-        age[i]  = grid[i]      // vivas empiezan con age=1
+        age[i]  = grid[i]      // live cells start with age=1
     end
 end
 
-// Cuenta células vivas (para detectar extinción/estancamiento)
+// Counts live cells (to detect extinction/stagnation)
 func countAlive(grid)
     var total = 0
     for (var i = 0; i < 64; i++)
@@ -136,15 +136,15 @@ var strip = LED.new(17, 64)
 strip.setBrightness(128)
 randomize(clock())
 
-// Tres arrays planos de 64 elementos
+// Three flat arrays of 64 elements
 var grid = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
 var nxt  = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
 var age  = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
 
-// ─── loop principal ──────────────────────────────────────────
+// ─── main loop ───────────────────────────────────────────────
 while (true)
 
-    // Flash de arranque: parpadeo verde → negro
+    // Startup flash: green blink -> black
     flashAll(strip, 0, 100, 40, 120)
     flashAll(strip, 0, 0, 0, 80)
     flashAll(strip, 0, 60, 20, 80)
@@ -165,7 +165,7 @@ while (true)
 
         var alive = countAlive(grid)
 
-        // Detección de extinción o estancamiento
+        // Extinction or stagnation detection
         if (alive == prevAlive) then
             stall = stall + 1
         else
@@ -174,7 +174,7 @@ while (true)
         prevAlive = alive
 
         if (stall >= 24 or alive == 0) then
-            // Fade a negro y semilla nueva
+            // Fade to black and new seed
             flashAll(strip, 0, 0, 0, 500)
             randomFill(grid, age)
             stall     = 0

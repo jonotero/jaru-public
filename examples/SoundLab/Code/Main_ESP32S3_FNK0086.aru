@@ -1,0 +1,33 @@
+use Sound
+import "Drivers/DRV_FREENOVE_AUDIO.aru"
+import "AudioTests.aru"
+
+println("SoundLab ESP32-S3 FNK0086")
+
+// Sound startup
+func InitSoundLabFNK0086()
+    if ((platform() == HW_ESP32) or (platform() == HW_ESP32S3)) then
+        var audioModule = FreenoveAudioModule()
+        var moduleOk = audioModule.begin()
+        println("FNK0086 audio module: ", moduleOk)
+        if (not moduleOk) then
+            println("FNK0086 error: ", audioModule.getLastError())
+            return false
+        end
+    end
+
+    var soundOk = Sound.init()
+    println("Sound init: ", soundOk)
+    if (not soundOk) then
+        return false
+    end
+
+    println("master volume: ", Sound.setMasterVolume(8))
+    return true
+end
+
+if (InitSoundLabFNK0086()) then
+    RunSoundLab()
+end
+
+println("SoundLab ESP32-S3 done")

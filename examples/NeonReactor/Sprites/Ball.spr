@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 106,
+  "imageRelativePath": "Images\\Ball.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 10,
+    "gridHeight": 10,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 1,
+    "colliderY": 1,
+    "colliderW": 8,
+    "colliderH": 8
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 10,
+      "height": 10
+    }
+  ]
+}

@@ -2,12 +2,13 @@
 // Created: 2025-07-07
 // Author: Jon Otero
 // Version: 1.0.0
+// Controls (JaruCade gamepad): Y or joystick left = left flipper, A or joystick right = right flipper.
 
 
 /* =========================================================================================================
  * File: Pinball.aru
  * Author: Jon Otero Fernandez
- * Date: Septiembre 6, 2023
+ * Date: September 6, 2023
  * Description : Minimal pinball game in JARU
  *
  * Based on pinball.py - Minimal pinball game in MicroPython based on code from Ten Minute Physics Tutorial
@@ -46,6 +47,9 @@
 ========================================================================================================= */
 
 use Display, Math, GPIO, Input
+use I2C
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
 
 var draw=Display.draw;
 
@@ -92,13 +96,18 @@ end;
 
 // ===================================================
 //
-// Gestion de los botones
+// Button handling
 //
 // ===================================================
 class Buttons
     def init()
-        GPIO.pinmode(38,GPIO.INPUT)
-        GPIO.pinmode(39,GPIO.INPUT)
+        // Only on the ESP32 with buttons on 38/39. On other boards those pins may
+        // be in use: on the Waveshare S3 2.8, 39 is the display reset and
+        // leaving it as an input without pull-up turns the display off (see the input setup).
+        if (platform() == HW_ESP32) then
+            GPIO.pinmode(38,GPIO.INPUT)
+            GPIO.pinmode(39,GPIO.INPUT)
+        end
 
         this.fire = 0
         this.thrust = 0
@@ -188,7 +197,7 @@ class Vector2
         return Vector2(-this.y, this.x, this.color)
     end
     // ----------------------------------------------------
-    // Comprueba si un vector es igual a otro
+    // Checks whether a vector is equal to another
     // ----------------------------------------------------
     operator == (v1,v2)
         return ((v1.x==v2.x) and (v1.y==v2.y))
@@ -211,12 +220,13 @@ class Ball
         this.pos = pos.clone()
         this.last = pos.clone()
         this.vel = vel.clone()
-        this.size = int(radius * SCALE_RADIUS)
+        this.size = int(radius * SCALE_RADIUS + 0.5)
     end
 
     def simulate( dt, gravity)
         // update the ball position in dt seconds
-        this.last.set(this.pos)
+        // (last, the position to erase, is set by draw_balls: a frame can
+        // run more than one step)
         this.vel.add(gravity, dt)
         this.pos.add(this.vel, dt)
     end
@@ -227,7 +237,7 @@ class Obstacle
     def init(radius, pos, pushVel)
         // create a new obstacle
         this.radius = radius
-        this.size = int(radius * SCALE_RADIUS)
+        this.size = int(radius * SCALE_RADIUS + 0.5)
         this.pos = pos.clone()
         this.pushVel = pushVel
     end
@@ -238,7 +248,7 @@ class Flipper
     def init(radius, pos, length, restAngle, maxRotation, angularVelocity)
         // create a new flipper
         this.radius = radius
-        this.size = int(radius * SCALE_RADIUS)
+        this.size = int(radius * SCALE_RADIUS + 0.5)
         this.pos = pos.clone()
         this.length = length
         this.restAngle = restAngle
@@ -249,6 +259,7 @@ class Flipper
         // variable
         this.rotation = 0.0
         this.prevRotation = 0.0
+        this.drawnRotation = 0.0   // rotation drawn in the last frame
         this.currentAngularVelocity = 0.0
         this.pressed = false
     end
@@ -343,8 +354,7 @@ class Table
     def init()
         // create a new table
         this.gravity = Vector2(0.0, -0.80)
-        this.dt = 1.0 / FPS
-        this.ticks = int(this.dt * 1000)
+        this.dt = GAME_SPEED / FPS
         this.game_over = false
         this.score = 0
         this.multiball = 0
@@ -380,6 +390,12 @@ class Table
         this.border.append(Vector2(0.26, 0.0))  // gutter floor
         this.border.append(Vector2(0.74, 0.0))  // gutter floor
 
+        // The design coordinates use a width from 0 to 1.
+        // Convert them to physics units before drawing and colliding.
+        foreach (var p in this.border)
+            p.x *= TABLE_WIDTH
+        end
+
         // convert border to scaled polygon
         this.wall = []
 
@@ -407,15 +423,19 @@ class Table
             Obstacle(0.04, Vector2(0.85, 0.6, 0x00ff00), 1.5)
             ]
 
+        foreach (var obstacle in this.obstacles)
+            obstacle.pos.x *= TABLE_WIDTH
+        end
+
         // flippers
         var radius = 0.035
-        var length = 0.175
+        var length = 0.175 * TABLE_WIDTH
         var maxRotation = 1.0
         var restAngle = 0.5
         var angularVelocity = FLIPPER_SPEED
 
-        var left_pos = Vector2(0.26, 0.22)
-        var right_pos = Vector2(0.74, 0.22)
+        var left_pos = Vector2(0.26 * TABLE_WIDTH, 0.22)
+        var right_pos = Vector2(0.74 * TABLE_WIDTH, 0.22)
 
         this.flippers = [
             Flipper(radius, left_pos, length, -restAngle, maxRotation, angularVelocity),
@@ -439,7 +459,7 @@ class Table
         // add a ball to the table
         var radius = 0.03
         var mass = Math.PI * radius * radius
-        var pos = Vector2(0.95, 0.5, 0xffffff)
+        var pos = Vector2(0.95 * TABLE_WIDTH, 0.5, 0xffffff)
         var vel = Vector2(0, random(2.0, 3.0));
         this.balls.append(Ball(radius, mass, pos, vel, 0.2))
     end;
@@ -473,6 +493,7 @@ class Table
             draw.circle (scale_x(ball.last), scale_y(ball.last), ball.size, true)
             draw.color=ball.pos.color
             draw.circle(x, y, ball.size, true)
+            ball.last.set(ball.pos)
         end
     end
 
@@ -486,11 +507,14 @@ class Table
 
     def draw_flippers()
         // draw the flippers on the table
+        // Erase the flipper where it was drawn in the last frame: a frame can
+        // run more than one step, so prevRotation may not be that one.
         foreach (var flipper in this.flippers)
-            if (flipper.currentAngularVelocity != 0) then
-                flipper.draw(flipper.prevRotation, BACKGROUND)
+            if (flipper.drawnRotation != flipper.rotation) then
+                flipper.draw(flipper.drawnRotation, BACKGROUND)
             end;
             flipper.draw(nil,0xffffff)
+            flipper.drawnRotation = flipper.rotation
         end;
     end;
 
@@ -540,7 +564,7 @@ class Table
                 else
                     this.game_over = true
                 end
-                ball_count -= 1  // Disminuir el contador ya que se eliminó una bola
+                ball_count -= 1  // Decrease the counter since a ball was removed
             else
                 i += 1
             end
@@ -708,7 +732,7 @@ end
 
 // ------------ Text routines ------------
 
-// TODO: El fnt que es el font no lo uso, pero no es mala idea hacerlo de esta manera
+// TODO: I don't use fnt (the font), but doing it this way is not a bad idea
 func center_on(text, y)
     // center text on y
     var x = (WIDTH >> 1) - ((10 * len(text)) >> 1)
@@ -717,7 +741,7 @@ end
 
 func print_at(text, x, y)
     // print text at x,y
-    draw.text( int(x * SCALE_X), int(HEIGHT - y * SCALE_Y),text, 0xffffff)
+    draw.text( int(x * WIDTH), int(HEIGHT - y * SCALE_Y),text, 0xffffff)
 end
 
 func print_right(text, y)
@@ -742,10 +766,10 @@ func ball_countdown()
     // countdown before the ball is released"""
     var bold_font;
     for (var i = 3; i > 0; i--)
-        center_on(i.toString(), 1.3); // Nota: la interpolación de cadenas es específica de Python; tendrías que adaptar esta línea para C.
+        center_on(i.toString(), 1.3); // Note: string interpolation is Python-specific; you would have to adapt this line for C.
         pause(1000);
-        //println("Memoria usada : ",memuse())
-        //println("Memoria libre : ",memfree())
+        //println("Memory used : ",memuse())
+        //println("Memory free : ",memfree())
     end
 
     center_on(' ', 1.3)
@@ -775,8 +799,9 @@ func game_over()
     pause(1000)
 
     // Wait for buttons to be released
+    GamepadUpdate()
     while (Input.pressed(0) or Input.pressed(1))
-        pause(100)
+        GamepadUpdate()
         Display.update()
     end
 
@@ -798,14 +823,25 @@ func start_game()
     while (table.game_over == false)
         table.reset()
         table.ball_reset()
-        var last;
+        var frames = 1      // frames due: returned by Display.update()
+        var acumulado = 0   // pending physics steps, in 1/DISPLAY_FPS of a step
+        var pasos = 0       // physics steps for this frame
         while (table.game_over == false)
-            last = clock()
-
+            GamepadUpdate()
             table.flippers[0].pressed = Input.pressed(0)
             table.flippers[1].pressed = Input.pressed(1)
 
-            table.simulate()
+            // The physics steps for this frame: FPS per second spread over
+            // DISPLAY_FPS frames (2 with FPS = 60; 1 or 2 with 40), and the remainder
+            // carries over to the next one. If the previous frame came in late, frames
+            // is greater than 1 and more steps are due.
+            acumulado = acumulado + frames * FPS
+            pasos = acumulado div DISPLAY_FPS
+            acumulado = acumulado - pasos * DISPLAY_FPS
+            while (pasos > 0 and table.game_over == false)
+                table.simulate()
+                pasos = pasos - 1
+            end
 
             if (REDRAW_EVERY_FRAME) then
                 table.draw_border()
@@ -815,18 +851,11 @@ func start_game()
             table.draw_flippers()
             table.draw_balls()
             update_score()
-            Display.update();
-
-           if ((clock() - last) < table.ticks) then
-                //println("Ticks : ",table.ticks - (clock() - last) )
-                pause(table.ticks - (clock() - last))
-           else
-                //println("Ticks : ",table.ticks - (clock() - last) )
-           end
+            frames = Display.update();
             //pause(1)
 
         end
-        //println("Memoria usada : ",memuse())
+        //println("Memory used : ",memuse())
         game_over()
     end
 end
@@ -837,10 +866,21 @@ end
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-var FPS=60 // Para Windows
+var FPS=60 // Physics steps per second on Windows
 // ------------ set constants  ------------
-if (platform()==HW_ESP32) then
-   FPS = 25   // ESP32
+// Each step advances the physics by GAME_SPEED / FPS seconds and FPS steps run per
+// second, so the game runs at GAME_SPEED times real time. It is drawn at
+// DISPLAY_FPS frames per second on all boards, with the steps due
+// in each frame. Until 26 Oct one frame was drawn per step: the TTGO (ESP32)
+// took ~22 ms per frame, at 60 it ran in slow motion and at 40 it kept up. The S3
+// reports HW_ESP32S3 (not HW_ESP32): without including it here it kept the
+// Windows value.
+const GAME_SPEED = 1.6   // the one from the PinballBench benchmark on the TTGO
+const DISPLAY_FPS = 30   // frames per second on all boards (Display.fps)
+if (platform() == HW_ESP32) then
+   FPS = 40   // ESP32
+elsif (platform() == HW_ESP32S3) then
+   FPS = 60   // ESP32-S3
 end
 
 const FLIPPER_SPEED = 10;
@@ -854,21 +894,63 @@ println("MemFree : ", memFree())
 println("Orientation")
 Display.orientation(0);
 println("Mode 1")
-Display.mode(1) // Display en modo 1 , pintado directo en pantalla
+Display.mode(1) // Display in mode 1, drawing directly to the screen
 println("Open")
 Display.open(240,320);
 
 //Display.open(240,240);
 
 
-// Configurar input según la plataforma
-if (platform() == HW_ESP32) then
-    Input.map(0, 38)    // Flipper izquierdo - GPIO 38
-    Input.map(1, 39)    // Flipper derecho - GPIO 39
-elsif (platform() == HW_WIN32 ) then
-    Input.map(0, "Z")   // Flipper izquierdo - Tecla Z
-    Input.map(1, "X")   // Flipper derecho - Tecla X
+// Set up input per platform (same approach as JaruBlocks).
+// Only the ESP32 with wired buttons uses GPIO 38/39. On the Waveshare
+// ESP32-S3-LCD-2.8 (platform() gives HW_ESP32S3, not HW_ESP32) those pins are NOT
+// free: 38 is the I2S WS of the PCM5101, 39 the ST7789 reset and 37 a
+// line of the octal PSRAM. Setting them as inputs breaks the sound and leaves the
+// screen black, so nothing is mapped there and the flippers stay at
+// rest: Input.pressed() of an unmapped action returns false.
+if (platform() == HW_WIN32) then
+    Input.map(0, "Z")   // Left flipper - Z key
+    Input.map(1, "X")   // Right flipper - X key
+elsif (platform() == HW_ESP32) then
+    Input.map(0, 38)    // Left flipper - GPIO 38
+    Input.map(1, 39)    // Right flipper - GPIO 39
 end
+
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// there; on any other board, or with no gamepad plugged in, it returns nil and the
+// flippers keep their keys, GPIO buttons or rest position.
+// Called once, AFTER the Input.map calls (Input.map clears what the gamepad pushed).
+var gamepad = nil
+const GAMEPAD_DEAD_ZONE = 200
+
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    // No bind/bindAxes here: each flipper has two sources (a button and a side of
+    // the joystick) and Input.set keeps only the last state pushed into an action,
+    // so GamepadUpdate ORs them and pushes each flipper once.
+    println("Gamepad ready")
+    return gp
+end
+
+// Once per frame, before reading Input: Y or joystick left = left flipper (0),
+// A or joystick right = right flipper (1).
+func GamepadUpdate()
+    if (gamepad != nil) then
+        gamepad.update()
+        Input.set(0, gamepad.pressed(gamepad.BTN_Y) or (gamepad.axisX() < 512 - GAMEPAD_DEAD_ZONE))
+        Input.set(1, gamepad.pressed(gamepad.BTN_A) or (gamepad.axisX() > 512 + GAMEPAD_DEAD_ZONE))
+    end
+end
+
+gamepad = GamepadStart()
 
 Display.update();
 
@@ -882,18 +964,26 @@ const WIDTH = Display.width
 
 const MAX_HEIGHT = 1.88
 
-const SCALE_X = WIDTH
-const SCALE_Y = HEIGHT / MAX_HEIGHT
-const SCALE_RADIUS = Math.min(SCALE_X, SCALE_Y)
+// Positions, distances and radii must share the same scale.
+// Scaling X by WIDTH and the radii by HEIGHT/MAX_HEIGHT produced
+// bounces detached from the drawing, especially on horizontal contacts.
+const SCALE_RADIUS = Math.min(WIDTH, HEIGHT / MAX_HEIGHT)
+const SCALE_X = SCALE_RADIUS
+const SCALE_Y = SCALE_RADIUS
+const TABLE_WIDTH = WIDTH / SCALE_RADIUS
 
 var buttons = Buttons()
 
 
-println("Iniciando Table")
+println("Starting Table")
 var table = Table()
-println("Table iniciado")
+println("Table started")
+
+// The VM sets the pace: each Display.update() does not return until the
+// next frame is due (1/DISPLAY_FPS s after the previous one).
+Display.fps = DISPLAY_FPS
 start_game()
 
 
 Display.close()
-println("Finalizado correctamente")
+println("Finished successfully")

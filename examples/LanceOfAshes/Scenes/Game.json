@@ -1,0 +1,52 @@
+{
+  "version" : 1,
+  "variables" : [
+    {
+      "name" : "score",
+      "type" : "int",
+      "value" : "0"
+    },
+    {
+      "name" : "lives",
+      "type" : "int",
+      "value" : "3"
+    },
+    {
+      "name" : "health",
+      "type" : "int",
+      "value" : "3"
+    },
+    {
+      "name" : "maxHealth",
+      "type" : "int",
+      "value" : "3"
+    }
+  ],
+  "controls" : [
+    {
+      "name" : "left",
+      "id" : 0,
+      "key" : "LEFT"
+    },
+    {
+      "name" : "right",
+      "id" : 1,
+      "key" : "RIGHT"
+    },
+    {
+      "name" : "up",
+      "id" : 2,
+      "key" : "UP"
+    },
+    {
+      "name" : "down",
+      "id" : 3,
+      "key" : "DOWN"
+    },
+    {
+      "name" : "jump",
+      "id" : 4,
+      "key" : "SPACE"
+    }
+  ]
+}

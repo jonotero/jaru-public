@@ -1,0 +1,124 @@
+{
+  "version" : 2,
+  "name" : "Veggie",
+  "worldWidth" : 1600,
+  "worldHeight" : 240,
+  "tileWidth" : 16,
+  "tileHeight" : 16,
+  "snapX" : 16,
+  "snapY" : 16,
+  "backgroundColor" : 15910516,
+  "backgroundImageNodeID" : -1,
+  "musicNodeID" : -1,
+  "collisionMapNodeID" : -1,
+  "solidValues" : "1",
+  "platformValues" : "",
+  "viewWidth" : 320,
+  "viewHeight" : 240,
+  "generate" : true,
+  "creationCode" : "",
+  "camera" : {
+    "useBounds" : true,
+    "minX" : 0,
+    "minY" : 0,
+    "maxX" : 1600,
+    "maxY" : 240,
+    "modeX" : 2,
+    "modeY" : 0,
+    "followId" : -1,
+    "smooth" : 0.1
+  },
+  "physics" : {
+    "enabled" : false,
+    "gravity" : 500,
+    "iters" : 3,
+    "stepRate" : 60
+  },
+  "layers" : [
+    {
+      "name" : "Sky",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 0,
+      "parallaxY" : 0,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : 110,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Far",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 0.2,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : 111,
+      "wrapX" : true,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Mid",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 0.5,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : 112,
+      "wrapX" : true,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Ground",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : 113,
+      "wrapX" : true,
+      "wrapY" : false,
+      "isSceneMap" : true,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Objects",
+      "kind" : "entities",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "elements" : [
+      ]
+    }
+  ]
+}

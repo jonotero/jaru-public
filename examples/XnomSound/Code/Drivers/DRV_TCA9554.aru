@@ -1,0 +1,104 @@
+// ==================================================
+// @driver TCA9554
+// @version 1.0.0
+// @description TCA9554 8-bit I2C GPIO expander
+// @category misc
+// @chip TCA9554
+// @i2c_addr 0x20
+// @author JARU
+// @hardware Waveshare ESP32-S3 Touch AMOLED 1.8
+// ==================================================
+
+use I2C
+
+class TCA9554
+
+    def init(i2c_port)
+        this.port = i2c_port
+        this.addr = 32
+        this.outputState = 0xFF
+        this.configState = 0xFF
+        this.ok = true
+        this.lastError = 0
+    end
+
+    def configureAddress(addr)
+        this.addr = addr
+    end
+
+    def resetStatus()
+        this.ok = true
+        this.lastError = 0
+    end
+
+    def isOk()
+        return this.ok
+    end
+
+    def getLastError()
+        return this.lastError
+    end
+
+    def maskForPin(pin)
+        var mask = 1
+        var i = 0
+        while (i < pin)
+            mask = mask * 2
+            i++
+        end
+        return mask
+    end
+
+    def write(reg, val)
+        var err = I2C.writeReg(this.port, this.addr, reg, val)
+        if (err != 0) then
+            this.lastError = err
+            this.ok = false
+        end
+        return err
+    end
+
+    def read(reg)
+        var r = I2C.readReg(this.port, this.addr, reg)
+        if (r == nil) then
+            this.lastError = -1
+            this.ok = false
+            return 0
+        end
+        return r
+    end
+
+    def begin()
+        this.resetStatus()
+        this.outputState = this.read(0x01)
+        this.configState = this.read(0x03)
+        return this.ok
+    end
+
+    def pinMode(pin, output)
+        var mask = this.maskForPin(pin)
+        if (output) then
+            if ((this.configState&mask) != 0) then
+                this.configState = this.configState^mask
+            end
+        else
+            this.configState = this.configState|mask
+        end
+        this.write(0x03, this.configState)
+        return this.ok
+    end
+
+    def writePin(pin, high)
+        var mask = this.maskForPin(pin)
+        if (high) then
+            this.outputState = this.outputState|mask
+        else
+            if ((this.outputState&mask) != 0) then
+                this.outputState = this.outputState^mask
+            end
+        end
+        this.write(0x01, this.outputState)
+        return this.ok
+    end
+
+end

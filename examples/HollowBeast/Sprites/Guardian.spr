@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 11,
+  "imageRelativePath": "Images\\Characters.bmp",
+  "animation": {
+    "fps": 8,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 48,
+    "gridHeight": 58
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 100,
+      "width": 48,
+      "height": 58
+    },
+    {
+      "x": 50,
+      "y": 100,
+      "width": 48,
+      "height": 58
+    }
+  ]
+}

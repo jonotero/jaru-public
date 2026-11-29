@@ -1,0 +1,54 @@
+{
+  "version": 2,
+  "name": "Core",
+  "worldWidth": 2880,
+  "worldHeight": 240,
+  "tileWidth": 16,
+  "tileHeight": 16,
+  "snapX": 16,
+  "snapY": 16,
+  "backgroundColor": 1903623,
+  "backgroundImageNodeID": -1,
+  "musicNodeID": 75,
+  "collisionMapNodeID": -1,
+  "solidValues": "1",
+  "platformValues": "",
+  "viewWidth": 320,
+  "viewHeight": 240,
+  "generate": true,
+  "creationCode": "",
+  "camera": {
+    "useBounds": true,
+    "minX": 0,
+    "minY": 0,
+    "maxX": 2880,
+    "maxY": 240,
+    "modeX": 0,
+    "modeY": 0,
+    "followId": -1,
+    "smooth": 1.0
+  },
+  "physics": {
+    "enabled": false,
+    "gravity": 0,
+    "iters": 1
+  },
+  "layers": [
+    {
+      "name": "Reactor",
+      "kind": "tiles",
+      "visible": true,
+      "locked": false,
+      "parallaxX": 1.0,
+      "parallaxY": 1.0,
+      "offsetX": 0,
+      "offsetY": 0,
+      "opacity": 255,
+      "tilemapNodeID": 80,
+      "wrapX": false,
+      "wrapY": false,
+      "isSceneMap": true,
+      "elements": []
+    }
+  ]
+}

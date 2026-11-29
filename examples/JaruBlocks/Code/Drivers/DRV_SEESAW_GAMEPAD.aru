@@ -1,0 +1,450 @@
+// ==================================================
+// @driver SeesawGamepad
+// @version 1.2.0
+// @description Adafruit Mini I2C Gamepad (seesaw, product 5743): six buttons and a two-axis analog joystick. Can feed JARU Input actions with Input.set.
+// @category input
+// @chip ATtiny817 running the Adafruit seesaw firmware
+// @i2c_addr 0x50
+// @author JARU
+// @date 2026-10-17
+// @hardware Adafruit Mini I2C STEMMA QT Gamepad (5743); address 0x50 to 0x53 by the A0/A1 jumpers
+// @note Needs the I2C.transfer delay argument and Input.set (VM 0.9.7 of October 2026 or later). Measured on a Waveshare ESP32-S3 at 400 kHz: vm/lab/SeesawGamepad.
+// ==================================================
+
+use I2C
+use Input
+
+class SeesawGamepad
+
+// ==================================================
+// Initialization
+// ==================================================
+
+    def init(i2c_port)
+        this.port = i2c_port
+        this.addr = 80       // 0x50 in decimal
+        this.ok = true
+        this.lastError = 0
+        this.readErrors = 0
+
+        // seesaw modules and registers (Adafruit_seesaw.h)
+        this.MOD_STATUS = 0x00
+        this.MOD_GPIO = 0x01
+        this.MOD_ADC = 0x09
+        this.REG_HW_ID = 0x01
+        this.REG_VERSION = 0x02
+        this.REG_SWRST = 0x7F
+        this.REG_DIRCLR_BULK = 0x03
+        this.REG_BULK = 0x04
+        this.REG_BULK_SET = 0x05
+        this.REG_PULLENSET = 0x0B
+        this.REG_ADC_CHANNEL = 0x07
+
+        // Button masks: one bit per seesaw pin (Mini_I2C_Gamepad_QT.ino)
+        this.BTN_SELECT = 1       // pin 0
+        this.BTN_B = 2            // pin 1
+        this.BTN_Y = 4            // pin 2
+        this.BTN_A = 32           // pin 5
+        this.BTN_X = 64           // pin 6
+        this.BTN_START = 65536    // pin 16
+        this.BTN_ALL = 65639      // the six together
+        this.PIN_JOY_X = 14       // ADC channels of the joystick
+        this.PIN_JOY_Y = 15
+
+        // Wait between the register prefix write (with STOP) and the read, in microseconds.
+        // Adafruit_seesaw uses 250 by default and 500 for the ADC. Measured on the Mini
+        // Gamepad (ATtiny817 firmware, 400 kHz): 0 gives no stale or failed answers in
+        // 1000 alternating reads per test (vm/lab/SeesawGamepad), so 0 is the default.
+        // -1 = repeated start instead of STOP (also measured clean, slightly slower).
+        this.delayGpio = 0
+        this.delayAdc = 0
+
+        this.bits = this.BTN_ALL  // last GPIO bulk read, pins 0-23 (1 = released)
+        this.x = 512              // last joystick reading, 0-1023
+        this.y = 512
+        this.hw = 0               // HW_ID read by readHwId()
+        this.product = 0          // product id read by readProductId()
+        this.bindings = []        // [buttonMask, actionId] pairs for Input.set
+        this.axisActions = nil    // [left, right, up, down, deadZone] for the joystick
+        this.feeds = nil          // the two above grouped by action, built by feedInput()
+
+        println("[SeesawGamepad] Driver started on port " + i2c_port.toString())
+    end
+
+// ==================================================
+// Low-Level Methods
+// ==================================================
+
+    // @method readSeesaw
+    // @param base int seesaw module base (0x00 status, 0x01 GPIO, 0x09 ADC)
+    // @param reg int Register inside the module
+    // @param n int Bytes to read
+    // @param delayUs int Microseconds between the prefix write and the read; -1 = repeated start
+    // @returns list The bytes read, or nil on error
+    // @desc Reads n bytes of a seesaw register: prefix write with STOP, wait, read
+    def readSeesaw(base, reg, n, delayUs)
+        var raw = nil
+        if (delayUs < 0) then
+            raw = I2C.transfer(this.port, this.addr, [base, reg], n)
+        else
+            raw = I2C.transfer(this.port, this.addr, [base, reg], n, delayUs)
+        end
+        if (raw == nil or len(raw) != n) then
+            this.ok = false
+            this.lastError = -1
+            return nil
+        end
+        return raw
+    end
+
+    // @method writeSeesaw
+    // @param base int seesaw module base
+    // @param reg int Register inside the module
+    // @param data list Bytes to write after the prefix
+    // @returns int I2C error code (0 = OK)
+    // @desc Writes [base, reg, data...] in one transaction and updates the driver status
+    def writeSeesaw(base, reg, data)
+        var packet = [base, reg]
+        foreach (var b in data)
+            packet.append(b)
+        end
+        var err = I2C.write(this.port, this.addr, packet)
+        if (err != 0) then
+            this.lastError = err
+            this.ok = false
+        end
+        return err
+    end
+
+    // 32-bit pin mask as the four bytes the seesaw expects, MSB first
+    def maskBytes(mask)
+        return [(mask >> 24) & 0xFF, (mask >> 16) & 0xFF, (mask >> 8) & 0xFF, mask & 0xFF]
+    end
+
+    // HW_ID codes accepted by Adafruit_seesaw::begin
+    def isSeesaw(id)
+        if (id == 0x55) then return true end
+        if (id >= 0x84 and id <= 0x89) then return true end
+        return false
+    end
+
+// ==================================================
+// Configuration Methods
+// ==================================================
+
+    // @method configureAddress
+    // @param addr int Gamepad I2C address (0x50 to 0x53 by the A0/A1 jumpers)
+    // @returns void
+    // @desc Changes the default I2C address
+    def configureAddress(addr)
+        this.addr = addr
+    end
+
+    // @method configureDelays
+    // @param gpioUs int Microseconds before reading the buttons (Adafruit: 250)
+    // @param adcUs int Microseconds before reading an ADC channel (Adafruit: 500)
+    // @returns void
+    // @desc Sets the wait between the prefix write and the read; -1 uses repeated start
+    def configureDelays(gpioUs, adcUs)
+        this.delayGpio = gpioUs
+        this.delayAdc = adcUs
+    end
+
+    // @method bind
+    // @param actionId int Input action (0-15)
+    // @param button int Button mask (BTN_A, BTN_B, BTN_X, BTN_Y, BTN_START, BTN_SELECT)
+    // @returns void
+    // @desc Makes update() push the state of a button into an Input action. Several buttons, or buttons and joystick directions, can feed the same action: it is held while any of them is.
+    def bind(actionId, button)
+        this.bindings.append([button, actionId])
+        this.feeds = nil
+    end
+
+    // @method bindAxes
+    // @param left int Input action for the joystick pushed to the low X side, or -1 for none
+    // @param right int Input action for the high X side, or -1 for none
+    // @param up int Input action for the low Y side, or -1 for none
+    // @param down int Input action for the high Y side, or -1 for none
+    // @param deadZone int Distance from the center (512) before a direction counts
+    // @returns void
+    // @desc Makes update() push the joystick as four digital directions into Input. A direction with -1 is not pushed anywhere. A direction can share its action with buttons bound by bind().
+    def bindAxes(left, right, up, down, deadZone)
+        this.axisActions = [left, right, up, down, deadZone]
+        this.feeds = nil
+    end
+
+// ==================================================
+// Status Methods
+// ==================================================
+
+    // @method resetStatus
+    // @returns void
+    // @desc Resets the status flag and the last error code
+    def resetStatus()
+        this.ok = true
+        this.lastError = 0
+    end
+
+    // @method isOk
+    // @returns bool true if every I2C access succeeded since resetStatus()
+    // @desc Indicates whether the gamepad answered correctly
+    def isOk()
+        return this.ok
+    end
+
+    // @method getLastError
+    // @returns int Last error (I2C code, -1 short read, -2 not a seesaw, -3 not the gamepad)
+    // @desc Returns the last error reported by the driver
+    def getLastError()
+        return this.lastError
+    end
+
+    // @method readHwId
+    // @returns int HW_ID byte of the seesaw (0x86 on this gamepad), or -1 on error
+    // @desc Reads the hardware id register of the status module
+    def readHwId()
+        var raw = this.readSeesaw(this.MOD_STATUS, this.REG_HW_ID, 1, this.delayGpio)
+        if (raw == nil) then
+            return -1
+        end
+        this.hw = raw[0]
+        return this.hw
+    end
+
+    // @method readProductId
+    // @returns int Product id (5743 for the Mini I2C Gamepad), or -1 on error
+    // @desc Reads the version register; its top 16 bits are the product id
+    def readProductId()
+        var raw = this.readSeesaw(this.MOD_STATUS, this.REG_VERSION, 4, this.delayGpio)
+        if (raw == nil) then
+            return -1
+        end
+        this.product = (raw[0] << 8) | raw[1]
+        return this.product
+    end
+
+    // @method printStatus
+    // @returns void
+    // @desc Prints the driver status and the last readings to the console
+    def printStatus()
+        println("[SeesawGamepad] addr=", this.addr, " hw=", this.hw, " product=", this.product,
+                " ok=", this.ok, " lastError=", this.lastError, " readErrors=", this.readErrors)
+        println("[SeesawGamepad] bits=", this.bits, " x=", this.x, " y=", this.y,
+                " delays=", this.delayGpio, "/", this.delayAdc)
+    end
+
+// ==================================================
+// Gamepad Methods
+// ==================================================
+
+    // @method reset
+    // @returns bool true if the reset command was acknowledged
+    // @desc Software reset of the seesaw (SWRST), then waits 10 ms as Adafruit_seesaw does
+    def reset()
+        var err = this.writeSeesaw(this.MOD_STATUS, this.REG_SWRST, [0xFF])
+        pause(10)
+        return err == 0
+    end
+
+    // @method begin
+    // @returns bool true if the gamepad accepted the configuration and the first reading
+    // @desc Enables the pull-ups of the six buttons (pinModeBulk INPUT_PULLUP) and reads once
+    def begin()
+        this.resetStatus()
+        var m = this.maskBytes(this.BTN_ALL)
+        this.writeSeesaw(this.MOD_GPIO, this.REG_DIRCLR_BULK, m)
+        this.writeSeesaw(this.MOD_GPIO, this.REG_PULLENSET, m)
+        this.writeSeesaw(this.MOD_GPIO, this.REG_BULK_SET, m)
+        if (this.ok) then
+            this.update()
+        end
+        return this.ok
+    end
+
+    // @method probe
+    // @returns bool true if a seesaw answered with a valid HW_ID
+    // @desc Software reset, then up to 10 HW_ID reads 10 ms apart, as Adafruit_seesaw::begin does. The seesaw is not reset with the board: its first answer after a board reset can be stale (0xFF).
+    def probe()
+        this.reset()
+        var tries = 0
+        while (tries < 10)
+            this.resetStatus()
+            if (this.isSeesaw(this.readHwId())) then
+                return true
+            end
+            pause(10)
+            tries++
+        end
+        return false
+    end
+
+    // @method beginChecked
+    // @returns bool false if there is no seesaw at the address or it is not product 5743
+    // @desc Resets and probes the seesaw, verifies HW_ID and product id, then delegates to begin(). Use it to decide gamepad or keys.
+    def beginChecked()
+        if (not this.probe()) then
+            this.ok = false
+            this.lastError = -2
+            return false
+        end
+        if (this.readProductId() != 5743) then
+            this.ok = false
+            this.lastError = -3
+            return false
+        end
+        return this.begin()
+    end
+
+    // @method update
+    // @returns bool false if any of the three readings failed (the previous values are kept)
+    // @desc Reads the buttons and the two joystick axes, then pushes the bound Input actions. Call it once per frame.
+    def update()
+        var good = true
+        var raw = this.readSeesaw(this.MOD_GPIO, this.REG_BULK, 4, this.delayGpio)
+        if (raw != nil) then
+            this.bits = (raw[1] << 16) | (raw[2] << 8) | raw[3]
+        else
+            good = false
+        end
+        raw = this.readSeesaw(this.MOD_ADC, this.REG_ADC_CHANNEL + this.PIN_JOY_X, 2, this.delayAdc)
+        if (raw != nil) then
+            // The ADC falls when the stick goes right: inverted so that x grows to the
+            // right, as Mini_I2C_Gamepad_QT.ino does (1023 - analogRead(14)). Checked on
+            // the board: y already grows downwards and is left raw.
+            this.x = 1023 - ((raw[0] << 8) | raw[1])
+        else
+            good = false
+        end
+        raw = this.readSeesaw(this.MOD_ADC, this.REG_ADC_CHANNEL + this.PIN_JOY_Y, 2, this.delayAdc)
+        if (raw != nil) then
+            this.y = (raw[0] << 8) | raw[1]
+        else
+            good = false
+        end
+        if (not good) then
+            this.readErrors = this.readErrors + 1
+        end
+        this.feedInput()
+        return good
+    end
+
+    // @method pressed
+    // @param button int Button mask (BTN_A, BTN_B, BTN_X, BTN_Y, BTN_START, BTN_SELECT)
+    // @returns bool true while the button is held (active low behind the pull-up)
+    // @desc State of a button in the last update()
+    def pressed(button)
+        return (this.bits & button) == 0
+    end
+
+    // @method axisX
+    // @returns int Joystick X, 0-1023, about 512 at rest, grows to the right
+    // @desc X of the last update(); the ADC is inverted (1023 - raw) as in Adafruit's example, so right is high
+    def axisX()
+        return this.x
+    end
+
+    // @method axisY
+    // @returns int Joystick Y, 0-1023, about 512 at rest, grows downwards
+    // @desc Raw Y reading of the last update(); down is high
+    def axisY()
+        return this.y
+    end
+
+    // Pushes the bound buttons and joystick directions into Input, one Input.set per
+    // action with everything that feeds it OR-ed. Input.set replaces the state of the
+    // action: with one set per source the last one would hide the others (A and the
+    // joystick on the same action: A would do nothing), and justPressed would fire
+    // on every frame while the last source is held.
+    def feedInput()
+        if (this.feeds == nil) then
+            this.buildFeeds()
+        end
+        var dirs = 0
+        if (this.axisActions != nil) then
+            var dz = this.axisActions[4]
+            if (this.x < 512 - dz) then dirs = dirs | 1 end
+            if (this.x > 512 + dz) then dirs = dirs | 2 end
+            if (this.y < 512 - dz) then dirs = dirs | 4 end
+            if (this.y > 512 + dz) then dirs = dirs | 8 end
+        end
+        foreach (var f in this.feeds)
+            // A button is held when its bit reads 0 (pull-up): any 0 in its mask
+            Input.set(f[0], (this.bits & f[1]) != f[1] or (dirs & f[2]) != 0)
+        end
+    end
+
+    // Groups the bindings by action: [actionId, mask of its buttons, its joystick
+    // directions (1 left, 2 right, 4 up, 8 down)], in the order they were bound
+    def buildFeeds()
+        var feeds = []
+        foreach (var b in this.bindings)
+            this.addFeed(feeds, b[1], b[0], 0)
+        end
+        if (this.axisActions != nil) then
+            // A direction bound to -1 has no action: Input.set(-1) would throw.
+            var a = this.axisActions
+            if (a[0] >= 0) then this.addFeed(feeds, a[0], 0, 1) end
+            if (a[1] >= 0) then this.addFeed(feeds, a[1], 0, 2) end
+            if (a[2] >= 0) then this.addFeed(feeds, a[2], 0, 4) end
+            if (a[3] >= 0) then this.addFeed(feeds, a[3], 0, 8) end
+        end
+        this.feeds = feeds
+    end
+
+    def addFeed(feeds, actionId, button, dir)
+        foreach (var f in feeds)
+            if (f[0] == actionId) then
+                f[1] = f[1] | button
+                f[2] = f[2] | dir
+                return nil
+            end
+        end
+        feeds.append([actionId, button, dir])
+    end
+
+end
+
+// ==================================================
+// @example
+// use I2C
+// use Input
+// // "Use driver" copies the driver here and writes this same line
+// import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+//
+// // Starts the gamepad on a board and returns the driver, or nil when there
+// // is none. On Windows there is no I2C: the keys. Call it once, AFTER your
+// // own Input.map calls: Input.map clears what the gamepad pushed into an
+// // action. On a board, Input.map takes a GPIO, never a key name.
+// func GamepadStart()
+//     if (platform() == HW_WIN32) then
+//         Input.map(0, "LEFT")
+//         Input.map(1, "RIGHT")
+//         Input.map(4, "SPACE")
+//         Input.map(5, "ENTER")
+//         return nil
+//     end
+//     I2C.init({{PORT}}, {{SDA}}, {{SCL}}, 400000)
+//     var gp = {{CLASS}}({{PORT}})
+//     // gp.configureAddress(0x52)            // only if the A1 jumper is cut
+//     if (not gp.beginChecked()) then
+//         println("Gamepad not found, error ", gp.getLastError())
+//         return nil
+//     end
+//     gp.bind(4, gp.BTN_A)                    // action 4 = jump
+//     gp.bind(5, gp.BTN_START)                // action 5 = pause
+//     gp.bindAxes(0, 1, -1, -1, 200)          // left, right; -1 = up and down unused
+//     return gp
+// end
+//
+// var {{INSTANCE}} = GamepadStart()
+//
+// // Game loop: update() once per frame, FIRST, then the usual Input queries
+// while (true)
+//     if ({{INSTANCE}} != nil) then {{INSTANCE}}.update() end
+//     if (Input.pressed(4)) then
+//         println("jump")
+//     end
+//     pause(16)
+// end
+// @endexample
+// ==================================================

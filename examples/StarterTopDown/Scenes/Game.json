@@ -1,0 +1,70 @@
+{
+  "version" : 1,
+  "fps" : 30,
+  "variables" : [
+    {
+      "name" : "score",
+      "type" : "int",
+      "value" : "0"
+    },
+    {
+      "name" : "lives",
+      "type" : "int",
+      "value" : "3"
+    },
+    {
+      "name" : "health",
+      "type" : "int",
+      "value" : "3"
+    },
+    {
+      "name" : "maxHealth",
+      "type" : "int",
+      "value" : "3"
+    },
+    {
+      "name" : "won",
+      "type" : "int",
+      "value" : "0"
+    }
+  ],
+  "gamepad" : {
+    "enable" : true,
+    "type" : "seesaw",
+    "address" : 80,
+    "deadZone" : 200,
+    "openBus" : false
+  },
+  "controls" : [
+    {
+      "name" : "left",
+      "id" : 0,
+      "key" : "LEFT",
+      "pad" : "joyLeft"
+    },
+    {
+      "name" : "right",
+      "id" : 1,
+      "key" : "RIGHT",
+      "pad" : "joyRight"
+    },
+    {
+      "name" : "up",
+      "id" : 2,
+      "key" : "UP",
+      "pad" : "joyUp"
+    },
+    {
+      "name" : "down",
+      "id" : 3,
+      "key" : "DOWN",
+      "pad" : "joyDown"
+    },
+    {
+      "name" : "start",
+      "id" : 5,
+      "key" : "ENTER",
+      "pad" : "Start"
+    }
+  ]
+}

@@ -1,0 +1,1482 @@
+// CAVE HAULER
+// Fly a small ship into the caves, pick up the crystal crates with the
+// tractor beam and haul them back to the base pad.
+//
+// Each cave is a scene made in the Scene Editor of JARU IDE (Scenes/Level1.scn
+// ...): its tilemap, and the ship, the crates, the boulders, the sliding doors
+// and the fuel cans placed as objects, each with the body, mass, friction and
+// bounce it was given there. This file is the game around those rooms.
+//
+// Memory, for a board: the rooms are loaded by name with SceneLoad, as data,
+// so only the cave being played is in memory. Its map, its tileset, its music
+// and the sprites of its objects are loaded when the cave starts and let go
+// before the next one is loaded. The title and the ending are pictures painted
+// straight on the screen with Display.loadTFT: they are never kept in memory.
+//
+// Everything that moves is a body of the JARU 2D physics engine (Scene and
+// Sprite): the ship flies with applyForce and turns with applyTorque, the
+// cave walls are STATIC bodies built from the cells of the map, crates and
+// boulders are DYNAMIC, the sliding doors are KINEMATIC, and the tractor beam
+// is a spring made of two opposite forces. The game never moves a body by
+// hand and never works out a bounce: it only reads what the engine reports.
+//
+// Controls: the ones of Game > Controls in the Scene Editor (left, right,
+// thrust, beam, start). On Windows: LEFT / RIGHT, UP, SPACE, ENTER; ESC quits.
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Screen.aru"               // first: it opens the display
+import "SceneRuntime.gen.aru"   // the loader of the rooms, written by JARU IDE
+import "Hardware.aru"
+use Display, Draw, Sprite, Scene, Bitmap, GridMap, Input, Sound, Math, GC
+
+enum MODE
+    PLAY, DEAD, CLEAR, OVER, WON
+end
+
+// --- Cell values of the level maps (the "values" half of each .map) ---------
+const V_ROCK = 1
+const V_PAD = 2
+
+const TILE = 16
+const VIEW_W = 320
+const VIEW_H = 240
+
+// --- Flight -------------------------------------------------------------------
+const THRUST = 150.0          // force of the engine; the ship has mass 1
+const TURN_SPEED = 200.0      // degrees per second the turn keys ask for
+const TURN_GAIN = 220.0       // torque per degree/second of error
+const FUEL_MAX = 100.0
+const FUEL_BURN = 1.9         // per second of thrust
+const HULL_MAX = 100.0
+const SAFE_IMPULSE = 75.0     // a knock softer than this does no damage
+const DAMAGE_RATE = 0.55      // hull lost per unit of impulse above it
+
+// --- Tractor beam: a damped spring between the ship and a crate ---------------
+const BEAM_REACH = 50.0       // how near a crate must be to catch it
+const BEAM_REST = 24.0        // the spring does not push, it only pulls
+const BEAM_SNAP = 90.0        // farther than this, the beam breaks
+const BEAM_K = 55.0
+const BEAM_DAMP = 7.0
+
+// --- Cargo -------------------------------------------------------------------------
+// Every cargo is a DYNAMIC body placed in the Scene Editor, where it gets its
+// mass, friction and bounce. Its tag says what it is: "crate", "heavy" (the
+// ship can hardly lift it), "fragile" (a hard knock breaks it) or "orb" (it rolls).
+const FRAGILE_IMPULSE = 26.0  // a knock harder than this breaks a fragile case
+
+// --- Wind and gravity zones ----------------------------------------------------------
+// Zones placed in the Scene Editor. Their tag says what they do to every body
+// inside: "lowgrav", "wind_left", "wind_right" or "wind_up". It is a force on
+// each body, every frame, in proportion to its mass.
+const ZONE_LOWGRAV = 0
+const ZONE_LEFT = 1
+const ZONE_RIGHT = 2
+const ZONE_UP = 3
+const ZONE_WATER = 4
+const ZONE_LAVA = 5
+const LOWGRAV_PART = 0.65     // the part of gravity a low-gravity zone takes away
+const WIND_SIDE = 38.0        // acceleration of a side wind, pixels per second squared
+const WIND_UP_PART = 1.5      // an updraught, in times the gravity of the room
+
+// --- Water and lava ----------------------------------------------------------------------
+// Zones with the tag "water" or "lava". A liquid pushes every body in it up
+// with the same force, whatever its mass, and slows it down: so the light
+// things float and the heavy ones sink. Lava is denser (everything floats on
+// it), burns the hull of the ship and breaks a glass case.
+const WATER_LIFT = 0.8        // the mass a body must have to hang still in water
+const WATER_DRAG = 1.5
+const LAVA_LIFT = 3.0
+const LAVA_DRAG = 4.0
+const LAVA_BURN = 45.0        // hull lost per second in lava
+const WATER_COLOR = 0x2A8FC0
+const WATER_LIGHT = 0xB5E3F5
+const LAVA_COLOR = 0xE2562B
+const LAVA_LIGHT = 0xFFB03A
+
+// --- Shield ------------------------------------------------------------------------------
+// A pickup placed in the Scene Editor with the tag "shield". For a few seconds
+// neither a knock nor lava costs the ship any hull. It does not protect the cargo.
+const SHIELD_TIME = 6.0
+
+// --- Pressure plates ---------------------------------------------------------------------
+// A sprite placed in the Scene Editor with the tag "plate" and, in its
+// props, the name of a sliding door. While a boulder, a cargo or the ship
+// rests on it, that door goes to its wall and stays there, out of the way.
+
+// --- Seesaws and trapdoors ---------------------------------------------------------------
+// Planks placed in the Scene Editor as KINEMATIC bodies, with the tag "seesaw"
+// (it turns on its middle) or "trapdoor" (it hangs from its left end). The game
+// weighs what rests on a plank and gives it an angular velocity; the engine
+// turns it and moves whatever is on it.
+const HINGE_SEESAW = 0
+const HINGE_TRAPDOOR = 1
+const SEESAW_LIMIT = 20.0     // degrees a seesaw tilts to each side
+const SEESAW_INERTIA = 9.0    // the heavier, the slower it answers to a weight
+const SEESAW_SPRING = 1.5     // pulls an empty seesaw back level
+const SEESAW_DAMP = 4.0
+const TRAPDOOR_LOAD = 60.0    // mass x distance from the hinge that makes it give way
+const TRAPDOOR_OPEN = 85.0    // degrees it hangs at once open
+
+// --- Sliding doors ---------------------------------------------------------------
+const SLIDER_SPEED = 30       // pixels per second
+const SLIDER_DWELL = 3.0      // seconds it waits at each end: the time to get past
+
+// --- Sound -----------------------------------------------------------------------
+// The musics play on tone channels 0 (melody), 1 (bass) and 2 (arpeggio). Every
+// effect of the game goes to channel 3 or to the noise channel, which no music
+// uses: an effect can sound over the tune, but it can never cut a note of it.
+const SFX_CHANNEL = 3
+const SFX_PRIORITY = 10
+const VOL_SOFT = 70           // against 175-215 of the melody
+const VOL_SFX = 110
+const VOL_ENGINE = 60         // the engine is on most of the time: kept low and dark
+
+// --- Colors ---------------------------------------------------------------------
+const INK = 0x1A1423
+const WHITE = 0xF6F1E4
+const CYAN = 0x5FE8EF
+const AMBER = 0xFFC14D
+const GREEN = 0x9BE06A
+const RED = 0xFF6B4A
+const PANEL = 0x2E3449
+
+// --- Labels: frames of Sprites/Labels.spr --------------------------------------
+const LB_SECURED = 0
+const LB_RETURN = 1
+const LB_CLEAR = 2
+const LB_LOST = 3
+const LB_OVER = 4
+const LB_COMPLETE = 5
+const LB_START = 9
+const LB_LOWFUEL = 10
+const LB_HULL = 11
+const LB_NOFUEL = 12
+const LB_CARGOLOST = 14
+const LB_DOORHELD = 18
+const LB_DOORFREE = 19
+
+// --- Levels: one scene each -------------------------------------------------------
+const LEVEL_COUNT = 6
+var LEVEL_LABEL = [6, 7, 8, 15, 16, 17]
+
+var draw = Display.draw
+var room = nil                // the room the generated loader builds
+var scene = nil, cells = nil   // its Scene and its map of cell values
+var mapW = 0, mapH = 0
+
+// templates: each sprite file is loaded once and cloned
+// Always in memory: what every cave needs and the game makes by itself.
+var tFlame = nil, tPuff = nil, tBoom = nil, tBlank = nil
+// The sprites of the objects of the cave being played, by their file: loaded
+// the first time the cave asks for one, and let go with the cave.
+var caveSprites = {}
+var sLabels = nil, sDigits = nil, sIcons = nil
+
+var ship = nil, flame = nil, boom = nil, padBody = nil
+var walls = [], crates = [], boulders = [], fuels = []
+var sliders = [], sliderMin = [], sliderMax = [], sliderDir = [], sliderWait = []
+var sliderName = [], sliderDwell = []
+var plates = [], plateDoor = [], platePressed = [], plateLink = []
+var frameDt = 0.0333
+var puffs = [], puffLife = [], puffVX = [], puffVY = []
+var delivered = []            // crates that touched the pad during the last step
+var heavies = [], fragiles = [], orbs = []
+var broken = []               // fragile cases that took a hard knock during the last step
+var zoneX = [], zoneY = [], zoneW = [], zoneH = [], zoneKind = []
+var cargoLost = 0
+var shields = [], shieldTime = 0.0
+var hinges = [], hingeKind = [], hingeVel = [], hingeOpen = []
+
+var state = MODE.PLAY
+var level = 0, lives = 3, score = 0
+var fuel = FUEL_MAX, hull = HULL_MAX
+
+// --- Upgrades ----------------------------------------------------------------------
+// The ship gains one after each of the first five caves, and keeps it:
+//   1 a bigger tank, 2 a stronger engine, 3 a beam that also drags boulders,
+//   4 a longer beam, 5 a tougher hull.
+// These are what the game reads; the constants above are a new ship.
+var upgrades = 0
+var fuelMax = FUEL_MAX, thrust = THRUST
+var beamReach = BEAM_REACH, beamSnap = BEAM_SNAP
+var damageRate = DAMAGE_RATE, lavaBurn = LAVA_BURN
+var sUpgrades = nil
+var carried = nil             // the crate on the beam, or nil
+var cratesLeft = 0, cratesTotal = 0
+var padX = 0.0, padTop = 0.0, padHalf = 0.0
+var startX = 0.0, startY = 0.0
+var stateTime = 0.0, clock30 = 0
+var label = -1, labelTime = 0.0
+var boomTime = -1.0, strandedTime = 0.0, hitFlash = 0.0
+var landed = false, thrusting = false
+var quit = false
+
+// keys, read once per frame
+var kLeft = false, kRight = false, kThrust = false
+var kBeam = false, kBeamWas = false, kStart = false, kStartWas = false
+
+// ================================================================================
+//  Small helpers
+// ================================================================================
+func Clamp(v, lo, hi)
+    if (v < lo) then return lo end
+    if (v > hi) then return hi end
+    return v
+end
+
+// Brings an angle to the range -180 .. 180.
+func Tilt(a)
+    while (a > 180) a = a - 360 end
+    while (a < -180) a = a + 360 end
+    return a
+end
+
+// A short beep.
+func Tone(hz, ms, volume)
+    if (audioReady) then Sound.tone(SFX_CHANNEL, hz, volume, Sound.TRIANGLE, ms, SFX_PRIORITY) end
+end
+
+// A note that slides to another: the jingles of the game, on one channel.
+func Sweep(from, to, ms, volume)
+    if (audioReady) then
+        Sound.tone(SFX_CHANNEL, from, volume, Sound.SQUARE, ms, SFX_PRIORITY)
+        Sound.slideFreq(SFX_CHANNEL, to, ms)
+    end
+end
+
+// Dark noise: the low end of the spectrum, under the melody.
+func Rumble(period, ms, volume)
+    if (audioReady) then Sound.noise(volume, period, Sound.NOISE_DARK, ms, 5) end
+end
+
+func Music(path)
+    if (not audioReady) then return end
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    if (Sound.loadMusic(path)) then Sound.playMusic(true) end
+end
+
+// A music that plays once, over the silence it leaves: the fanfare.
+func Fanfare()
+    if (not audioReady) then return end
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    if (Sound.loadMusic("Music/Fanfare.jmu")) then Sound.playMusic(false) end
+end
+
+func Say(which, seconds)
+    label = which
+    labelTime = seconds
+end
+
+func ReadKeys()
+    kBeamWas = kBeam
+    kStartWas = kStart
+    kLeft = Input.pressed(KEY.LEFT)
+    kRight = Input.pressed(KEY.RIGHT)
+    kThrust = Input.pressed(KEY.THRUST)
+    kBeam = Input.pressed(KEY.BEAM)
+    kStart = Input.pressed(KEY.START)
+    if (onWindows and Input.pressed(KEY.QUIT)) then quit = true end
+end
+
+// ================================================================================
+//  Building a level out of its tilemap
+// ================================================================================
+func IsRock(x, y)
+    if (x < 0 or y < 0 or x >= mapW or y >= mapH) then return true end
+    return cells.get(x, y) == V_ROCK
+end
+
+// A rock cell matters to the physics only if something can reach it.
+func IsSurface(x, y)
+    if (not IsRock(x, y)) then return false end
+    for (var dy = -1; dy <= 1; dy++)
+        for (var dx = -1; dx <= 1; dx++)
+            if (not IsRock(x + dx, y + dy)) then return true end
+        end
+    end
+    return false
+end
+
+// One STATIC body covering a block of cells.
+func Wall(cx, cy, cw, ch)
+    var s = Sprite.new(tBlank)
+    s.pivot = [0, 0]
+    s.pos = [cx * TILE, cy * TILE]
+    s.collider = [0, 0, cw * TILE, ch * TILE]
+    s.bodyType = Sprite.STATIC
+    s.elasticity = 0.15
+    s.friction = 0.8
+    scene.addSprite(s)
+    walls.append(s)
+    return s
+end
+
+// The cave walls: the surface cells of the map, merged into as few boxes as
+// possible. Runs along a row become one long box (so floors have no seams);
+// single cells stacked in a column become one tall box.
+func BuildWalls()
+    var colStart = [], colLen = []
+    for (var i = 0; i < mapW; i++)
+        colStart.append(-1)
+        colLen.append(0)
+    end
+    for (var y = 0; y < mapH; y++)
+        var x = 0
+        while (x < mapW)
+            if (IsSurface(x, y)) then
+                var x0 = x
+                while (x < mapW and IsSurface(x, y)) x++ end
+                if (x - x0 > 1) then
+                    Wall(x0, y, x - x0, 1)
+                elsif (colStart[x0] >= 0 and colStart[x0] + colLen[x0] == y) then
+                    colLen[x0] = colLen[x0] + 1
+                else
+                    if (colStart[x0] >= 0) then Wall(x0, colStart[x0], 1, colLen[x0]) end
+                    colStart[x0] = y
+                    colLen[x0] = 1
+                end
+            else
+                x++
+            end
+        end
+    end
+    for (var i = 0; i < mapW; i++)
+        if (colStart[i] >= 0) then Wall(i, colStart[i], 1, colLen[i]) end
+    end
+end
+
+// The base pad: the run of V_PAD cells. Its deck is the top of the tile.
+func BuildPad()
+    var f = cells.find(V_PAD)
+    var x0 = f[0], x1 = f[0], y = f[1]
+    for (var i = 0; i < len(f); i += 2)
+        if (f[i] < x0) then x0 = f[i] end
+        if (f[i] > x1) then x1 = f[i] end
+    end
+    var w = (x1 - x0 + 1) * TILE
+    padBody = Sprite.new(tBlank)
+    padBody.pivot = [0, 0]
+    padBody.pos = [x0 * TILE + 1, y * TILE + 2]
+    padBody.collider = [0, 0, w - 2, 6]
+    padBody.bodyType = Sprite.STATIC
+    padBody.elasticity = 0.05
+    padBody.friction = 0.9
+    scene.addSprite(padBody)
+    padX = x0 * TILE + w / 2.0
+    padTop = y * TILE + 2.0
+    padHalf = w / 2.0 - 6
+end
+
+func IsIn(list, s)
+    foreach (var c in list)
+        if (c == s) then return true end
+    end
+    return false
+end
+
+// A crate that touches the pad is home; a fragile case that takes a hard
+// knock, on the pad or anywhere else, breaks. The engine calls this in the
+// middle of a step, so it only takes note; the crate is removed after the step.
+func OnCrateHit(me, other, impulse, nx, ny)
+    if (impulse > FRAGILE_IMPULSE and IsIn(fragiles, me)) then
+        broken.append(me)
+    elsif (other == padBody) then
+        delivered.append(me)
+    end
+end
+
+// The hull pays for every knock harder than SAFE_IMPULSE. The impulse is the
+// one the solver applied: mass, speed and bounce are already in it.
+func OnShipHit(me, other, impulse, nx, ny)
+    if (state != MODE.PLAY or other == carried) then return end
+    if (shieldTime > 0) then
+        if (impulse > 18) then Tone(880, 30, VOL_SOFT) end
+        return
+    end
+    if (impulse > SAFE_IMPULSE) then
+        hull = hull - (impulse - SAFE_IMPULSE) * damageRate
+        hitFlash = 0.25
+        Rumble(10, 160, VOL_SFX)
+    elsif (impulse > 18) then
+        Tone(110, 40, VOL_SOFT)
+    end
+end
+
+// The generated loader calls this for every object placed in the Scene
+// Editor. It makes the sprite and sorts it by its tag; the loader then puts
+// it in its place, with the body, mass, friction and bounce set in the editor.
+func Cargo(e)
+    var s = CaveSprite(e.res)
+    s.frameRate = 0
+    s.damping = 0.25
+    s.angularDamping = 1.0
+    s.onCollision(OnCrateHit)
+    crates.append(s)
+    return s
+end
+
+// A sprite of the cave, loaded from its file the first time it is asked for.
+func CaveSprite(path)
+    if (not caveSprites.contains(path)) then
+        var t = Sprite.load(path)
+        t.frameRate = 0
+        caveSprites[path] = t
+    end
+    return Sprite.new(caveSprites[path])
+end
+
+func Spawn(e)
+    var s = nil
+    if (e.tag == "ship") then
+        s = CaveSprite(e.res)
+        s.damping = 0.12
+        s.onCollision(OnShipHit, 8)
+        ship = s
+    elsif (e.tag == "crate") then
+        s = Cargo(e)
+    elsif (e.tag == "heavy") then
+        s = Cargo(e)
+        heavies.append(s)
+    elsif (e.tag == "fragile") then
+        s = Cargo(e)
+        fragiles.append(s)
+    elsif (e.tag == "orb") then
+        s = Cargo(e)
+        s.damping = 0.1
+        s.angularDamping = 0.3
+        orbs.append(s)
+    elsif (e.tag == "boulder") then
+        s = CaveSprite(e.res)
+        s.angularDamping = 2.0    // a pushed boulder soon stops rolling
+        boulders.append(s)
+    elsif (e.tag == "seesaw" or e.tag == "trapdoor") then
+        if (e.tag == "seesaw") then
+            s = CaveSprite(e.res)
+            hingeKind.append(HINGE_SEESAW)
+        else
+            s = CaveSprite(e.res)
+            hingeKind.append(HINGE_TRAPDOOR)
+        end
+        hinges.append(s)
+        hingeVel.append(0.0)
+        hingeOpen.append(false)
+    elsif (e.tag == "door") then
+        s = CaveSprite(e.res)
+        s.frameRate = 0
+        sliders.append(s)
+        sliderName.append(e.name)
+        var dwell = SLIDER_DWELL
+        if (e.props != nil) then
+            if (e.props.contains("dwell")) then dwell = e.props["dwell"] end
+        end
+        sliderDwell.append(dwell)
+    elsif (e.tag == "plate") then
+        s = CaveSprite(e.res)
+        s.frameRate = 0
+        plates.append(s)
+        var which = ""
+        if (e.props != nil) then
+            if (e.props.contains("door")) then which = e.props["door"] end
+        end
+        plateDoor.append(which)
+        platePressed.append(false)
+    elsif (e.tag == "shield") then
+        s = CaveSprite(e.res)
+        shields.append(s)
+    elsif (e.tag == "fuel") then
+        s = CaveSprite(e.res)
+        fuels.append(s)
+    elsif (e.kind == "sprite" and e.res != "") then
+        s = CaveSprite(e.res)     // decoration: the stand of a seesaw
+    end
+    return s
+end
+
+// A door crosses the shaft it was placed in, wall to wall.
+func SetDoors()
+    foreach (var s in sliders)
+        var cx = int(s.x / TILE), cy = int(s.y / TILE)
+        var a = cx, b = cx
+        while (not IsRock(a - 1, cy)) a-- end
+        while (not IsRock(b + 1, cy)) b++ end
+        // it stops 6 px short of each wall
+        sliderMin.append(a * TILE + 16 + 6)
+        sliderMax.append((b + 1) * TILE - 16 - 6)
+        sliderDir.append(1)
+        sliderWait.append(0.0)
+    end
+end
+
+// A zone of the scene, as SceneZone gives it: [name, tag, kind, shape, x, y,
+// w, h, ...]. Its tag says what it does.
+func AddZone(z)
+    var kind = -1
+    if (z[1] == "lowgrav") then kind = ZONE_LOWGRAV end
+    if (z[1] == "wind_left") then kind = ZONE_LEFT end
+    if (z[1] == "wind_right") then kind = ZONE_RIGHT end
+    if (z[1] == "wind_up") then kind = ZONE_UP end
+    if (z[1] == "water") then kind = ZONE_WATER end
+    if (z[1] == "lava") then kind = ZONE_LAVA end
+    if (kind >= 0) then
+        zoneX.append(z[4])
+        zoneY.append(z[5])
+        zoneW.append(z[6])
+        zoneH.append(z[7])
+        zoneKind.append(kind)
+    end
+end
+
+// Which door each plate holds, by the name given in its props.
+func LinkPlates()
+    for (var k = 0; k < len(plates); k++)
+        var found = -1
+        for (var i = 0; i < len(sliders); i++)
+            if (sliderName[i] == plateDoor[k]) then found = i end
+        end
+        plateLink.append(found)
+    end
+end
+
+// The names of the zones a cave can have. A cave has the ones placed in its
+// scene; the loader gives each one by its name, or nil.
+var ZONE_NAMES = ["calm", "draught", "vent1", "vent2", "vaultair", "pool", "tunnel", "lake", "river"]
+
+// The room is loaded by its name, as data: SceneLoad reads it from the table
+// of the rooms and from its own tile maps, and nothing of the other rooms.
+func LoadRoom(n)
+    var number = n + 1
+    room = SceneLoad("Level" + number.toString(), Spawn)
+    foreach (var name in ZONE_NAMES)
+        var z = SceneZone(room, name)
+        if (z != nil) then AddZone(z) end
+    end
+end
+
+// The camera follows the ship.
+func FollowShip(n)
+    scene.follow(ship, 0.15)
+end
+
+func DrawRoom()
+    SceneDraw(room)
+end
+
+func ApplyUpgrades()
+    fuelMax = FUEL_MAX
+    thrust = THRUST
+    beamReach = BEAM_REACH
+    beamSnap = BEAM_SNAP
+    damageRate = DAMAGE_RATE
+    lavaBurn = LAVA_BURN
+    if (upgrades >= 1) then fuelMax = 150.0 end
+    if (upgrades >= 2) then thrust = 190.0 end
+    if (upgrades >= 4) then
+        beamReach = 78.0
+        beamSnap = 125.0
+    end
+    if (upgrades >= 5) then
+        damageRate = DAMAGE_RATE * 0.5
+        lavaBurn = LAVA_BURN * 0.5
+    end
+end
+
+func PlaceShip()
+    ship.active = true
+    ship.pos = [startX, startY]
+    ship.velocity = [0, 0]
+    ship.angle = 0
+    ship.angularVel = 0
+    carried = nil
+    strandedTime = 0
+end
+
+func LoadLevel(n)
+    level = n
+    // a cave is entered with one upgrade for each cave before it
+    if (upgrades < n) then upgrades = n end
+    if (upgrades > 5) then upgrades = 5 end
+    ApplyUpgrades()
+    fuel = fuelMax               // every cave starts with a full tank and a sound hull
+    hull = HULL_MAX
+    // let go of the previous room before loading the next one
+    if (scene != nil) then scene.clearSprites() end
+    walls = [] crates = [] boulders = [] fuels = []
+    sliders = [] sliderMin = [] sliderMax = [] sliderDir = [] sliderWait = []
+    sliderName = [] sliderDwell = []
+    plates = [] plateDoor = [] platePressed = [] plateLink = []
+    puffs = [] puffLife = [] puffVX = [] puffVY = []
+    delivered = [] broken = [] heavies = [] fragiles = [] orbs = []
+    zoneX = [] zoneY = [] zoneW = [] zoneH = [] zoneKind = []
+    hinges = [] hingeKind = [] hingeVel = [] hingeOpen = []
+    shields = []
+    shieldTime = 0
+    cargoLost = 0
+    room = nil scene = nil cells = nil ship = nil carried = nil
+    caveSprites = {}              // and the sprites of its objects
+    GC.collect()
+
+    if (audioReady) then
+        Sound.stopMusic()         // the music of the cave before goes too
+        Sound.unloadMusic()
+    end
+    LoadRoom(n)                   // the scene: tilemap, physics, bounds and objects
+    if (room.music != "") then Music(room.music) end      // the music set in the scene
+    scene = room.scene
+    scene.iters = 6
+    cells = room.collision
+    mapW = cells.width()
+    mapH = cells.height()
+
+    // The room is not resolved against its collision map (Level1Resolve is
+    // never called): the cave is made of bodies of the physics engine instead.
+    BuildWalls()
+    BuildPad()
+    SetDoors()
+    LinkPlates()
+    startX = ship.x
+    startY = ship.y
+    cratesTotal = len(crates)
+    cratesLeft = cratesTotal
+
+    // exhaust puffs, flame and explosion are made here, not placed in the editor
+    for (var i = 0; i < 10; i++)
+        var p = Sprite.new(tPuff)
+        p.frameRate = 0
+        p.active = false
+        scene.addSprite(p)
+        puffs.append(p)
+        puffLife.append(0.0)
+        puffVX.append(0.0)
+        puffVY.append(0.0)
+    end
+    flame = Sprite.new(tFlame)
+    flame.frameRate = 0
+    flame.active = false
+    scene.addSprite(flame)
+    boom = Sprite.new(tBoom)
+    boom.frameRate = 0
+    boom.active = false
+    scene.addSprite(boom)
+    boomTime = -1
+
+    PlaceShip()
+    scene.setCamera(startX - VIEW_W / 2, startY - VIEW_H / 2)
+    FollowShip(n)
+    GC.collect()
+    state = MODE.PLAY
+    stateTime = 0
+    Say(LEVEL_LABEL[n], 2.5)
+    println("LEVEL ", n + 1, ": walls=", len(walls), " crates=", cratesTotal, " free=", memFree())
+end
+
+// ================================================================================
+//  One frame of the game
+// ================================================================================
+func Puff(x, y, vx, vy)
+    for (var i = 0; i < len(puffs); i++)
+        if (puffLife[i] <= 0) then
+            puffs[i].pos = [x, y]
+            puffs[i].frame = 0
+            puffs[i].active = true
+            puffLife[i] = 0.4
+            puffVX[i] = vx
+            puffVY[i] = vy
+            return
+        end
+    end
+end
+
+func UpdatePuffs(dt)
+    for (var i = 0; i < len(puffs); i++)
+        if (puffLife[i] > 0) then
+            puffLife[i] = puffLife[i] - dt
+            var p = puffs[i]
+            if (puffLife[i] <= 0) then
+                p.active = false
+            else
+                p.x = p.x + puffVX[i] * dt
+                p.y = p.y + puffVY[i] * dt
+                p.frame = int((0.4 - puffLife[i]) * 10)
+            end
+        end
+    end
+end
+
+func Explode()
+    boom.pos = [ship.x, ship.y]
+    boom.frame = 0
+    boom.active = true
+    boomTime = 0
+    ship.active = false
+    flame.active = false
+    carried = nil
+    hull = 0
+    state = MODE.DEAD
+    stateTime = 0
+    lives--
+    Rumble(14, 700, 150)
+    if (audioReady) then Sound.slideNoise(40, 700) end
+    Say(LB_LOST, 1.8)
+end
+
+// The engine and the turn: a force along the nose and a torque. The torque
+// is a small controller that pulls the spin toward what the keys ask for.
+func FlyShip(dt)
+    var a = ship.angle * Math.PI / 180
+    var nx = Math.sin(a), ny = -Math.cos(a)
+    thrusting = kThrust and fuel > 0
+    if (thrusting) then
+        ship.applyForce(nx * thrust, ny * thrust)
+        fuel = fuel - FUEL_BURN * dt
+        if (fuel < 0) then fuel = 0 end
+        if (clock30 mod 2 == 0) then
+            Puff(ship.x - nx * 12, ship.y - ny * 12, ship.vx - nx * 50, ship.vy - ny * 50)
+        end
+        if (clock30 mod 3 == 0) then Rumble(5, 130, VOL_ENGINE) end
+    end
+    var want = 0.0
+    if (kLeft) then want = -TURN_SPEED end
+    if (kRight) then want = TURN_SPEED end
+    if (kLeft or kRight or not landed) then
+        ship.applyTorque((want - ship.angularVel) * TURN_GAIN)
+    end
+    flame.active = thrusting
+    if (thrusting) then
+        flame.pos = [ship.x - nx * 13, ship.y - ny * 13]
+        flame.angle = ship.angle
+        flame.frame = clock30 mod 3
+    end
+end
+
+func Nearest(list, reach)
+    var best = nil, bestD = reach
+    foreach (var c in list)
+        var dx = c.x - ship.x, dy = c.y - ship.y
+        var d = Math.sqrt(dx * dx + dy * dy)
+        if (d < bestD) then
+            best = c
+            bestD = d
+        end
+    end
+    return best
+end
+
+// The beam pulls the crate toward the ship and the ship toward the crate
+// with the same force: the load can be felt in the way the ship flies.
+func UpdateBeam()
+    if (kBeam and not kBeamWas) then
+        if (carried != nil) then
+            carried = nil
+            Sweep(520, 330, 80, VOL_SOFT)
+        else
+            carried = Nearest(crates, beamReach)
+            if (carried == nil and upgrades >= 3) then carried = Nearest(boulders, beamReach) end
+            if (carried != nil) then Sweep(440, 880, 90, VOL_SFX) else Tone(150, 50, VOL_SOFT) end
+        end
+    end
+    if (carried == nil) then return end
+    var dx = carried.x - ship.x, dy = carried.y - ship.y
+    var d = Math.sqrt(dx * dx + dy * dy)
+    if (d > beamSnap) then
+        carried = nil
+        Sweep(400, 150, 150, VOL_SFX)
+        return
+    end
+    if (d > BEAM_REST) then
+        var ux = dx / d, uy = dy / d
+        var closing = (carried.vx - ship.vx) * ux + (carried.vy - ship.vy) * uy
+        var f = BEAM_K * (d - BEAM_REST) + BEAM_DAMP * closing
+        if (f > 0) then
+            carried.applyForce(-ux * f, -uy * f)
+            ship.applyForce(ux * f, uy * f)
+        end
+    end
+end
+
+func RestsOn(plate, b)
+    var dy = plate.y - b.y
+    return Math.abs(b.x - plate.x) < 19 and dy > 0 and dy < 16
+end
+
+// A plate is down while something rests on it.
+func UpdatePlates()
+    for (var i = 0; i < len(plates); i++)
+        var p = plates[i]
+        var down = false
+        if (ship.active) then
+            if (RestsOn(p, ship)) then down = true end
+        end
+        foreach (var c in crates)
+            if (RestsOn(p, c)) then down = true end
+        end
+        foreach (var b in boulders)
+            if (RestsOn(p, b)) then down = true end
+        end
+        if (down != platePressed[i]) then
+            platePressed[i] = down
+            p.frame = down ? 1 : 0
+            // say what the plate did, so that nobody has to guess
+            if (down) then
+                Sweep(440, 880, 120, VOL_SFX)
+                Say(LB_DOORHELD, 2.5)
+            else
+                Sweep(660, 330, 120, VOL_SOFT)
+                Say(LB_DOORFREE, 1.5)
+            end
+        end
+    end
+end
+
+func DoorHeld(i)
+    for (var k = 0; k < len(plates); k++)
+        if (platePressed[k] and plateDoor[k] == sliderName[i]) then return true end
+    end
+    return false
+end
+
+// A door crosses its shaft, waits at the wall and comes back. It is a
+// KINEMATIC body: the game gives it a velocity and the engine moves it.
+// A door whose plate is down goes to its far wall and stays there.
+func UpdateSliders(dt)
+    for (var i = 0; i < len(sliders); i++)
+        var s = sliders[i]
+        var held = DoorHeld(i)
+        s.frame = held ? 1 : 0        // green lamps: a plate holds this door
+        if (held) then
+            sliderDir[i] = -1
+            sliderWait[i] = sliderDwell[i]
+            if (s.x < sliderMax[i]) then s.velocity = [SLIDER_SPEED, 0] else s.velocity = [0, 0] end
+        elsif (sliderWait[i] > 0) then
+            sliderWait[i] = sliderWait[i] - dt
+            s.velocity = [0, 0]
+        else
+            var atEnd = false
+            if (sliderDir[i] > 0 and s.x >= sliderMax[i]) then atEnd = true end
+            if (sliderDir[i] < 0 and s.x <= sliderMin[i]) then atEnd = true end
+            if (atEnd) then
+                sliderDir[i] = -sliderDir[i]
+                sliderWait[i] = sliderDwell[i]
+                s.velocity = [0, 0]
+            else
+                s.velocity = [SLIDER_SPEED * sliderDir[i], 0]
+            end
+        end
+    end
+end
+
+func CargoValue(c)
+    if (IsIn(fragiles, c)) then return 1000 end
+    if (IsIn(heavies, c)) then return 800 end
+    if (IsIn(orbs, c)) then return 700 end
+    return 500
+end
+
+// The wind and gravity zones: a force on every body inside one.
+func Blow(s)
+    for (var i = 0; i < len(zoneKind); i++)
+        if (s.x >= zoneX[i] and s.x < zoneX[i] + zoneW[i] and s.y >= zoneY[i] and s.y < zoneY[i] + zoneH[i]) then
+            var m = s.mass
+            var k = zoneKind[i]
+            if (k == ZONE_LOWGRAV) then
+                s.applyForce(0, -m * scene.gravity * LOWGRAV_PART)
+            elsif (k == ZONE_LEFT) then
+                s.applyForce(-m * WIND_SIDE, 0)
+            elsif (k == ZONE_RIGHT) then
+                s.applyForce(m * WIND_SIDE, 0)
+            elsif (k == ZONE_UP) then
+                s.applyForce(0, -m * scene.gravity * WIND_UP_PART)
+            elsif (k == ZONE_WATER) then
+                s.applyForce(-WATER_DRAG * s.vx, -scene.gravity * WATER_LIFT - WATER_DRAG * s.vy)
+            else
+                s.applyForce(-LAVA_DRAG * s.vx, -scene.gravity * LAVA_LIFT - LAVA_DRAG * s.vy)
+                if (s == ship and state == MODE.PLAY and shieldTime > 0) then
+                    if (clock30 mod 6 == 0) then Tone(990, 30, VOL_SOFT) end
+                elsif (s == ship and state == MODE.PLAY) then
+                    hull = hull - lavaBurn * frameDt
+                    hitFlash = 0.1
+                    if (clock30 mod 6 == 0) then Rumble(3, 120, VOL_SFX) end
+                elsif (IsIn(fragiles, s)) then
+                    broken.append(s)
+                end
+            end
+        end
+    end
+end
+
+// How much a body weighs on a plank: its mass times its distance along the
+// plank from the hinge, or 0 if it does not rest on it.
+func Leverage(plank, b, from, to)
+    var a = plank.angle * Math.PI / 180
+    var ux = Math.cos(a), uy = Math.sin(a)
+    var rx = b.x - plank.x, ry = b.y - plank.y
+    var along = rx * ux + ry * uy
+    var above = rx * uy - ry * ux
+    if (along < from - 6 or along > to + 6) then return 0 end
+    if (above < 0 or above > 14) then return 0 end
+    return b.mass * along
+end
+
+func UpdateHinges(dt)
+    for (var i = 0; i < len(hinges); i++)
+        var p = hinges[i]
+        var from = -32, to = 32
+        if (hingeKind[i] == HINGE_TRAPDOOR) then
+            from = 0
+            to = 46
+        end
+        var load = 0.0
+        if (ship.active) then load = load + Leverage(p, ship, from, to) end
+        foreach (var c in crates) load = load + Leverage(p, c, from, to) end
+        foreach (var b in boulders) load = load + Leverage(p, b, from, to) end
+        var w = hingeVel[i]
+        if (hingeKind[i] == HINGE_SEESAW) then
+            w = w + (load * scene.gravity / SEESAW_INERTIA - SEESAW_SPRING * p.angle - SEESAW_DAMP * w) * dt
+            w = Clamp(w, -90, 90)
+            if (p.angle >= SEESAW_LIMIT and w > 0) then w = 0 end
+            if (p.angle <= -SEESAW_LIMIT and w < 0) then w = 0 end
+        else
+            if (not hingeOpen[i] and load > TRAPDOOR_LOAD) then
+                hingeOpen[i] = true
+                Rumble(8, 300, VOL_SFX)
+            end
+            w = 0
+            if (hingeOpen[i] and p.angle < TRAPDOOR_OPEN) then w = 150 end
+        end
+        hingeVel[i] = w
+        p.angularVel = w
+    end
+end
+
+func ApplyZones()
+    if (len(zoneKind) == 0) then return end
+    if (ship.active) then Blow(ship) end
+    foreach (var c in crates) Blow(c) end
+    foreach (var b in boulders) Blow(b) end
+end
+
+func TakeBroken()
+    foreach (var c in broken)
+        if (c.active) then
+            c.active = false
+            if (c == carried) then carried = nil end
+            Puff(c.x - 3, c.y, -30, -20)
+            Puff(c.x + 3, c.y, 30, -20)
+            Puff(c.x, c.y - 3, 0, -40)
+            scene.removeSprite(c)
+            crates.remove(c)
+            fragiles.remove(c)
+            cratesLeft--
+            cargoLost++
+            Sweep(1500, 500, 160, VOL_SFX)
+            if (cratesLeft > 0) then Say(LB_CARGOLOST, 1.8) else Say(LB_RETURN, 3.0) end
+        end
+    end
+    broken = []
+end
+
+func TakeDelivered()
+    foreach (var c in delivered)
+        if (c.active) then
+            c.active = false
+            if (c == carried) then carried = nil end
+            score = score + CargoValue(c)
+            scene.removeSprite(c)
+            crates.remove(c)
+            cratesLeft--
+            Sweep(660, 1320, 240, VOL_SFX)
+            if (cratesLeft > 0) then Say(LB_SECURED, 1.6) else Say(LB_RETURN, 3.0) end
+        end
+    end
+    delivered = []
+end
+
+func TakeFuel()
+    foreach (var c in fuels)
+        var dx = c.x - ship.x, dy = c.y - ship.y
+        if (c.active and dx * dx + dy * dy < 196) then
+            c.active = false
+            fuel = Clamp(fuel + 45, 0, fuelMax)
+            score = score + 50
+            Sweep(520, 780, 140, VOL_SFX)
+        end
+    end
+end
+
+func TakeShields()
+    foreach (var c in shields)
+        var dx = c.x - ship.x, dy = c.y - ship.y
+        if (c.active and dx * dx + dy * dy < 196) then
+            c.active = false
+            shieldTime = SHIELD_TIME
+            score = score + 50
+            Sweep(330, 1320, 260, VOL_SFX)
+        end
+    end
+end
+
+// Resting on the base pad, upright: the base refuels and repairs the ship.
+func CheckLanding(dt)
+    var speed = Math.abs(ship.vx) + Math.abs(ship.vy)
+    var onPad = Math.abs(ship.x - padX) < padHalf and Math.abs(ship.y - (padTop - 8)) < 3
+    landed = ship.onGround() and speed < 8
+    if (landed and onPad and Math.abs(Tilt(ship.angle)) < 20) then
+        if (fuel < fuelMax) then fuel = Clamp(fuel + 30 * dt, 0, fuelMax) end
+        if (hull < HULL_MAX) then hull = Clamp(hull + 15 * dt, 0, HULL_MAX) end
+        if (cratesLeft == 0) then
+            state = MODE.CLEAR
+            stateTime = 0
+            score = score + int(fuel) * 5 + int(hull) * 5
+            Say(LB_CLEAR, 3.0)
+            Fanfare()
+        end
+    end
+    // out of fuel and at rest somewhere else: the ship is lost
+    if (landed and fuel <= 0 and not onPad) then
+        strandedTime = strandedTime + dt
+        if (strandedTime > 2.5) then Explode() end
+    else
+        strandedTime = 0
+    end
+end
+
+func Tick(dt)
+    frameDt = dt
+    clock30++
+    stateTime = stateTime + dt
+    if (labelTime > 0) then labelTime = labelTime - dt end
+    if (hitFlash > 0) then hitFlash = hitFlash - dt end
+    if (shieldTime > 0) then shieldTime = shieldTime - dt end
+    if (state == MODE.PLAY) then
+        FlyShip(dt)
+        UpdateBeam()
+    end
+    UpdatePlates()
+    UpdateSliders(dt)
+    UpdatePuffs(dt)
+    foreach (var c in crates)
+        c.frame = (c == carried) ? 1 : 0
+    end
+    for (var i = 0; i < len(fuels); i++)
+        fuels[i].angle = Math.sin((clock30 + i * 9) * 0.12) * 10
+    end
+    for (var i = 0; i < len(shields); i++)
+        shields[i].angle = Math.sin((clock30 + i * 13) * 0.1) * 12
+    end
+
+    ApplyZones()
+    UpdateHinges(dt)
+    scene.update()                // the physics step: everything moves here
+
+    if (state == MODE.PLAY) then
+        TakeBroken()
+        TakeDelivered()
+        TakeFuel()
+        TakeShields()
+        CheckLanding(dt)
+        if (state == MODE.PLAY and hull <= 0) then Explode() end
+    elsif (state == MODE.DEAD) then
+        delivered = []
+        broken = []
+        if (stateTime > 2.0) then
+            if (lives <= 0) then
+                state = MODE.OVER
+                stateTime = 0
+                Say(LB_OVER, 600)
+            else
+                hull = HULL_MAX
+                if (fuel < 60) then fuel = 60 end
+                PlaceShip()
+                state = MODE.PLAY
+            end
+        end
+    elsif (state == MODE.CLEAR) then
+        if (stateTime > 3.0) then
+            if (level + 1 < LEVEL_COUNT) then
+                LoadLevel(level + 1)
+            else
+                state = MODE.WON
+                stateTime = 0
+            end
+        end
+    end
+    if (boomTime >= 0) then
+        boomTime = boomTime + dt
+        var bf = int(boomTime * 11)
+        if (bf > 5) then
+            boom.active = false
+            boomTime = -1
+        else
+            boom.frame = bf
+        end
+    end
+end
+
+// ================================================================================
+//  Drawing
+// ================================================================================
+func Icon(frame, x, y)
+    sIcons.frame = frame
+    sIcons.pos = [x, y]
+    draw.sprite(sIcons)
+end
+
+// Right-aligned number: x is where its last digit ends.
+func Number(value, x, y, digits)
+    var v = value
+    for (var i = 0; i < digits; i++)
+        sDigits.frame = v mod 10
+        sDigits.pos = [x - 4 - i * 7, y]
+        draw.sprite(sDigits)
+        v = v div 10
+    end
+end
+
+func Bar(x, y, amount, color)
+    draw.color = INK
+    draw.rect(x, y, 54, 7, true)
+    draw.color = PANEL
+    draw.rect(x + 1, y + 1, 52, 5, true)
+    var w = int(amount * 52 / 100)
+    if (w > 0) then
+        draw.color = color
+        draw.rect(x + 1, y + 1, w, 5, true)
+        draw.color = WHITE
+        draw.rect(x + 1, y + 1, w, 1, true)
+    end
+end
+
+// An arrow on the edge of the screen toward something that is out of view.
+func Pointer(wx, wy, camX, camY, color)
+    var sx = wx - camX, sy = wy - camY
+    if (sx > 8 and sx < VIEW_W - 8 and sy > 20 and sy < VIEW_H - 8) then return end
+    var dx = sx - VIEW_W / 2, dy = sy - VIEW_H / 2
+    var d = Math.sqrt(dx * dx + dy * dy)
+    if (d < 1) then return end
+    dx = dx / d
+    dy = dy / d
+    // walk from the centre until the edge of the screen
+    var t = 150.0
+    if (Math.abs(dx) > 0.01) then t = Math.min(t, 148 / Math.abs(dx)) end
+    if (Math.abs(dy) > 0.01) then t = Math.min(t, 96 / Math.abs(dy)) end
+    var px = VIEW_W / 2 + dx * t, py = VIEW_H / 2 + 8 + dy * t
+    draw.color = INK
+    draw.polygon([int(px + dx * 8), int(py + dy * 8), int(px - dy * 6 - dx * 3), int(py + dx * 6 - dy * 3),
+        int(px + dy * 6 - dx * 3), int(py - dx * 6 - dy * 3)], true)
+    draw.color = color
+    draw.polygon([int(px + dx * 5), int(py + dy * 5), int(px - dy * 3 - dx * 2), int(py + dx * 3 - dy * 2),
+        int(px + dy * 3 - dx * 2), int(py - dx * 3 - dy * 2)], true)
+end
+
+// A row of small lamps runs from each plate to the door it holds, along the
+// floor and then up or down the shaft: red while the door is free, green while
+// the plate holds it. It is how the player learns what a plate is for.
+func Lamp(x, y, color)
+    if (x < 0 or y < 12 or x >= VIEW_W or y >= VIEW_H) then return end
+    draw.color = INK
+    draw.rect(x - 1, y - 1, 4, 4, true)
+    draw.color = color
+    draw.rect(x, y, 2, 2, true)
+end
+
+func DrawLinks(camX, camY)
+    for (var k = 0; k < len(plates); k++)
+        if (plateLink[k] >= 0) then
+            var p = plates[k], d = sliders[plateLink[k]]
+            var color = platePressed[k] ? GREEN : RED
+            var x0 = int(p.x - camX), y0 = int(p.y + 6 - camY)
+            var x1 = int((sliderMin[plateLink[k]] + sliderMax[plateLink[k]]) / 2 - camX), y1 = int(d.y - camY)
+            var lit = (clock30 div 4) mod 4
+            var n = 0
+            var step = (x1 > x0) ? 8 : -8
+            var x = x0
+            while ((step > 0 and x < x1) or (step < 0 and x > x1))
+                if (platePressed[k] or n mod 4 == lit) then Lamp(x, y0, color) end
+                x = x + step
+                n++
+            end
+            step = (y1 > y0) ? 8 : -8
+            var y = y0
+            while ((step > 0 and y < y1) or (step < 0 and y > y1))
+                if (platePressed[k] or n mod 4 == lit) then Lamp(x1, y, color) end
+                y = y + step
+                n++
+            end
+        end
+    end
+end
+
+// Water and lava are painted cell by cell, over the sprites, and only where
+// the map is open: what sinks in a liquid looks sunk.
+func DrawLiquid(i, camX, camY)
+    var lava = zoneKind[i] == ZONE_LAVA
+    var cx0 = int(zoneX[i] / TILE), cy0 = int(zoneY[i] / TILE)
+    var cx1 = int((zoneX[i] + zoneW[i] - 1) / TILE), cy1 = int((zoneY[i] + zoneH[i] - 1) / TILE)
+    var vx0 = int(camX / TILE), vx1 = int((camX + VIEW_W) / TILE)
+    if (cx0 < vx0) then cx0 = vx0 end
+    if (cx1 > vx1) then cx1 = vx1 end
+    for (var cy = cy0; cy <= cy1; cy++)
+        for (var cx = cx0; cx <= cx1; cx++)
+            if (not IsRock(cx, cy)) then
+                var x = int(cx * TILE - camX), y = int(cy * TILE - camY)
+                var wave = (cx * 7 + clock30 div 4) mod 4
+                if (lava) then
+                    draw.color = LAVA_COLOR
+                    draw.rect(x, y, TILE, TILE, true)
+                    draw.color = LAVA_LIGHT
+                    draw.rect(x + wave * 3, y + 5 + (cx mod 2) * 5, 6, 2, true)
+                    if (cy == cy0) then draw.rect(x, y, TILE, 2, true) end
+                else
+                    draw.color = WATER_COLOR
+                    draw.rect(x, y + 3, TILE, 1, true)
+                    draw.rect(x, y + 8, TILE, 1, true)
+                    draw.rect(x, y + 13, TILE, 1, true)
+                    if (cy == cy0) then
+                        draw.color = WATER_LIGHT
+                        draw.rect(x, y, TILE, 1, true)
+                        draw.rect(x + wave * 4, y + 1, 4, 1, true)
+                    end
+                end
+            end
+        end
+    end
+end
+
+// The air of a zone: streaks that run with the wind, motes that float where
+// gravity is low. Only the zones on the screen are drawn.
+func DrawZones(camX, camY)
+    for (var i = 0; i < len(zoneKind); i++)
+        var zx = int(zoneX[i] - camX), zy = int(zoneY[i] - camY)
+        var zw = zoneW[i], zh = zoneH[i]
+        var k = zoneKind[i]
+        if (zx < VIEW_W and zy < VIEW_H and zx + zw > 0 and zy + zh > 0 and k >= ZONE_WATER) then
+            DrawLiquid(i, camX, camY)
+        elsif (zx < VIEW_W and zy < VIEW_H and zx + zw > 0 and zy + zh > 0) then
+            var count = 6 + (zw * zh) div 1200
+            if (k == ZONE_UP) then
+                // the vent the updraught comes from
+                draw.color = AMBER
+                draw.rect(zx, zy + zh - 2, zw, 2, true)
+            end
+            for (var j = 0; j < count; j++)
+                var ax = j * 53 + 17, ay = j * 29 + 7
+                var fast = 3 + j mod 3
+                if (k == ZONE_LEFT) then
+                    draw.color = (j mod 2 == 0) ? WHITE : CYAN
+                    draw.rect(zx + (ax + zw * 1000 - clock30 * fast) mod zw, zy + ay mod zh, 8, 1, true)
+                elsif (k == ZONE_RIGHT) then
+                    draw.color = (j mod 2 == 0) ? WHITE : CYAN
+                    draw.rect(zx + (ax + clock30 * fast) mod zw, zy + ay mod zh, 8, 1, true)
+                elsif (k == ZONE_UP) then
+                    draw.color = (j mod 2 == 0) ? AMBER : WHITE
+                    draw.rect(zx + ax mod zw, zy + (ay + zh * 1000 - clock30 * (fast + 2)) mod zh, 1, 8, true)
+                else
+                    draw.color = (j mod 3 == 0) ? WHITE : CYAN
+                    draw.rect(zx + ax mod zw, zy + (ay + zh * 1000 - (clock30 * fast) div 4) mod zh, 2, 2, true)
+                end
+            end
+        end
+    end
+end
+
+func Render()
+    DrawRoom()
+    var cam = scene.getCamera()
+    var camX = cam[0], camY = cam[1]
+    DrawLinks(camX, camY)
+    DrawZones(camX, camY)
+
+    // the tractor beam: beads running from the crate to the ship
+    if (carried != nil and ship.active) then
+        var bx = ship.x - camX, by = ship.y - camY
+        var ex = carried.x - camX, ey = carried.y - camY
+        for (var i = 1; i < 7; i++)
+            var k = (i - (clock30 mod 4) * 0.25) / 7.0
+            var x = int(ex + (bx - ex) * k), y = int(ey + (by - ey) * k)
+            draw.color = INK
+            draw.rect(x - 2, y - 2, 4, 4, true)
+            draw.color = (i mod 2 == 0) ? CYAN : WHITE
+            draw.rect(x - 1, y - 1, 2, 2, true)
+        end
+    elsif (state == MODE.PLAY and ship.active) then
+        // a crate within reach of the beam is marked
+        var near = Nearest(crates, beamReach)
+        if (near == nil and upgrades >= 3) then near = Nearest(boulders, beamReach) end
+        if (near != nil and clock30 mod 8 < 5) then
+            draw.color = CYAN
+            draw.rect(int(near.x - camX) - 9, int(near.y - camY) - 9, 18, 18, false)
+        end
+    end
+
+    // the shield: a ring around the ship, which flickers when it is about to end
+    if (shieldTime > 0 and ship.active) then
+        if (shieldTime > 1.5 or clock30 mod 4 < 2) then
+            var sx = int(ship.x - camX), sy = int(ship.y - camY)
+            draw.color = CYAN
+            draw.circle(sx, sy, 12, false)
+            draw.color = WHITE
+            draw.circle(sx, sy, 11 + (clock30 div 3) mod 2, false)
+        end
+    end
+
+    // where to go: the nearest crate, or the base when hauling or done
+    if (state == MODE.PLAY) then
+        if (cratesLeft == 0 or IsIn(crates, carried)) then
+            Pointer(padX, padTop, camX, camY, AMBER)
+        else
+            var far = Nearest(crates, 100000)
+            if (far != nil) then Pointer(far.x, far.y, camX, camY, CYAN) end
+        end
+    end
+
+    // HUD
+    Icon(0, 8, 8)
+    var fuelColor = AMBER
+    if (fuel < 20 and clock30 mod 10 < 5) then fuelColor = RED end
+    Bar(15, 5, fuel * 100 / fuelMax, fuelColor)
+    Icon(1, 8, 18)
+    var hullColor = GREEN
+    if (hull < 35) then hullColor = RED end
+    if (hitFlash > 0) then hullColor = WHITE end
+    Bar(15, 15, hull, hullColor)
+    Icon(2, 252, 8)
+    Number(cratesTotal - cratesLeft - cargoLost, 266, 8, 1)
+    sDigits.frame = 10
+    sDigits.pos = [270, 8]
+    draw.sprite(sDigits)
+    Number(cratesTotal, 280, 8, 1)
+    for (var i = 0; i < lives; i++) Icon(1, 292 + i * 9, 8) end
+    Number(score, 184, 8, 6)
+    // one pip for each upgrade the ship has
+    for (var i = 0; i < 5; i++)
+        draw.color = INK
+        draw.rect(291 + i * 5, 14, 5, 5, true)
+        draw.color = (i < upgrades) ? AMBER : PANEL
+        draw.rect(292 + i * 5, 15, 3, 3, true)
+    end
+
+    var show = label
+    var showTime = labelTime
+    if (showTime <= 0 and state == MODE.PLAY) then
+        if (fuel <= 0) then
+            show = LB_NOFUEL
+            showTime = 1
+        elsif (fuel < 20 and clock30 mod 30 < 18) then
+            show = LB_LOWFUEL
+            showTime = 1
+        elsif (hull < 30 and clock30 mod 30 < 18) then
+            show = LB_HULL
+            showTime = 1
+        end
+    end
+    if (showTime > 0 and show >= 0) then
+        sLabels.frame = show
+        sLabels.pos = [VIEW_W / 2, 44]
+        draw.sprite(sLabels)
+    end
+    // what the ship gains for the cave it has just finished
+    if (state == MODE.CLEAR and level < 5 and upgrades <= level) then
+        sUpgrades.frame = level
+        sUpgrades.pos = [VIEW_W / 2, 58]
+        draw.sprite(sUpgrades)
+    end
+    if ((state == MODE.OVER or state == MODE.WON) and clock30 mod 30 < 20) then
+        sLabels.frame = LB_START
+        sLabels.pos = [VIEW_W / 2, 60]
+        draw.sprite(sLabels)
+    end
+end
+
+// ================================================================================
+//  Program
+// ================================================================================
+func LoadTemplate(name)
+    var s = Sprite.load("Sprites/" + name + ".spr")
+    s.frameRate = 0
+    return s
+end
+
+func Initialize()
+    SetupHardware()
+    if (audioReady) then Sound.setMasterVolume(int(Sound.MAX_VOLUME * 0.6)) end
+    tFlame = LoadTemplate("Flame")
+    tPuff = LoadTemplate("Puff")
+    tBoom = LoadTemplate("Explosion")
+    tBlank = LoadTemplate("Blank")
+    sLabels = LoadTemplate("Labels")
+    sDigits = LoadTemplate("Digits")
+    sIcons = LoadTemplate("Icons")
+    sUpgrades = LoadTemplate("Upgrades")
+end
+
+// The title is one picture painted straight on the screen.
+func TitleScreen()
+    Music("Music/Title.jmu")
+    Display.loadTFT("Images/Title.bmp")
+    if (onWindows) then Display.autoClear = false end
+    var waiting = true
+    while (waiting and not quit)
+        if (onWindows) then Display.update() end
+        ReadKeys()
+        if (kStart and not kStartWas) then waiting = false end
+        pause(20)
+    end
+end
+
+// After a game over the player goes on from the cave the last ship was lost
+// in: three ships again and the upgrades already won, but the score starts over.
+func Continue()
+    lives = 3
+    score = 0
+    LoadLevel(level)
+end
+
+// The end of the game: one picture painted straight on the screen, with its
+// own music, until START.
+func EndingScreen()
+    Music("Music/Ending.jmu")
+    Display.loadTFT("Images/Ending.bmp")
+    if (onWindows) then Display.autoClear = false end
+    kStart = true                 // a key still down from the game does not skip it
+    var waiting = true
+    while (waiting and not quit)
+        if (onWindows) then Display.update() end
+        ReadKeys()
+        if (kStart and not kStartWas) then waiting = false end
+        pause(20)
+    end
+end
+
+func NewGame()
+    upgrades = 0
+    lives = 3
+    score = 0
+    fuel = fuelMax
+    hull = HULL_MAX
+    LoadLevel(0)
+end
+
+Initialize()
+while (not quit)
+    TitleScreen()
+    if (not quit) then
+        Display.autoClear = false
+        NewGame()
+        var playing = true
+        while (playing and not quit)
+            ReadKeys()
+            Tick(Clamp(Display.dt, 0.001, 0.05))
+            Render()
+            Display.update()
+            if (stateTime > 1.0 and kStart and not kStartWas) then
+                if (state == MODE.OVER) then Continue() end       // the same cave again
+            end
+            if (state == MODE.WON) then
+                EndingScreen()
+                playing = false           // and back to the title
+            end
+        end
+    end
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

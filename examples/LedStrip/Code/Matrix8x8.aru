@@ -63,7 +63,7 @@ strip.setBrightness(128)
 while (true)
 
     // -------------------------------------------------
-    // 1) Barrido por filas: útil para comprobar mapeo lineal
+    // 1) Row sweep: useful to check the linear mapping
     // -------------------------------------------------
     for (var y = 0;y < HEIGHT;y++)
         cls(strip)
@@ -77,7 +77,7 @@ while (true)
     end
 
     // -------------------------------------------------
-    // 2) Barrido por columnas
+    // 2) Column sweep
     // -------------------------------------------------
     for (var x = 0;x < WIDTH;x++)
         cls(strip)
@@ -91,7 +91,7 @@ while (true)
     end
 
     // -------------------------------------------------
-    // 3) Tablero animado
+    // 3) Animated checkerboard
     // -------------------------------------------------
     for (var i = 0;i < 6;i++)
         cls(strip)
@@ -101,7 +101,7 @@ while (true)
     end
 
     // -------------------------------------------------
-    // 4) Marco + cruz moviéndose
+    // 4) Moving frame + cross
     // -------------------------------------------------
     for (var i = 0;i < 8;i++)
         cls(strip)
@@ -112,8 +112,8 @@ while (true)
     end
 
     // -------------------------------------------------
-    // 5) Punto recorriendo toda la matriz
-    // aquí se ve clarísimo si las filas van en orden
+    // 5) Dot travelling across the whole matrix
+    // this shows very clearly whether the rows are in order
     // -------------------------------------------------
     for (var y = 0;y < HEIGHT;y++)
         for (var x = 0;x < WIDTH;x++)

@@ -4,37 +4,37 @@
 // Version: 1.0.0
 
 
-println("--- Generador de Secuencia Fibonacci ---")
-println("Introduce cuántos números de la secuencia quieres generar:")
+println("--- Fibonacci Sequence Generator ---")
+println("How many numbers of the sequence do you want to generate?")
 
 var entrada = readLine()
 var n = entrada.toInt()
 
 if (n <= 0) then
-    println("Error: Por favor, introduce un número positivo.")
+    println("Error: Please enter a positive number.")
 else
-    // Inicializamos los dos primeros números de la secuencia
+    // Initialize the first two numbers of the sequence
     var a = 0
     var b = 1
 
-    println("Los primeros ", n, " números de la secuencia Fibonacci son:")
+    println("The first ", n, " numbers of the Fibonacci sequence are:")
 
-    // Bucle para generar y mostrar cada número
+    // Loop that generates and prints each number
     for (var i = 0; i < n; i++)
-        // Usamos print() para mostrar los números en la misma línea
+        // We use print() to show the numbers on the same line
         print(a)
 
-        // Añade una coma y un espacio si no es el último número
+        // Add a comma and a space if it is not the last number
         if (i < n - 1) then
             print(", ")
         end
 
-        // Calculamos el siguiente número y actualizamos los valores
+        // Compute the next number and update the values
         var siguiente = a + b
         a = b
         b = siguiente
     end
 
-    // Imprime una línea en blanco al final para un formato más limpio
+    // Print a blank line at the end for cleaner output
     println()
 end

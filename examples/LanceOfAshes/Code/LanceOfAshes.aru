@@ -1,0 +1,409 @@
+// LANCE OF ASHES -- Original JARU arcade, 320 x 240.
+// Scene sources own terrain, collision maps, parallax and placed actors.
+// Controls (JaruCade gamepad): joystick move, A throw, B jump, Start start/pause.
+use Display,Draw,Bitmap,Sprite,Scene,GridMap,Input,Sound,Math,GC
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+import "Cemetery.gen.aru"
+import "Citadel.gen.aru"
+enum MODE
+    TITLE,PLAY,CLEAR,LOST,WON
+end
+struct Actor
+    var s=nil
+    var kind=0,home=0.0,age=0.0,dir=-1,live=true
+end
+struct Shot
+    var s=nil,live=false,dir=1,age=0.0
+end
+const INK=0x10172B
+const WHITE=0xECEDD6
+const GOLD=0xEBC17D
+const TEAL=0x87C8C5
+const RED=0xED8068
+var draw=Display.draw
+var room=nil,hero=nil,knight=nil,bare=nil,guardian=nil,keyItem=nil,gate=nil,armorItem=nil
+var zombieArt=nil,batArt=nil,spearArt=nil,fireArt=nil
+var enemies=[],spears=[],fires=[]
+var state=MODE.TITLE,stage=1,lives=3,score=0,best=0,armor=true
+var facing=1,camera=0.0,checkpoint=64.0,timeLeft=150.0,age=0.0
+var invulnerable=0.0,shotCooldown=0.0,throwTime=0.0,runPhase=0.0,flash=0.0
+var bossHomeX=1750.0,bossHomeY=198.0
+var bossAwake=false,bossDead=false,bossHP=12,bossMax=12,bossAge=0.0,bossTimer=1.4
+var hasKey=false,keyLive=false,paused=false,quit=false,lastX=64.0
+var notice="",noticeTime=0.0
+var names=["MOON CEMETERY","ASH CITADEL"]
+func Clamp(n,a,b)
+    if (n<a) then return a end
+    if (n>b) then return b end
+    return n
+end
+func Str(n) return int(n).toString() end
+func Award(n)
+    score+=n if (score>best) then best=score end
+end
+func Tell(s) notice=s noticeTime=2.0 end
+func FX(n)
+    if (not audioReady) then return end
+    if (n==0) then Sound.noise(40,4,Sound.NOISE_SHORT,70,25)
+    elsif (n==1) then Sound.tone(3,420,65,Sound.TRIANGLE,110,35)
+    elsif (n==2) then Sound.noise(70,17,Sound.NOISE_WHITE,120,30)
+    else Sound.tone(3,980,90,Sound.TRIANGLE,130,35) end
+end
+func Art(path)
+    var s=Sprite.load(path) s.frameRate=0 s.bodyType=Sprite.VISUAL s.active=false
+    return s
+end
+func Clone(s)
+    var a=Sprite.new(s) a.frameRate=0 a.bodyType=Sprite.VISUAL a.active=false
+    return a
+end
+func SpawnEntity(e)
+    if (e.tag=="player") then return knight end
+    if (e.tag=="boss") then return guardian end
+    if (e.tag=="key") then return keyItem end
+    if (e.tag=="exit") then return gate end
+    if (e.tag=="armor") then return armorItem end
+    if (e.tag=="zombie" or e.tag=="bat") then
+        var a=Actor()
+        a.home=e.x
+        if (e.tag=="zombie") then
+            a.s=Clone(zombieArt) a.s.pivot=[16,36] a.kind=0
+        else a.s=Clone(batArt) a.kind=1 end
+        enemies.append(a) return a.s
+    end
+    return nil
+end
+func ResetShots()
+    foreach (var s in spears) s.live=false s.s.active=false end
+    foreach (var s in fires) s.live=false s.s.active=false end
+end
+func Body(s)
+    s.bodyType=Sprite.DYNAMIC s.mass=1 s.elasticity=0 s.friction=0
+    s.rotates=false s.velocity=[0,0]
+    s.pivot=[24,36] s.collider=[18,4,12,32]
+end
+func BeginStage(n)
+    if (room!=nil) then room.scene.clearSprites() end
+    room=nil enemies=[] GC.collect()
+    stage=n
+    if (n==1) then room=CemeteryLoad(SpawnEntity) else room=CitadelLoad(SpawnEntity) end
+    hero=knight armor=true
+    Body(knight) Body(bare)
+    room.scene.addSprite(bare) room.sprites.append(bare)
+    bare.active=false knight.active=true
+    bossHomeX=guardian.x bossHomeY=guardian.y
+    room.scene.physics=true room.scene.gravity=620 room.scene.stepRate=0
+    room.scene.setCamera(0,0)
+    foreach (var a in enemies) a.s.bodyType=Sprite.VISUAL a.s.active=true end
+    foreach (var s in spears) room.scene.addSprite(s.s) end
+    foreach (var s in fires) room.scene.addSprite(s.s) end
+    ResetShots()
+    guardian.active=false keyItem.active=false gate.active=true armorItem.active=true
+    checkpoint=knight.x camera=0 lastX=knight.x timeLeft=150 age=0
+    invulnerable=2 shotCooldown=0 throwTime=0 runPhase=0 flash=0
+    bossAwake=false bossDead=false bossHP=10+n*4 bossMax=bossHP bossAge=0 bossTimer=1.4
+    hasKey=false keyLive=false state=MODE.PLAY paused=false
+    heldAction=0 holdJumped=false
+    Tell(names[n-1])
+    if (audioReady) then
+        Sound.stopMusic() Sound.unloadMusic()
+        if (Sound.loadMusic("Music/Ashes.jmu")) then Sound.playMusic(true) end
+    end
+    println("STAGE ",stage," heap=",memUse())
+end
+func NewRun()
+    score=0 lives=3 BeginStage(1)
+end
+func Initialize()
+    Display.viewWidth=320 Display.viewHeight=240
+    Display.open(320,240) Display.mode(2)
+    Display.autoClear=false Display.showBG=false draw.font(0)
+    SetupHardware()
+    knight=Art("Sprites/Knight.spr") bare=Art("Sprites/Unarmored.spr")
+    guardian=Art("Sprites/Gargoyle.spr") keyItem=Art("Sprites/Key.spr")
+    gate=Art("Sprites/Gate.spr") gate.pivot=[20,56]
+    armorItem=Art("Sprites/Armor.spr")
+    zombieArt=Art("Sprites/Zombie.spr") batArt=Art("Sprites/Bat.spr")
+    spearArt=Art("Sprites/Spear.spr") fireArt=Art("Sprites/Fire.spr")
+    for (var i=0;i<4;i++) var s=Shot() s.s=Clone(spearArt) spears.append(s) end
+    for (var i=0;i<5;i++) var s=Shot() s.s=Clone(fireArt) fires.append(s) end
+    BeginStage(1) state=MODE.TITLE noticeTime=0 hero.active=false bare.active=false
+    println("ASHES READY heap=",memUse()," free=",memFree())
+end
+func SwapArmor(value)
+    var x=hero.x
+    var y=hero.y
+    var v=hero.velocity
+    hero.active=false
+    if (value) then hero=knight else hero=bare end
+    hero.x=x hero.y=y hero.velocity=v hero.active=true armor=value
+end
+func LoseLife()
+    lives-- FX(2)
+    if (lives<=0) then
+        state=MODE.LOST hero.velocity=[0,0] hero.active=false bare.active=false
+        if (audioReady) then Sound.stopMusic() end
+        println("GAME OVER score=",score)
+    else
+        SwapArmor(true) hero.x=checkpoint hero.y=208 hero.velocity=[0,0]
+        invulnerable=2.4 ResetShots()
+        // A fresh timer prevents a timeout from draining the remaining lives.
+        timeLeft=150 Tell("ONE LIFE LOST")
+    end
+end
+func Hurt()
+    if (state!=MODE.PLAY or invulnerable>0) then return end
+    flash=.2 FX(2)
+    if (armor) then
+        SwapArmor(false) invulnerable=1.8 Tell("ARMOR BROKEN")
+    else LoseLife() end
+end
+func Jump()
+    if (hero.onGround() and state==MODE.PLAY) then
+        var v=hero.velocity v[1]=-290 hero.velocity=v FX(1)
+    end
+end
+func Attack()
+    if (shotCooldown>0 or state!=MODE.PLAY) then return end
+    foreach (var s in spears)
+        if (not s.live) then
+            s.live=true s.s.active=true s.dir=facing s.age=0
+            s.s.x=hero.x+facing*20 s.s.y=hero.y-20 s.s.flipX=facing<0
+            shotCooldown=.28 throwTime=.16 FX(0) return
+        end
+    end
+end
+func Fire(x,y,dir)
+    foreach (var s in fires)
+        if (not s.live) then
+            s.live=true s.s.active=true s.s.x=x s.s.y=y s.dir=dir s.age=0 return
+        end
+    end
+end
+func WakeBoss()
+    bossAwake=true guardian.active=true bossAge=0 bossTimer=1.2
+    foreach (var a in enemies) a.live=false a.s.active=false end
+    Tell("THE GUARDIAN AWAKENS")
+end
+func DefeatBoss()
+    bossAwake=false bossDead=true guardian.active=false
+    keyLive=true keyItem.active=true keyItem.x=bossHomeX keyItem.y=185
+    foreach (var s in fires) s.live=false s.s.active=false end
+    Award(1500*stage) Tell("TAKE THE KEY") FX(3)
+end
+func UpdateShots(dt)
+    foreach (var s in spears)
+        if (s.live) then
+            s.s.x+=s.dir*265*dt s.age+=dt
+            if (s.age>1.4 or s.s.x<camera-30 or s.s.x>camera+350) then s.live=false
+            else
+                foreach (var a in enemies)
+                    if (s.live and a.live and s.s.hits(a.s)!=nil) then
+                        a.live=false a.s.active=false s.live=false Award(100+a.kind*50) FX(2)
+                    end
+                end
+                if (s.live and bossAwake and s.s.hits(guardian)!=nil) then
+                    s.live=false bossHP-- FX(2)
+                    if (bossHP<=0) then DefeatBoss() end
+                end
+                if (s.live and s.s.hitsGrid(room.collision,1)!=nil) then s.live=false end
+            end
+            s.s.active=s.live
+        end
+    end
+    foreach (var s in fires)
+        if (s.live) then
+            s.s.x+=s.dir*(105+stage*15)*dt s.age+=dt
+            if (s.age>3.0 or s.s.x<camera-25 or s.s.x>camera+345) then s.live=false
+            elsif (s.s.hits(hero)!=nil) then s.live=false Hurt() end
+            s.s.active=s.live
+        end
+    end
+end
+func UpdateEnemies(dt)
+    foreach (var a in enemies)
+        if (a.live and abs(a.s.x-hero.x)<420) then
+            a.age+=dt
+            if (a.kind==0) then
+                var nx=a.s.x+a.dir*(22+stage*4)*dt
+                var tile=room.collision.get(int((nx+a.dir*12)/16),13)
+                if (abs(nx-a.home)>58 or tile!=1) then a.dir=-a.dir
+                else a.s.x=nx end
+                a.s.frame=int(a.age*6)%3 a.s.flipX=a.dir<0
+            else
+                a.s.x-=38*dt a.s.y=150+Math.sin(a.age*3)*17
+                a.s.flipX=true
+                if (a.s.x<camera-50) then a.live=false a.s.active=false end
+            end
+            if (a.live and a.s.hits(hero)!=nil) then Hurt() end
+        end
+    end
+end
+func UpdateBoss(dt)
+    bossAge+=dt bossTimer-=dt
+    guardian.x=bossHomeX+Math.sin(bossAge*1.5)*32
+    guardian.y=bossHomeY-Math.sin(bossAge*2)*17
+    guardian.frame=int(bossAge*5)%2 guardian.flipX=hero.x<guardian.x
+    if (bossTimer<=0) then
+        var dir=-1 if (hero.x>guardian.x) then dir=1 end
+        Fire(guardian.x+dir*22,guardian.y-15,dir)
+        if (bossHP<bossMax/2) then Fire(guardian.x+dir*22,guardian.y-40,dir) end
+        bossTimer=1.35-stage*.12
+    end
+    if (guardian.hits(hero)!=nil) then Hurt() end
+end
+func Control(dt)
+    var v=hero.velocity
+    v[0]=0
+    if (Input.pressed(KEY.LEFT)) then v[0]=-108 facing=-1 end
+    if (Input.pressed(KEY.RIGHT)) then v[0]=108 facing=1 end
+    hero.velocity=v
+    if (windows or gamepad!=nil) then
+        if (Input.justPressed(KEY.JUMP)) then Jump() end
+        if (Input.pressed(KEY.ATTACK)) then Attack() end
+    else
+        if (Input.justPressed(KEY.ATTACK)) then Attack() end
+        if (Input.pressed(KEY.ATTACK)) then
+            heldAction+=dt
+            if (heldAction>.17 and not holdJumped) then Jump() holdJumped=true end
+        else heldAction=0 holdJumped=false end
+    end
+end
+func Physics()
+    // Native Scene integrates velocity/gravity; native GridMap resolves terrain.
+    room.scene.update()
+    if (stage==1) then CemeteryResolve(room) else CitadelResolve(room) end
+    hero.x=Clamp(hero.x,12,1900)
+end
+func Tick(dt)
+    if (paused) then return end
+    age+=dt
+    if (state==MODE.TITLE or state==MODE.WON or state==MODE.LOST) then return end
+    if (state==MODE.CLEAR) then
+        if (age>2.0) then
+            if (stage==1) then BeginStage(2)
+            else state=MODE.WON Award(int(timeLeft)*10+lives*500) Tell("THE CURSE HAS ENDED") end
+        end
+        return
+    end
+    timeLeft-=dt invulnerable=Clamp(invulnerable-dt,0,3)
+    shotCooldown=Clamp(shotCooldown-dt,0,1) throwTime=Clamp(throwTime-dt,0,1)
+    flash=Clamp(flash-dt,0,1) noticeTime=Clamp(noticeTime-dt,0,3)
+    Control(dt) Physics()
+    if (hero.y>270 or timeLeft<=0) then LoseLife() end
+    if (state!=MODE.PLAY) then return end
+    if (hero.onGround() and hero.y>207 and hero.y<209 and hero.x>checkpoint+300 and hero.x<1560) then
+        var tx=int(hero.x/16)
+        if (room.collision.get(tx-1,13)==1 and room.collision.get(tx+1,13)==1 and room.collision.get(tx,12)!=3) then checkpoint=hero.x end
+    end
+    if (hero.hitsGrid(room.collision,3)!=nil) then Hurt() end
+    camera=Clamp(hero.x-110,0,1600)
+    room.scene.setCamera(camera,0)
+    var moved=abs(hero.x-lastX)
+    if (hero.onGround() and moved>.1) then runPhase=(runPhase+moved/7)%8
+    else runPhase=0 end
+    lastX=hero.x
+    if (hero.x>bossHomeX-175 and not bossAwake and not bossDead) then WakeBoss() end
+    UpdateEnemies(dt)
+    if (bossAwake) then UpdateBoss(dt) end
+    UpdateShots(dt)
+    if (armorItem.active and armorItem.hits(hero)!=nil) then
+        armorItem.active=false SwapArmor(true) Award(250) Tell("ARMOR RESTORED") FX(3)
+    end
+    if (keyLive and keyItem.hits(hero)!=nil) then
+        keyLive=false keyItem.active=false hasKey=true Award(500) Tell("OPEN THE PORTAL") FX(3)
+    end
+    if (hasKey and gate.hits(hero)!=nil) then
+        state=MODE.CLEAR age=0 hero.velocity=[0,0] ResetShots() Tell("PORTAL OPENED")
+    end
+end
+func Label(x,y,s,c) draw.color=c draw.text(x,y,s) end
+func Panel(x,y,w,h)
+    draw.color=INK draw.rect(x,y,w,h,true)
+    draw.color=0x637B84 draw.rect(x,y,w,h,false)
+    draw.color=GOLD draw.line(x+4,y,x+35,y)
+end
+func Render()
+    draw.cls(INK)
+    // All scenery, including stars and moon, comes from editable scene tilemaps.
+    hero.flipX=facing<0
+    if (armor) then
+        hero.frame=int(runPhase)
+        if (not hero.onGround()) then hero.frame=8 end
+        if (throwTime>0) then hero.frame=9 end
+    else hero.frame=int(runPhase) end
+    // Draw protection sparks without disabling the physical sprite.
+    if (stage==1) then CemeteryDraw(room) else CitadelDraw(room) end
+    if (invulnerable>0 and int(invulnerable*12)%2==0 and state==MODE.PLAY) then
+        // Small cyan sparks make the temporary protection visible.
+        draw.color=TEAL draw.line(int(hero.x-camera)-12,int(hero.y)-26,int(hero.x-camera)-9,int(hero.y)-30)
+        draw.line(int(hero.x-camera)+11,int(hero.y)-14,int(hero.x-camera)+14,int(hero.y)-18)
+    end
+    draw.color=INK draw.rect(0,0,320,22,true) draw.rect(0,225,320,15,true)
+    Label(5,4,"LIVES "+Str(lives),GOLD)
+    if (armor) then Label(72,4,"ARMOR",TEAL) else Label(72,4,"NO ARMOR",RED) end
+    Label(172,4,"SC "+Str(score),WHITE) Label(268,4,Str(Clamp(timeLeft,0,150))+"s",GOLD)
+    Label(6,229,"0"+Str(stage)+" / "+names[stage-1],WHITE)
+    if (hasKey) then Label(277,229,"KEY",GOLD) end
+    if (bossAwake) then
+        Panel(94,27,135,16) Label(100,31,"GUARDIAN",GOLD)
+        draw.color=0x543440 draw.rect(158,32,64,5,true)
+        draw.color=RED draw.rect(158,32,int(64*bossHP/bossMax),5,true)
+    elsif (noticeTime>0 and state==MODE.PLAY) then
+        Panel(58,28,204,19) Label(65,34,notice,GOLD)
+    end
+    if (flash>0) then draw.color=RED draw.rect(1,23,318,201,false) end
+    if (state==MODE.TITLE) then
+        Panel(39,51,242,121)
+        Label(77,61,"AN ORIGINAL ARCADE / JARU",TEAL)
+        draw.font(2) Label(60,81,"LANCE OF ASHES",GOLD) draw.font(0)
+        Label(65,113,"BREAK THE TWO SEALS",WHITE)
+        Label(58,127,"BEAT THE GUARDIAN AND TAKE",WHITE)
+        Label(71,140,"ITS KEY TO MOVE AHEAD",WHITE)
+        if (int(age*2)%2==0) then Label(94,158,"ENTER / START",GOLD) end
+        Label(19,202,"ARROW KEYS MOVE  Z THROW  SPACE JUMP",WHITE)
+        Label(77,215,"P PAUSE  ESC QUIT",TEAL)
+    elsif (paused) then Panel(103,92,114,38) Label(135,107,"PAUSE",GOLD)
+    elsif (state==MODE.CLEAR) then
+        Panel(78,83,164,50) Label(94,96,"PORTAL OPENED",GOLD) Label(93,115,"MOVING ON...",WHITE)
+    elsif (state==MODE.LOST or state==MODE.WON) then
+        Panel(53,65,214,106)
+        if (state==MODE.WON) then Label(81,80,"CURSE BROKEN",GOLD)
+        else Label(115,80,"GAME OVER",RED) end
+        Label(86,105,"SCORE "+Str(score),WHITE)
+        Label(86,122,"BEST  "+Str(best),TEAL)
+        Label(78,151,"ENTER / PLAY AGAIN",GOLD)
+    end
+end
+func HandleInput()
+    GamepadUpdate()
+    Input.update()
+    if (windows or gamepad!=nil) then
+        if (Input.justPressed(KEY.QUIT)) then quit=true end
+        if (Input.justPressed(KEY.PAUSE) and state==MODE.PLAY) then
+            paused=not paused hero.velocity=[0,0]
+        end
+    end
+    var start=Input.justPressed(KEY.ATTACK)
+    if ((windows or gamepad!=nil) and Input.justPressed(KEY.START)) then start=true end
+    if (start and (state==MODE.TITLE or state==MODE.LOST or state==MODE.WON)) then NewRun() end
+end
+// ENTRY POINT -- verification builds an independent harness from these functions.
+Initialize()
+// The VM keeps the pace: Display.update() waits until the next 1/30 s frame is
+// due, and Display.dt is the length of the previous frame, in microseconds.
+Display.fps=30
+var perfSince=clock(),perfFrames=0
+while (not quit)
+    var frameStart=clock()
+    var dt=Clamp(Display.dt,.001,.066)
+    HandleInput() Tick(dt) Render() Display.update()
+    perfFrames++
+    if (frameStart-perfSince>=5000) then
+        println("PERF fps=",perfFrames*1000.0/(frameStart-perfSince)," heap=",memUse())
+        perfFrames=0 perfSince=frameStart GC.collect()
+    end
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

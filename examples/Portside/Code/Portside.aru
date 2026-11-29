@@ -1,0 +1,509 @@
+// Portside - the last night of the ferry.
+// A top-down city to drive and walk, with six jobs and a drawbridge that
+// changes the way across town while you play. Windows, 30 steps per second.
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Screen.aru"
+import "Custom.aru"
+import "CityData.aru"
+import "Text.aru"
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
+import "Core.aru"
+import "Cars.aru"
+import "City.aru"
+import "Guns.aru"
+import "Hud.aru"
+import "Missions.aru"
+
+use Display, Draw, Input, Sound, Math
+
+const ST_TITLE = 0
+const ST_PLAY = 1
+const ST_MAP = 2
+const ST_ENDING = 3
+const ST_CREDITS = 4
+
+var state = ST_TITLE
+var running = true
+var titleSel = 0
+var endT = 0.0
+var endLines = []
+var sirenHigh = false
+
+// ---- a new night -------------------------------------------------------------------
+func ResetWorld()
+    inCar = -1
+    daniX = P_START_X
+    daniY = P_START_Y
+    daniDir = 4
+    camLookX = 0.0
+    camLookY = 0.0
+    CameraFollow(daniX, daniY, 0, 0, true)
+    CreateWorldCars()
+    SpawnTraffic()
+    if (peds.size() == 0) then
+        SpawnPeds()
+    else
+        foreach (var p in peds)
+            PlacePed(p, V_WALK, true)
+        end
+    end
+    ClearStars()
+    ResetGuns()
+    ResetPickups()
+    SpawnCop(300)
+    bridgeClock = 20.0
+    SetBridge(BR_OPEN)
+    SetGate(false)
+    ferryOff = 0.0
+    ferryGone = (mission >= 6)
+    RadioClear()
+    ClearMarkers()
+    mFail = 0
+    stage = 0
+    endingAsk = 0
+    toastTime = 0.0
+    if (soundOn) then Sound.stop(CH_ENGINE) end
+end
+
+func StartNight(fresh)
+    if (fresh) then
+        NewGame()
+    else
+        LoadGame()
+    end
+    ResetWorld()
+    state = ST_PLAY
+    if (fresh) then
+        Say("PORTSIDE, 1996", "The ferry company closes the line tonight. One last sailing, and the harbour goes dark.")
+        Say("PORTSIDE, 1996", "You are " + HERO_NAME + ". You drive the workshop tow truck on the night shift.")
+        Say("HOW TO PLAY", "Arrows or WASD to move. E to use things and to get in and out of a car.")
+        Say("HOW TO PLAY", "SPACE runs on foot and pulls the handbrake at the wheel. TAB opens the city map.")
+        Say("HOW TO PLAY", "CTRL shoots on foot, once you find a pistol. The city map shows where they lie.")
+        Say("PORTSIDE, 1996", "The workshop phone is ringing.")
+        StartDialog(DLG_INTRO)
+    end
+end
+
+func StartEnding(which)
+    ending = which
+    money = money + JOB_PAY[5]
+    mission = 6
+    stage = 0
+    ClearStars()
+    RemoveCops()
+    ClearMarkers()
+    DropJobCars()
+    if (inCar >= 0 and which == 2) then
+        // the car goes aboard with the evidence
+        var c = cars[inCar]
+        if (inCar >= 4) then c.active = false end
+        c.mode = MODE_PARKED
+        inCar = -1
+    end
+    if (soundOn) then Sound.stop(CH_ENGINE) end
+    SaveGame()
+    endLines.clear()
+    if (which == 1) then
+        endLines.append("PORTSIDE RADIO, 00:14, ON AIR")
+        endLines.append("...a ledger, two tapes, and every page signed")
+        endLines.append("by the harbour master himself.")
+        endLines.append("By the time the Alba clears the breakwater,")
+        endLines.append("the whole town is listening.")
+        endLines.append("Nobody sleeps in Portside tonight.")
+    else
+        endLines.append("M/V ALBA, 00:14, OUTBOUND")
+        endLines.append("Nico watches the harbour lights go out,")
+        endLines.append("the crate safe between his feet.")
+        endLines.append("On the mainland nobody owes the harbour")
+        endLines.append("master a favour. The radio will tell the")
+        endLines.append("story second. But it will tell it whole.")
+    end
+    endT = 0.0
+    PlayMusic(1)
+    state = ST_ENDING
+    hudObjective = ""
+    hudPrompt = ""
+end
+
+func AfterDialog(code)
+    if (code == DLG_CALL) then StartJob() end
+end
+
+// ---- sounds that depend on what is going on ------------------------------------------
+func AmbientSounds()
+    if (not soundOn) then return end
+    if (inCar >= 0) then
+        if (not Sound.isPlaying(CH_ENGINE)) then Sound.tone(CH_ENGINE, 60, int(VOL * 0.10), Sound.SAW, 0, 1) end
+        Sound.slideFreq(CH_ENGINE, 52 + PlayerSpeed() * 0.9, 60)
+    end
+    if (stars > 0) then
+        PlayMusic(2)
+    else
+        PlayMusic(3)
+    end
+    // the siren, when a patrol is close
+    if (stars > 0 and (frameCount mod 12) == 0) then
+        var close = false
+        foreach (var c in cars)
+            if (c.active and c.mode == MODE_POLICE and c.hp > 0 and Dist(c.x, c.y, PlayerX(), PlayerY()) < 260) then close = true end
+        end
+        if (close) then
+            sirenHigh = not sirenHigh
+            var f = 620
+            if (sirenHigh) then f = 830 end
+            Sound.tone(CH_SFX, f, int(VOL * 0.16), Sound.SQUARE, 330, 1)
+        end
+    end
+    // the phone, when a call is waiting and Dani is near
+    if (stage == 0 and mission < 6 and Dist(PlayerX(), PlayerY(), PHONE_X, PHONE_Y) < 240) then
+        var t = frameCount mod 80
+        if (t == 0 or t == 9) then Sfx(1318, 220, Sound.SQUARE, 0.22) end
+    end
+    if (bridgeHorn and Dist(PlayerX(), PlayerY(), BRIDGE_X, BRIDGE_Y) < 900) then
+        Sound.tone(CH_SFX, 147, int(VOL * 0.6), Sound.SAW, 900, 4)
+    end
+end
+
+// ---- one step of the street ------------------------------------------------------------
+func StepPlay()
+    evEntered = -1
+    evExited = -1
+    evTheft = false
+    evCrash = 0.0
+    evRam = 0.0
+    if (toastTime > 0) then toastTime = toastTime - DT end
+    if (radioTime > 0) then radioTime = radioTime - DT end
+
+    if (dlgActive) then
+        var code = UpdateDialog()
+        if (code >= 0) then AfterDialog(code) end
+        return
+    end
+    if (svcOpen) then
+        UpdateService()
+        return
+    end
+    if (mFail != 0) then
+        if (Tapped(K_ENTER) or Tapped(K_USE)) then RetryJob() end
+        return
+    end
+    if (Tapped(K_MAP) or Tapped(K_M) or Tapped(K_ESC)) then
+        state = ST_MAP
+        if (soundOn) then Sound.stop(CH_ENGINE) end
+        return
+    end
+
+    UpdateBridge()
+    UpdateTraffic()
+    UpdatePeds()
+
+    // the E key: the job first, then the car door
+    if (Tapped(K_USE)) then
+        if (ctxAction != CTX_NONE) then
+            JobInteract()
+        elsif (inCar >= 0) then
+            ExitCar()
+        else
+            var idx = NearestCar(26.0)
+            if (idx >= 0) then EnterCar(idx) end
+        end
+    end
+    if (dlgActive or svcOpen) then return end
+
+    if (inCar >= 0) then
+        DriveCar(cars[inCar])
+    else
+        WalkDani()
+        if (Held(K_FIRE)) then DaniFire() end
+    end
+    UpdateGuns()
+
+    // what the police may have seen
+    if (evTheft or evPedHit) then Offence() end
+    // running someone over in front of a patrol: two stars at once
+    if (evPedKilled and Witnessed() and stars < 2) then
+        RaiseStars(2)
+        Toast("Hit and run! Two patrols on you.", COL_RED)
+    end
+    // with no patrol looking, somebody on the street may still call it in
+    if (evPedKilled and stars == 0) then WitnessCall(PlayerX(), PlayerY()) end
+    if (evHitCar >= 0 and evRam > 30) then
+        var hit = cars[evHitCar]
+        if (hit.mode == MODE_POLICE) then
+            if (stars < 2) then Toast("You rammed a patrol!", COL_RED) end
+            RaiseStars(Math.min(2, stars + 1))
+        end
+    end
+    UpdatePolice()
+    if (evBusted) then
+        mFail = 1
+        SfxSlide(500, 200, 500, Sound.SQUARE, 0.5)
+    end
+    if (evWasted) then
+        mFail = 3
+        SfxSlide(400, 90, 700, Sound.SAW, 0.5)
+    end
+
+    UpdateJob()
+    if (endingAsk != 0) then
+        var which = endingAsk
+        endingAsk = 0
+        StartEnding(which)
+        return
+    end
+    if (mFail == 2) then SfxCrash(0.8) end
+    if (hudPrompt == "" and inCar < 0) then
+        var near = NearestCar(26.0)
+        if (near >= 0) then
+            var nc = cars[near]
+            hudPrompt = "Get in the " + K_NAME[nc.kind]
+            if (nc.mode == MODE_POLICE) then hudPrompt = "" end
+        end
+    end
+    AmbientSounds()
+end
+
+func FollowPlayer()
+    if (inCar >= 0) then
+        var c = cars[inCar]
+        CameraFollow(c.x, c.y, c.vx, c.vy, false)
+    else
+        CameraFollow(daniX, daniY, daniVX * 0.5, daniVY * 0.5, false)
+    end
+end
+
+func DrawWorld()
+    // the water moves: the ground changes tileset twice a second
+    if ((frameCount mod 15) == 0) then
+        waterFrame = not waterFrame
+        if (waterFrame) then
+            cityTiles.tileset = tilesetB
+        else
+            cityTiles.tileset = tilesetA
+        end
+    end
+    scene.setCamera(camX, camY)
+    Draw.scene(scene)
+    DrawMarkersGround()
+    DrawUnder()
+    DrawCarLights()
+    sceneTop.setCamera(camX, camY)
+    Draw.scene(sceneTop)
+    DrawBodies()
+    DrawPickups()
+    DrawCars()
+    // people after the cars: who stands in front of one hides a bit of it
+    if (nicoWaiting) then DrawPerson(P_NICO_X, P_NICO_Y, 1, 4, 0) end
+    DrawPeds()
+    DrawOfficers()
+    DrawDani()
+    DrawBullets()
+    DrawOver()
+    DrawMarkersIcons()
+end
+
+func DrawPlay()
+    DrawWorld()
+    if (svcOpen or dlgActive) then hudPrompt = "" end
+    DrawHud()
+    if (dlgActive) then DrawDialog() end
+    if (svcOpen) then DrawService() end
+    if (mFail != 0) then
+        Panel(70, 92, 180, 52)
+        if (mFail == 1 or mFail == 3) then
+            if (mFail == 1) then
+                DrawTextCentered(100, "ARRESTED", COL_RED)
+            else
+                DrawTextCentered(100, "SHOT DOWN", COL_RED)
+            end
+            if (stage == 0 or mission >= 6) then
+                DrawTextCentered(114, "Back to the workshop: -$25", COL_WHITE)
+            else
+                DrawTextCentered(114, "The job starts over", COL_WHITE)
+            end
+        else
+            DrawTextCentered(100, "WRECKED", COL_RED)
+            DrawTextCentered(114, "The job starts over", COL_WHITE)
+        end
+        DrawTextCentered(128, "ENTER: try again", COL_AMBER)
+    end
+end
+
+// ---- title, map, ending -----------------------------------------------------------------
+func StepTitle()
+    PlayMusic(1)
+    var saved = HasSave()
+    if (saved and (Tapped(K_UP) or Tapped(K_DOWN) or Tapped(K_W) or Tapped(K_S))) then
+        titleSel = 1 - titleSel
+        Sfx(660, 30, Sound.TRIANGLE, 0.25)
+    end
+    if (not saved) then titleSel = 0 end
+    if (Tapped(K_ENTER) or Tapped(K_USE)) then
+        Sfx(880, 90, Sound.TRIANGLE, 0.35)
+        if (saved and titleSel == 0) then
+            StartNight(false)
+        else
+            StartNight(true)
+        end
+    elsif (Tapped(K_ESC)) then
+        running = false
+    end
+end
+
+// The title of Custom.aru, in lines of twelve big letters at most.
+var titleLines = WrapText(GAME_TITLE, 12)
+
+func DrawTitle()
+    // The cover is already there: the display puts it under this by itself
+    // (Display.loadBG, in Screen.aru). Only what is written over it is drawn.
+    // One line sits in the middle of the sky; two or three start higher.
+    var nl = titleLines.size()
+    if (nl > 3) then nl = 3 end
+    var ty = 40
+    if (nl == 2) then ty = 26 end
+    if (nl == 3) then ty = 10 end
+    for (var i = 0; i < nl; i++)
+        DrawBigCentered(ty, titleLines[i])
+        ty = ty + 34
+    end
+    // three lines reach the roofs: no room left for the line under the title
+    if (nl < 3) then DrawTextCentered(ty + 2, "THE LAST NIGHT OF THE FERRY", COL_MINT) end
+    var saved = HasSave()
+    Panel(88, 176, 144, 44)
+    if (saved) then
+        var c0 = COL_GREY
+        var c1 = COL_GREY
+        if (titleSel == 0) then
+            c0 = COL_WHITE
+        else
+            c1 = COL_WHITE
+        end
+        DrawText(118, 183, "Continue", c0)
+        DrawText(118, 195, "New game", c1)
+        DrawText(104, 183 + titleSel * 12, ">", COL_MINT)
+    else
+        if (((frameCount div 15) mod 2) == 0) then DrawTextCentered(189, "Press ENTER", COL_WHITE) end
+    end
+    DrawTextCentered(208, "ESC to quit", COL_GREY)
+end
+
+func StepMap()
+    if (Tapped(K_MAP) or Tapped(K_M) or Tapped(K_ENTER)) then
+        state = ST_PLAY
+        if (inCar >= 0 and soundOn) then Sound.tone(CH_ENGINE, 60, int(VOL * 0.10), Sound.SAW, 0, 1) end
+    elsif (Tapped(K_ESC)) then
+        state = ST_TITLE
+        Sound.stop(CH_ENGINE)
+        Sound.stop(CH_SFX)
+    end
+end
+
+func StepEnding()
+    endT = endT + DT
+    if (endT > 3.0) then ferryOff = ferryOff + 15 * DT end
+    CameraFollow(P_FERRY_X + ferryOff * 0.7, P_FERRY_Y + 70, 0, 0, false)
+    UpdatePeds()
+    if (endT > 30.0 or (endT > 8.0 and (Tapped(K_ENTER) or Tapped(K_USE)))) then
+        state = ST_CREDITS
+        endT = 0.0
+    end
+end
+
+func DrawEnding()
+    DrawWorld()
+    FillRect(0, 0, SCREEN_W, 18, 0x0A0E16)
+    FillRect(0, 150, SCREEN_W, 90, 0x0A0E16)
+    var shown = int((endT - 2.0) / 3.2) + 1
+    if (shown > endLines.size()) then shown = endLines.size() end
+    for (var i = 0; i < shown; i++)
+        var col = COL_WHITE
+        if (i == 0) then col = COL_AMBER end
+        DrawText(16, 158 + i * 12, endLines[i], col)
+    end
+    if (endT > 8.0 and ((frameCount div 15) mod 2) == 0) then DrawTextRight(312, 5, "ENTER", COL_GREY) end
+end
+
+func StepCredits()
+    endT = endT + DT
+    if (endT > 2.0 and (Tapped(K_ENTER) or Tapped(K_USE))) then
+        ResetWorld()
+        ferryGone = true
+        state = ST_PLAY
+        Toast("The night is yours. Drive.", COL_MINT)
+    end
+end
+
+func DrawCredits()
+    FillRect(0, 0, SCREEN_W, SCREEN_H, 0x0A0E16)
+    DrawTextCentered(50, GAME_TITLE, COL_AMBER)
+    DrawTextCentered(64, "The last night of the ferry", COL_MINT)
+    if (ending == 1) then
+        DrawTextCentered(96, "Ending: on the air", COL_WHITE)
+    else
+        DrawTextCentered(96, "Ending: outbound", COL_WHITE)
+    end
+    DrawTextCentered(112, "In your pocket: $" + money.toString(), COL_WHITE)
+    DrawTextCentered(140, "A game made with JARU", COL_GREY)
+    DrawTextCentered(152, "Thank you for playing", COL_GREY)
+    if (endT > 2.0 and ((frameCount div 15) mod 2) == 0) then DrawTextCentered(196, "ENTER: keep driving", COL_AMBER) end
+end
+
+// ---- the program ---------------------------------------------------------------------------
+randomize(clock())
+Sound.init()
+MapKeys()
+BuildGraph()
+
+// The game takes one step (DT) every thirtieth of a second of real time,
+// whatever the screen manages. Display.update waits for the next step and says
+// how many are due: one, or more when the picture took longer than a step, as
+// on a small board. Then that picture carries two steps: the night lasts the
+// same everywhere, and only the pictures per second change. (The pace is
+// Display.fps, in Screen.aru; after a long stop, a load, it does not catch up.)
+var stepsDue = 1            // what the last Display.update said
+var stepState = ST_TITLE    // what the last step was a step of
+
+// One step of whatever is on.
+func StepGame()
+    ReadKeys()
+    frameCount++
+    stepState = state
+    if (state == ST_TITLE) then
+        StepTitle()
+    elsif (state == ST_PLAY) then
+        StepPlay()
+        if (state == ST_PLAY) then FollowPlayer() end
+    elsif (state == ST_MAP) then
+        StepMap()
+    elsif (state == ST_ENDING) then
+        StepEnding()
+    else
+        StepCredits()
+    end
+end
+
+while (running)
+    for (var s = 0; s < stepsDue; s++)
+        if (running) then StepGame() end
+    end
+    // The picture of where the last step left things. A step that changes what
+    // is on (the title, the street, the map...) leaves its picture for the next.
+    if (state == stepState) then
+        if (state == ST_TITLE) then
+            DrawTitle()
+        elsif (state == ST_PLAY) then
+            DrawPlay()
+        elsif (state == ST_MAP) then
+            DrawCityMap()
+        elsif (state == ST_ENDING) then
+            DrawEnding()
+        else
+            DrawCredits()
+        end
+    end
+    // the cover is under the title screen only (Screen.aru)
+    Display.showBG = (state == ST_TITLE)
+    stepsDue = Display.update()
+end
+Sound.close()
+Display.close()

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 115,
+  "imageRelativePath": "Images\\Battery.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 12,
+    "gridHeight": 24,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 1,
+    "colliderY": 1,
+    "colliderW": 10,
+    "colliderH": 22
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 12,
+      "height": 24
+    }
+  ]
+}

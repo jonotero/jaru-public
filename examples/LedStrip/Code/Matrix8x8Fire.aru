@@ -38,14 +38,14 @@ while (true)
     for (var y = 0; y < HEIGHT; y++)
         for (var x = 0; x < WIDTH; x++)
 
-            // Coordenadas centradas en X y normalizadas en Y
+            // Coordinates centered on X and normalized on Y
             var fx = x - 3.5
             var fy = y
 
-            // Más calor en la parte baja
+            // More heat at the bottom
             var heat = (HEIGHT - 1 - y) / 7.0
 
-            // Ondas horizontales + componente vertical
+            // Horizontal waves + vertical component
             var v1 = Math.sin(fx * 0.9 + t * 1.7)
             var v2 = Math.sin((fx * 1.7) - (t * 1.2) + y * 0.35)
             var v3 = Math.cos((fx + fy) * 0.8 - t * 1.4)
@@ -53,22 +53,22 @@ while (true)
 
             var plasma = v1 + v2 + v3 + v4
 
-            // Intensidad final: mezcla de plasma + calor vertical
+            // Final intensity: mix of plasma + vertical heat
             var energy = ((plasma + 4.0) / 8.0) * 0.75 + heat * 0.90
             energy = clamp(energy, 0.0, 1.0)
 
-            // Paleta de fuego:
-            // 0   -> rojo oscuro
-            // 20  -> rojo
-            // 40  -> naranja
-            // 60  -> amarillo
+            // Fire palette:
+            // 0   -> dark red
+            // 20  -> red
+            // 40  -> orange
+            // 60  -> yellow
             var hue = Math.floor(energy * 45.0)
 
-            // Saturación alta, algo menor en las zonas más calientes
+            // High saturation, a bit lower in the hottest areas
             var sat = 255 - Math.floor(energy * 40.0)
             sat = clamp(sat, 180, 255)
 
-            // Brillo más fuerte abajo, más tenue arriba
+            // Brighter at the bottom, dimmer at the top
             var val = 40 + Math.floor(energy * 215.0)
             val = clamp(val, 0, 255)
 

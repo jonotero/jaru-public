@@ -1,0 +1,80 @@
+// Text drawn with the game's own letters: one letter per frame of
+// Sprites/Font.spr, in the order of TXT_CHARS. The sheet has the same letters
+// three times, in three colours, one row each: add TXT_WHITE, TXT_LILAC or
+// TXT_YELLOW to the frame of a letter. This way the text looks the same on
+// Windows and on a board.
+use Sprite, Draw
+
+var TXT_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/!.,?-:"
+const TXT_STEP = 6            // from one letter to the next, in pixels
+const TXT_F_ZERO = 26         // the frame of the digit 0
+const TXT_WHITE = 0
+const TXT_LILAC = 43
+const TXT_YELLOW = 86
+
+var txtFont = Sprite.load("Sprites/Font.spr")
+
+// Turns a text into the list of its frames (-1 is a space). It is done once
+// per text, not on every frame of the game.
+func TxtFrames(s)
+    var r = []
+    var n = s.size()
+    for (var i = 0; i < n; i++)
+        var ch = s[i]
+        r.append(TXT_CHARS.find(ch))
+    end
+    return r
+end
+
+// Draws a list of frames with its top left corner at x, y
+func TxtDraw(frames, color, x, y)
+    var n = len(frames)
+    txtFont.y = y
+    for (var i = 0; i < n; i++)
+        var f = frames[i]
+        if (f >= 0) then
+            txtFont.x = x + i * TXT_STEP
+            txtFont.frame = f + color
+            Draw.sprite(txtFont)
+        end
+    end
+end
+
+// The same, ending at the pixel `right`
+func TxtDrawRight(frames, color, right, y)
+    TxtDraw(frames, color, right - len(frames) * TXT_STEP, y)
+end
+
+// The same, centered on a screen 320 pixels wide
+func TxtDrawCentered(frames, color, y)
+    TxtDraw(frames, color, int((320 - len(frames) * TXT_STEP) / 2), y)
+end
+
+// Draws a whole number with that many digits, with zeros on the left
+func TxtNumber(value, digits, color, x, y)
+    var v = value
+    txtFont.y = y
+    for (var i = digits - 1; i >= 0; i--)
+        txtFont.x = x + i * TXT_STEP
+        txtFont.frame = TXT_F_ZERO + (v mod 10) + color
+        Draw.sprite(txtFont)
+        v = v div 10
+    end
+end
+
+// Draws a whole number with the digits it has, ending at the pixel `right`
+func TxtValue(value, color, right, y)
+    var v = value
+    var x = right - TXT_STEP
+    var more = true
+    txtFont.y = y
+    while (more)
+        txtFont.x = x
+        txtFont.frame = TXT_F_ZERO + (v mod 10) + color
+        Draw.sprite(txtFont)
+        v = v div 10
+        x = x - TXT_STEP
+        if (v <= 0) then more = false end
+    end
+end
+

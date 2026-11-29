@@ -1,52 +1,57 @@
 // =================================================================
-// JaruPhantom - plataformas de pantalla fija
+// JaruPhantom - fixed-screen platformer
 //
-// Un robot ladron entra por la AZOTEA de una torre y BAJA planta a planta
-// dando palancas; con todas dadas cede la puerta de la camara acorazada del
-// fondo, donde esta el botin. Bajar es gratis --te dejas caer-- y volver a
-// subir cuesta la escalera entera, asi que equivocarse de planta se paga.
+// A thief robot enters through the ROOFTOP of a tower and goes DOWN floor by floor
+// flipping levers; with all of them flipped, the door of the armoured vault at the
+// bottom gives way, and the loot is in there. Going down is free --you just drop-- and going
+// back up costs the whole staircase, so picking the wrong floor has a price.
 //
-// La bateria NO se gasta con el tiempo: solo la muerden los golpes, de los
-// drones y de los pinchos. Los cuadrados de vida devuelven un trozo.
+// The battery does NOT drain over time: only hits take a bite out of it, from the
+// drones and from the spikes. The life squares give a chunk back.
 //
-// Controles en Windows
-//   O / P  o  flechas      izquierda / derecha
-//   Z                      salto ALTO   (gana altura)
-//   SHIFT o SPACE          salto LARGO  (gana distancia)
-//   D                      apaga o enciende el piloto automatico
-//   C                      banco de calibracion de saltos
-//   R                      reiniciar
+// Controls on Windows
+//   O / P  or  arrows      left / right
+//   Z                      HIGH jump    (gains height)
+//   SHIFT or SPACE         LONG jump    (gains distance)
+//   D                      turns the autopilot off or on
+//   C                      jump calibration bench
+//   R                      restart
 //
-// Controles en la TTGO (tres botones, pines 37/38/39)
-//   38 izquierda    39 derecha    37 salto ALTO
+// Controls on the TTGO (three buttons, pins 37/38/39)
+//   38 left         39 right      37 HIGH jump
 //
-// PENDIENTE DE DECIDIR: con tres botones no cabe el salto LARGO, y sin el la
-// torre no se puede terminar A MANO en placa (los fosos de cinco celdas solo los
-// cruza el largo). En placa se puede ver la partida del piloto de principio a fin
-// y jugar a medias. Las salidas posibles, si alguna dia hace falta: un cuarto
-// boton, un acorde (los dos sentidos a la vez), o que el salto sea alto al toque
-// y largo al mantener --lo que mete retardo al despegue, que en un juego que se
-// juega al pixel se nota. No lo decido yo por mi cuenta.
+// Controls (JaruCade gamepad): joystick left / right, A HIGH jump, B LONG jump, Start restart, Select autopilot.
 //
-// Lo que hay que clavar es el salto, y por eso hay dos. Se elige uno en el
-// despegue y NO hay control en el aire: cada obstaculo esta puesto para
-// pasarse con uno de los dos y no con el otro. Si eso no engancha, lo demas
-// da igual.
+// STILL TO BE DECIDED: with three buttons there is no room for the LONG jump, and without it the
+// tower cannot be finished BY HAND on the board (the five-cell pits can only be
+// crossed with the long one). On the board you can watch the autopilot's game from start to end
+// and play part of it. The possible ways out, if it is ever needed: a fourth
+// button, a chord (both directions at once), or making the jump high on a tap
+// and long on a hold --which adds delay to the take-off, noticeable in a game that is
+// played to the pixel. I am not deciding this on my own.
 //
-// La ventana mide 320x240 y la habitacion 320x192 (40x24 celdas de 8 px), la
-// misma resolucion en Windows y en placa, sin escalado ni scroll: cada
-// habitacion es una pantalla y ya esta.
+// What has to be nailed is the jump, and that is why there are two. One is chosen at
+// take-off and there is NO air control: each obstacle is placed so that it can
+// be passed with one of the two and not with the other. If that is not engaging, nothing
+// else matters.
+//
+// The window is 320x240 and the room 320x192 (40x24 cells of 8 px), the
+// same resolution on Windows and on the board, with no scaling or scrolling: each
+// room is one screen and that is it.
 // =================================================================
 
 use Display, Input, GridMap, Bitmap, Sprite, Sound
+use I2C
 
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
 import "JaruPhantom_World.aru"
 import "JaruPhantom_Route.aru"
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
 
 var draw = Display.draw
 
 // ----------------------------------------------------------------
-// Pantalla
+// Screen
 // ----------------------------------------------------------------
 const SCREEN_W = 320
 const SCREEN_H = 240
@@ -60,8 +65,8 @@ const PLAY_H = 192              // ROOM_ROWS * CELL
 const HUD_Y = 192
 const HUD_H = 48
 
-// Paleta del Spectrum. El arte se dibuja con estos 15 colores y con dos por
-// celda de 8x8, que es lo que le da el aire de la epoca.
+// ZX Spectrum palette. The art is drawn with these 15 colors, two per
+// 8x8 cell, which is what gives it the feel of the era.
 const C_BLACK = 0x000000
 const C_BLUE = 0x0000D7
 const C_RED = 0xD70000
@@ -74,32 +79,33 @@ const C_BYELLOW = 0xFFFF00
 const C_BWHITE = 0xFFFFFF
 
 // ----------------------------------------------------------------
-// Fisica
+// Physics
 // ----------------------------------------------------------------
-// Paso fijo a 50 Hz con acumulador y dibujado a fps libres. Sin esto el juego
-// se siente distinto en Windows (cientos de fps) que en placa, porque el
-// salto dependeria del tiempo de fotograma.
+// Fixed 50 Hz step and drawing at DRAW_FPS, 30 frames per second, paced by the
+// VM with Display.fps (see the main loop): between one frame and the next there are one or
+// two ticks. Without this the game feels different on Windows (hundreds of fps)
+// than on the board, because the jump would depend on the frame time.
 const TICK_MS = 20
+const DRAW_FPS = 30
 
-// Gravedad propia y colision AABB contra el mapa: nada de PhysicsEngine. El
-// salto tiene que ser una parabola determinista y eso se clava mejor a mano.
+// Custom gravity and AABB collision against the map: no PhysicsEngine. The
+// jump has to be a deterministic parabola, and that is easier to nail by hand.
 //
-// Con g = 0,25 px/tick^2 la formula continua da v^2/(2g) de altura y 2v/g de
-// vuelo, pero lo que vale son los numeros MEDIDOS a paso discreto, que el
-// banco de calibracion (tecla C, o CALIB_ON) saca sobre suelo plano:
+// With g = 0.25 px/tick^2 the continuous formula gives v^2/(2g) of height and 2v/g of
+// airtime, but what counts are the numbers MEASURED with the discrete step, which the
+// calibration bench (key C, or CALIB_ON) produces on flat ground:
 //
-//     ALTO   vy 5,00  vx 0,75  ->  47,5 px de altura,  29,25 px de alcance
-//     LARGO  vy 3,00  vx 2,40  ->  16,5 px de altura,  55,20 px de alcance
+//     HIGH   vy 5.00  vx 0.75  ->  47.5 px height,  29.25 px reach
+//     LONG   vy 3.00  vx 2.40  ->  16.5 px height,  55.20 px reach
 //
-// Y de ahi salen los dos obstaculos de la primera sala, cada uno con UNA sola
-// solucion:
+// And from there come the two obstacles of the first room, each with ONLY ONE
+// solution:
 //
-//     foso de pinchos, 40 px   largo pasa por 15,2   alto falla por 10,8
-//     escalon,         32 px   alto  pasa por 15,5   largo falla por 15,5
+//     spike pit,       40 px   long clears by 15.2   high misses by 10.8
+//     step,            32 px   high clears by 15.5   long misses by 15.5
 //
-// Margen de 10 px o mas por los dos lados, que a 1 px por tick de carrera es
-// holgura de sobra para que no dependa del pixel exacto de despegue.
-// Tools/verify_rooms.py lo vuelve a comprobar sobre el mapa ya generado.
+// A margin of 10 px or more on both sides, which at 1 px per running tick is
+// more than enough slack so it does not depend on the exact take-off pixel.
 const GRAVITY = 0.25
 const WALK_SPEED = 1.0
 const MAX_FALL = 5.0
@@ -112,69 +118,69 @@ const PLAYER_W = 12
 const PLAYER_H = 16
 const ANIM_TICKS = 5
 
-// Fotogramas del sprite del robot, tal como los monta Tools/build_sprites.py
+// Frames of the robot sprite, in sheet order
 const FRAME_WALK_FIRST = 1
 const FRAME_WALK_LAST = 4
 const FRAME_JUMP = 5
 
-// Valores de la capa logica del mapa, tal como los escribe build_rooms.py
+// Values of the map's logic layer
 const CV_FREE = 0
 const CV_SOLID = 1
 const CV_HURT = 2
 
 // ----------------------------------------------------------------
-// Bateria
+// Battery
 // ----------------------------------------------------------------
-// Una sola vida. La barra NO baja con el tiempo: solo se pierde bateria al
-// tocar un dron o los pinchos, como en el juego en que esta inspirado. Asi no
-// hay prisa; de lo que hay que ocuparse es de no comerse los golpes.
+// A single life. The bar does NOT drop over time: battery is only lost by
+// touching a drone or the spikes, as in the game it is inspired by. So there
+// is no hurry; what you have to take care of is not taking hits.
 const BATTERY_MAX = 120
-const BATTERY_HIT = 12          // una decima parte de la barra por golpe
-const BATTERY_LIFE = 30         // lo que devuelve un cuadrado de vida
-const LIVES_ON = true           // a false si las recargas sobran
-const HIT_COOLDOWN = 40         // sin esto, quedarse sobre los pinchos mata en un suspiro
-// Las dos pausas del final de partida estan medidas contra SU cancion: la del
-// game over dura 5,3 s y la fanfarria 4,4 s (las imprime Tools/build_music.py).
-// Cortar la musica a mitad de frase suena a fallo, no a final.
+const BATTERY_HIT = 12          // one tenth of the bar per hit
+const BATTERY_LIFE = 30         // what a life square gives back
+const LIVES_ON = true           // set to false if the recharges are not needed
+const HIT_COOLDOWN = 40         // without this, standing on the spikes kills in an instant
+// The two end-of-game pauses are measured against THEIR song: the
+// game over one lasts 5.3 s and the fanfare 4.4 s.
+// Cutting the music mid-phrase sounds like a bug, not an ending.
 const DEAD_TICKS = 280
 const WIN_TICKS = 250
 
 // ----------------------------------------------------------------
-// Estados
+// States
 // ----------------------------------------------------------------
-// La caratula es un estado, no una pantalla que se dibuja antes del bucle: asi
-// suena su propia musica, se sale de ella con una tecla y se vuelve a ella al
-// morir o al ganar, sin duplicar el bucle principal.
+// The title screen is a state, not a screen drawn before the loop: that way
+// it plays its own music, you leave it with a key and come back to it on
+// dying or winning, without duplicating the main loop.
 const ST_TITLE = 0
 const ST_PLAY = 1
 
 // ----------------------------------------------------------------
-// Sondeo de los botones al arrancar
+// Probing the buttons at startup
 // ----------------------------------------------------------------
-// En placa, `Input.pressed` sobre un GPIO hace `!digitalRead(pin)`: los botones
-// son ACTIVOS A NIVEL BAJO. Y las GPIO 34..39 del ESP32 son de solo entrada y NO
-// tienen pull-up interno, asi que en una placa sin botones cableados esos pines
-// FLOTAN y se leen como pulsados para siempre.
+// On the board, `Input.pressed` on a GPIO does `!digitalRead(pin)`: the buttons
+// are ACTIVE LOW. And the ESP32's GPIO 34..39 are input-only and have NO
+// internal pull-up, so on a board with no buttons wired those pins
+// FLOAT and read as pressed forever.
 //
-// Eso rompia el juego solo en placa: la caratula se saltaba al instante, el piloto
-// se apagaba en el primer tick creyendo que alguien jugaba, y el robot daba un
-// salto (el flanco del boton fantasma) y se quedaba clavado contra la pared
-// izquierda con izquierda y derecha pulsadas a la vez.
+// That broke the game only on the board: the title screen was skipped instantly, the autopilot
+// switched off on the first tick believing someone was playing, and the robot did a
+// jump (the edge of the phantom button) and stayed stuck against the left
+// wall with left and right pressed at the same time.
 //
-// Arreglo: al arrancar se sondean los botones unos ticks. Nadie esta pulsando
-// mientras carga el programa, asi que si dicen que si, no son botones: son pines
-// al aire. Se desconfia de ellos y la partida se juega sola, que es lo que hace
-// una placa sin mandos.
-const INPUT_PROBE = 30          // ticks de sondeo (0,6 s)
-const YIELD_TICKS = 5           // ticks que hay que mantener para apartar al piloto
-// Arranca sola pasado este tiempo. Hace falta por dos motivos: en placa no hay
-// teclado (hasInput es false) y la demo del piloto tiene que poder correr sin
-// nadie delante.
-const TITLE_AUTO = 500          // 10 s a 50 Hz
+// Fix: at startup the buttons are probed for a few ticks. Nobody is pressing
+// while the program loads, so if they say yes, they are not buttons: they are floating
+// pins. They are not trusted and the game plays itself, which is what a
+// board without controls does.
+const INPUT_PROBE = 30          // probe ticks (0.6 s)
+const YIELD_TICKS = 5           // ticks a key must be held to push the autopilot aside
+// It starts by itself after this time. It is needed for two reasons: on the board there is no
+// keyboard (hasInput is false) and the autopilot demo has to be able to run with
+// nobody in front of it.
+const TITLE_AUTO = 500          // 10 s at 50 Hz
 
-// El marcador va en dos lineas dentro de los 48 px del panel. La fuente de la
-// VM gasta unos 8,4 px por caracter, asi que cada rotulo tiene que caber en lo
-// que queda hasta los 320 de ancho o se sale de la pantalla sin avisar.
+// The HUD takes two lines inside the 48 px of the panel. The VM font
+// uses about 8.4 px per character, so each label has to fit in what
+// is left up to the 320 px width or it runs off the screen without warning.
 const BAR_X = 8
 const BAR_Y = 198
 const BAR_W = 128
@@ -185,8 +191,8 @@ const BAR_IN_W = 120
 const BAR_IN_H = 8
 const HUD_ROW1 = 200
 const HUD_ROW2 = 222
-const BAR_RED = 24              // la barra se vacia de derecha a izquierda:
-const BAR_MAGENTA = 48          // llegar al rojo es estar a punto de caer
+const BAR_RED = 24              // the bar empties from right to left:
+const BAR_MAGENTA = 48          // reaching red means you are about to fall
 
 enum ACTION
     LEFT, RIGHT, JUMP_HIGH, JUMP_LONG,
@@ -195,11 +201,11 @@ enum ACTION
 end
 
 // ----------------------------------------------------------------
-// Estado
+// State
 // ----------------------------------------------------------------
 var roomIdx = 0
-var roomTiles = nil             // capa de dibujo (indices de tile)
-var roomCells = nil             // capa logica (libre / solido / dano)
+var roomTiles = nil             // drawing layer (tile indices)
+var roomCells = nil             // logic layer (free / solid / damage)
 var roomTileset = nil
 
 var sprPlayer = nil
@@ -218,9 +224,9 @@ var droneH = 8
 var lootW = 16
 var lootH = 16
 
-// La puerta de la camara. Va marcada como solida en el mapa y solo deja de
-// serlo con todas las piezas encima; por eso el estado vive aqui y no en el
-// `.gmap`, que es estatico.
+// The vault door. It is marked as solid on the map and only stops being
+// so when carrying all the pieces; that is why the state lives here and not in the
+// `.gmap`, which is static.
 var doorOpen = false
 var doorC0 = -1
 var doorR0 = -1
@@ -233,13 +239,13 @@ var winTicks = 0
 
 var player = nil
 var drones = []
-// Las palancas NO desaparecen al darles: cambian de estado y se quedan
-// puestas, asi que al volver a pasar por una sala se ve lo que llevas hecho.
+// Levers do NOT disappear when hit: they change state and stay
+// flipped, so when you pass through a room again you can see what you have done.
 var leverX = []
 var leverY = []
 var leverOn = []
 var leverDir = []
-var onAll = []                  // el estado de cada palanca, por habitacion
+var onAll = []                  // the state of each lever, per room
 var leversDone = 0
 var lifeX = []
 var lifeY = []
@@ -253,13 +259,15 @@ var gameOver = false
 
 var hasInput = true
 var tickCount = 0
+var steps = 1                   // ticks due before the next frame: given by StepsDue()
+var stepsRest = 0               // what is left over from StepsDue()'s split, in 1/DRAW_FPS of a tick
 
 var state = ST_TITLE
 var titleTicks = 0
 var coverBmp = nil
 var probeTicks = 0
-var probeStuck = []             // lecturas pulsadas por accion durante el sondeo
-var actionOk = []               // false = pin al aire, esa accion se ignora
+var probeStuck = []             // pressed readings per action during the probe
+var actionOk = []               // false = floating pin, that action is ignored
 var yieldHold = 0
 
 func Clamp(v, lo, hi)
@@ -274,18 +282,18 @@ func Abs(v)
 end
 
 // ----------------------------------------------------------------
-// Sonido
+// Sound
 // ----------------------------------------------------------------
-// Reparto deliberado: la MUSICA es un asset (Music/Theme.jmu, que compone
-// Tools/build_music.py) y los EFECTOS se hacen por codigo con Sound.tone y
-// Sound.noise. Cada cosa donde le toca: una melodia de cuatro voces no se escribe
-// a mano en el bucle del juego, y un efecto de 80 ms tampoco merece un fichero.
+// Deliberate split: the MUSIC is an asset (Music/Theme.jmu) and the
+// EFFECTS are made in code with Sound.tone and
+// Sound.noise. Each thing where it belongs: a four-voice melody is not written
+// by hand in the game loop, and an 80 ms effect does not deserve a file either.
 //
-// La musica usa los canales 0..3 (tonos) y el 4 (ruido) del mezclador, o sea
-// todos. Los efectos entran por el MISMO canal 2 con PRIORIDAD, que es lo que les
-// da paso por encima de la musica: el mezclador respeta la prioridad y el
-// secuenciador no puede echar a un SFX que valga mas que sus notas. Se pierde una
-// voz del arpegio durante el efecto y no se nota.
+// The music uses channels 0..3 (tones) and 4 (noise) of the mixer, that is,
+// all of them. The effects come in through the SAME channel 2 with PRIORITY, which is what lets
+// them through over the music: the mixer respects priority and the
+// sequencer cannot kick out an SFX that is worth more than its notes. One voice
+// of the arpeggio is lost during the effect and nobody notices.
 const MUSIC_PATH = "Music/Theme.jmu"
 const TITLE_MUSIC_PATH = "Music/Title.jmu"
 const OVER_MUSIC_PATH = "Music/GameOver.jmu"
@@ -294,7 +302,7 @@ const SFX_CH = 2
 const SFX_PRIORITY = 40
 const MASTER_VOL_WIN = 200
 const MASTER_VOL_ESP = 255
-const MUSIC_VOL = 110           // por debajo de los efectos, que son la informacion
+const MUSIC_VOL = 110           // below the effects, which carry the information
 
 var soundOk = false
 var musicOn = false
@@ -302,7 +310,7 @@ var musicOn = false
 func InitSound()
     soundOk = Sound.init()
     if (not soundOk) then
-        println("sin sonido: Sound.init() ha fallado")
+        println("no sound: Sound.init() failed")
         return
     end
     if (platform() == HW_ESP32S3 or platform() == HW_ESP32) then
@@ -314,20 +322,20 @@ func InitSound()
     Sound.stopAll()
 end
 
-// Una sola ranura de musica en el mezclador, asi que cambiar de cancion es
-// pararla, descargarla y cargar la siguiente. `loop` a false para las que se
-// oyen una vez (el game over y la fanfarria).
+// A single music slot in the mixer, so changing songs means
+// stopping it, unloading it and loading the next one. `loop` set to false for the ones
+// heard only once (the game over and the fanfare).
 func PlayTune(path, loop)
     if (not soundOk) then return false end
     Sound.stopMusic()
     Sound.unloadMusic()
     if (not Sound.loadMusic(path)) then
-        println("no se ha podido cargar la musica: ", path)
+        println("could not load music: ", path)
         musicOn = false
         return false
     end
     if (not Sound.playMusic(loop)) then
-        println("no se ha podido arrancar la musica: ", path)
+        println("could not start music: ", path)
         Sound.unloadMusic()
         musicOn = false
         return false
@@ -340,9 +348,9 @@ func StartMusic()
     return PlayTune(MUSIC_PATH, true)
 end
 
-// Los efectos: barridos cortos de frecuencia, que es lo que suena a maquina. El
-// sentido del barrido lleva la informacion -- hacia arriba las cosas buenas,
-// hacia abajo las malas -- para que se entiendan sin mirar.
+// The effects: short frequency sweeps, which is what sounds like a machine. The
+// direction of the sweep carries the information -- upwards for good things,
+// downwards for bad ones -- so they can be understood without looking.
 func SfxJumpHigh()
     if (not soundOk) then return end
     Sound.tone(SFX_CH, 300, 90, 0, 110, SFX_PRIORITY)
@@ -374,8 +382,8 @@ func SfxHit()
     Sound.noise(140, 26, 0, 200, SFX_PRIORITY)
 end
 
-// Al morir y al ganar NO hay efecto: entra una cancion entera en su lugar, que es
-// lo que marca el final de la partida. El efecto se quedaria pisado por ella.
+// Dying and winning have NO effect: a whole song comes in instead, which is
+// what marks the end of the game. The effect would be drowned out by it.
 func MusicGameOver()
     PlayTune(OVER_MUSIC_PATH, false)
 end
@@ -394,21 +402,21 @@ func MusicTitle()
     PlayTune(TITLE_MUSIC_PATH, true)
 end
 
-// TODOS los fotogramas de TODOS los sprites los elige el juego, ninguno la VM:
-// el del robot sale de animate(), el de la palanca de si esta dada, el de la
-// puerta de si esta abierta, y el del cuadrado de vida de tickCount.
+// ALL the frames of ALL the sprites are chosen by the game, none by the VM:
+// the robot's comes from animate(), the lever's from whether it is flipped, the
+// door's from whether it is open, and the life square's from tickCount.
 //
-// Y hay que decirlo explicitamente, porque un sprite recien cargado trae la
-// animacion automatica encendida (el `fps` de su .json) y `draw.sprite` llama a
-// SpriteTickAnimation ANTES de elegir el bitmap: en cuanto pasan los
-// milisegundos de su frameRate, el sprite se adelanta un fotograma el solo justo
-// antes de pintarse y dibuja el que no toca. Se veia como un parpadeo suelto de
-// las palancas, y solo en algunas: las palancas de una sala comparten un unico
-// objeto sprite, asi que de cada adelanto se lleva el flash la que estuviese
-// dibujandose en ese instante, que cada vez es otra.
+// And it has to be said explicitly, because a freshly loaded sprite comes with
+// automatic animation on (the `fps` in its .json) and `draw.sprite` calls
+// SpriteTickAnimation BEFORE choosing the bitmap: as soon as the
+// milliseconds of its frameRate have passed, the sprite advances one frame on its own right
+// before being painted and draws the wrong one. It showed up as a stray flicker of
+// the levers, and only on some of them: the levers of a room share a single
+// sprite object, so each advance flashes whichever lever happened to be
+// drawn at that instant, a different one each time.
 //
-// A 0 tambien el cuadrado de vida late mejor: su parpadeo pasa a ir con el tick
-// de 50 Hz en vez de con el reloj de pared de la VM.
+// At 0 the life square also pulses better: its blinking now follows the 50 Hz
+// tick instead of the VM's wall clock.
 func SinAutoAnim(s)
     s.frameRate = 0
     return s
@@ -423,13 +431,13 @@ func Overlap(ax, ay, aw, ah, bx, by, bw, bh)
 end
 
 // ----------------------------------------------------------------
-// Entrada
+// Input
 // ----------------------------------------------------------------
-// Los flancos se calculan A MANO, una sola vez por tick, y NO con
-// Input.justPressed. La VM guarda un unico "estado anterior" por accion y lo
-// reescribe en cada consulta al modulo; como el dibujado va a fps libres y
-// tambien consulta el teclado, se come el flanco antes de que el tick de
-// 50 Hz llegue a verlo y los saltos no salen.
+// Edges are computed BY HAND, only once per tick, and NOT with
+// Input.justPressed. The VM keeps a single "previous state" per action and
+// rewrites it on every query to the module; since drawing runs at free fps and
+// also queries the keyboard, it eats the edge before the 50 Hz tick
+// gets to see it, and the jumps do not happen.
 var inLeft = false
 var inRight = false
 var inHigh = false
@@ -456,25 +464,56 @@ func SetupInput()
         Input.map(ACTION.TOGGLE_CALIB, "C")
         Input.map(ACTION.RESTART, "R")
     elsif (platform() == HW_ESP32) then
-        // TTGO: TRES botones, en los pines 37, 38 y 39. Nada mas.
+        // TTGO: THREE buttons, on pins 37, 38 and 39. Nothing else.
         //
-        // Antes esto mapeaba tambien el pin 36 al salto alto, y ahi no hay boton.
-        // Las GPIO 34..39 del ESP32 son de solo entrada y no tienen pull-up
-        // interno, asi que un pin sin boton FLOTA; y como `Input.pressed` en placa
-        // hace `!digitalRead(pin)` --activo a nivel bajo-- se leia PULSADO para
-        // siempre. Resultado en la placa y solo en la placa: la caratula se
-        // saltaba de golpe, el piloto se apagaba en el primer tick creyendo que
-        // habia alguien jugando, el robot daba UN salto alto (el flanco del boton
-        // fantasma) y se quedaba quieto, porque izquierda y derecha si son botones
-        // de verdad y estaban sueltos.
+        // This used to also map pin 36 to the high jump, and there is no button there.
+        // The ESP32's GPIO 34..39 are input-only and have no internal
+        // pull-up, so a pin without a button FLOATS; and since `Input.pressed` on the board
+        // does `!digitalRead(pin)` --active low-- it read as PRESSED
+        // forever. Result on the board and only on the board: the title screen was
+        // skipped at once, the autopilot switched off on the first tick believing
+        // someone was playing, the robot did ONE high jump (the edge of the phantom
+        // button) and then stood still, because left and right are real buttons
+        // and were released.
         //
-        // Con tres botones no caben las cuatro acciones: se quedan andar a los dos
-        // lados y el salto ALTO, que es el que hace falta en cada planta. El salto
-        // LARGO no tiene boton (ver la nota del final del fichero).
+        // With three buttons the four actions do not fit: walking both ways
+        // and the HIGH jump stay, since that is the one each floor needs. The LONG
+        // jump has no button (see the note at the end of the file).
         Input.map(ACTION.LEFT, 38)
         Input.map(ACTION.RIGHT, 39)
         Input.map(ACTION.JUMP_HIGH, 37)
     end
+end
+
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// there and binds it to the game's actions; on any other board, or with no gamepad
+// plugged in, it returns nil and the game keeps its keys, GPIO buttons or autopilot.
+// Called once, AFTER SetupInput (Input.map clears what the gamepad pushed). With
+// the gamepad the board has both jumps, so the tower can be finished by hand.
+var gamepad = nil
+
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(ACTION.LEFT, ACTION.RIGHT, -1, -1, 200)   // up and down unused
+    gp.bind(ACTION.JUMP_HIGH, gp.BTN_A)
+    gp.bind(ACTION.JUMP_LONG, gp.BTN_B)
+    gp.bind(ACTION.RESTART, gp.BTN_START)
+    gp.bind(ACTION.TOGGLE_DEMO, gp.BTN_SELECT)
+    println("Gamepad ready")
+    return gp
+end
+
+// Once per drawn frame, before the ticks read Input.
+func GamepadUpdate()
+    if (gamepad != nil) then gamepad.update() end
 end
 
 func Held(a, b)
@@ -491,26 +530,26 @@ func TappedLong()
 end
 
 // ----------------------------------------------------------------
-// Mapa
+// Map
 // ----------------------------------------------------------------
-const CALIB_FLOOR_ROW = 20      // el suelo del banco, a la altura del real
-const CALIB_ON = false          // arrancar directamente en el banco (tambien tecla C)
+const CALIB_FLOOR_ROW = 20      // the bench floor, at the height of the real one
+const CALIB_ON = false          // start directly on the bench (also key C)
 var calibMode = CALIB_ON
 
 func CellAt(cx, cy)
-    // En calibracion el decorado desaparece y queda un suelo plano infinito.
-    // Sobre el terreno real los arcos se cortan contra las plataformas y los
-    // numeros medidos no valen para nada.
+    // In calibration the scenery disappears and an infinite flat floor remains.
+    // On the real terrain the arcs get cut off by the platforms and the
+    // measured numbers are worthless.
     if (calibMode) then
         if (cy >= CALIB_FLOOR_ROW) then return CV_SOLID end
         return CV_FREE
     end
-    // Fuera del mapa se considera libre: es lo que permite salir por un borde
-    // y cambiar de habitacion. Las paredes de verdad estan dibujadas.
+    // Outside the map counts as free: that is what allows leaving through an edge
+    // and changing room. The real walls are drawn.
     if (cx < 0 or cy < 0 or cx >= ROOM_COLS or cy >= ROOM_ROWS) then return CV_FREE end
-    // La puerta de la camara esta grabada como solida y se abre en caliente.
-    // La guarda del booleano evita pagar las cuatro comparaciones en todas las
-    // consultas de la partida, que son muchas por tick.
+    // The vault door is stored as solid and is opened on the fly.
+    // The boolean guard avoids paying for the four comparisons in every
+    // query of the game, and there are many per tick.
     if (doorOpen) then
         if (cx >= doorC0 and cx <= doorC1 and cy >= doorR0 and cy <= doorR1) then
             return CV_FREE
@@ -519,8 +558,8 @@ func CellAt(cx, cy)
     return roomCells.get(cx, cy)
 end
 
-// div sobre un valor negativo no da lo que uno espera, y el jugador si puede
-// tener x negativa mientras cruza a la habitacion de al lado.
+// div on a negative value does not give what you would expect, and the player can
+// have a negative x while crossing into the next room.
 func CellOf(v)
     if (v < 0) then return -1 end
     return v div CELL
@@ -543,16 +582,16 @@ func BoxHasCell(x, y, w, h, want)
     return false
 end
 
-// Las plataformas moviles son solidas DE VERDAD, no decorado: se meten en la
-// misma consulta que el terreno y con eso el robot las pisa, se para contra
-// ellas y las ve con la sonda de onGround sin cambiar una linea de MoveX,
-// MoveY ni del piloto. Un tilemap no sirve para esto: un tile esta clavado a su
-// celda y una plataforma se mueve en fracciones de pixel.
+// Moving platforms are REALLY solid, not scenery: they go into the
+// same query as the terrain, so the robot stands on them, stops against
+// them and sees them with the onGround probe without changing a line of MoveX,
+// MoveY or the autopilot. A tilemap is no good for this: a tile is fixed to its
+// cell and a platform moves in fractions of a pixel.
 var plats = []
 
 func PlatHits(x, y, w, h)
-    // El banco de calibracion mide arcos sobre un suelo raso e infinito: si le
-    // entra una plataforma por medio, los numeros medidos no valen para nada.
+    // The calibration bench measures arcs over a flat, infinite floor: if a
+    // platform gets in the way, the measured numbers are worthless.
     if (calibMode) then return false end
     var i = 0
     while (i < len(plats))
@@ -596,8 +635,8 @@ func LoadRoom(idx)
     lootX = WORLD_LOOT_X[idx]
     lootY = WORLD_LOOT_Y[idx]
 
-    // Las piezas se quedan cogidas al volver a entrar: la marca vive en
-    // takenAll, que se monta una vez al arrancar y no se toca aqui.
+    // The pieces stay taken when you re-enter: the mark lives in
+    // takenAll, which is built once at startup and is not touched here.
     leverOn = onAll[idx]
     leverDir = WORLD_LEVER_DIR[idx]
     leverX = []
@@ -639,20 +678,20 @@ func LoadRoom(idx)
 end
 
 // ----------------------------------------------------------------
-// Enemigos: patron cerrado, cero IA
+// Enemies: fixed pattern, zero AI
 // ----------------------------------------------------------------
 const DRONE_SPEED = 0.6
 
 class ObjDrone
     def init(kind, x, y, lo, hi)
-        this.kind = kind        // 0 ida y vuelta, 1 sube y baja
+        this.kind = kind        // 0 back and forth, 1 up and down
         this.x = x
         this.y = y
         this.frame = 0
         this.tick = 0
         this.dir = 1
-        // El mapa da el recorrido en celdas enteras; aqui se descuenta el
-        // tamano del sprite para que no se salga del hueco que tiene dibujado.
+        // The map gives the path in whole cells; here the sprite size is
+        // subtracted so it does not stick out of the gap drawn for it.
         if (kind == 0) then
             this.lo = lo
             this.hi = hi - droneW
@@ -701,30 +740,30 @@ class ObjDrone
 end
 
 // ----------------------------------------------------------------
-// Plataformas moviles
+// Moving platforms
 // ----------------------------------------------------------------
-// Recorrido cerrado, ida y vuelta, igual que los drones: nada de esperar a que
-// el jugador se suba. Asi el momento en que llega arriba es previsible y se
-// puede cronometrar el salto, que es lo que la hace jugable y no una loteria.
-const PLAT_W = 24               // tres celdas: caben los 12 px del robot de sobra
+// Closed path, back and forth, just like the drones: no waiting for the
+// player to get on. That way the moment it reaches the top is predictable and the
+// jump can be timed, which is what makes it playable and not a lottery.
+const PLAT_W = 24               // three cells: the robot's 12 px fit with room to spare
 const PLAT_H = 8
-const PLAT_SPEED = 0.5          // 25 px/s: subir cuatro celdas cuesta poco mas de un segundo
+const PLAT_SPEED = 0.5          // 25 px/s: going up four cells takes just over a second
 
 class ObjPlat
     def init(kind, x, y, lo, hi)
-        this.kind = kind        // 0 ida y vuelta, 1 sube y baja
+        this.kind = kind        // 0 back and forth, 1 up and down
         this.x = x
         this.y = y
         this.dir = 1
-        // Lo que se ha movido ESTE tick. Es lo que se le suma al robot montado:
-        // calcularlo a partir de dir y PLAT_SPEED daria de mas en el tick en que
-        // la plataforma topa con el extremo y da la vuelta.
+        // How much it moved THIS tick. That is what gets added to the riding robot:
+        // computing it from dir and PLAT_SPEED would give too much on the tick when
+        // the platform hits the end and turns around.
         this.dx = 0.0
         this.dy = 0.0
         this.frame = 0
         this.tick = 0
-        // El recorrido viene en pixeles de borde a borde; se le descuenta el
-        // tamano de la plataforma para que no se salga del hueco dibujado.
+        // The path comes in pixels from edge to edge; the platform size is
+        // subtracted so it does not stick out of the drawn gap.
         this.lo = lo
         if (kind == 0) then
             this.hi = hi - PLAT_W
@@ -778,10 +817,10 @@ class ObjPlat
 end
 
 // ----------------------------------------------------------------
-// El robot
+// The robot
 // ----------------------------------------------------------------
-// Medicion de saltos: se apunta el despegue y se informa al aterrizar. Es la
-// unica forma de saber la altura y el alcance de verdad sin jugarlo a mano.
+// Jump measurement: the take-off is recorded and reported on landing. It is the
+// only way to know the real height and reach without playing it by hand.
 var jumpActive = false
 var jumpKind = ""
 var jumpFromX = 0.0
@@ -806,15 +845,15 @@ class ObjPlayer
     end
 
     def update()
-        // Estar en el suelo se comprueba sondeando lo que hay justo debajo, no
-        // recordando si la ultima caida choco. Con gravedad fraccionaria el
-        // choque solo ocurre en ticks alternos y el estado parpadea, y con el
-        // se pierde la mitad de las ordenes de salto.
+        // Being on the ground is checked by probing what is right below, not by
+        // remembering whether the last fall collided. With fractional gravity the
+        // collision only happens on alternate ticks and the state flickers, and with it
+        // half of the jump commands are lost.
         this.onGround = BoxHitsSolid(this.x, this.y + 1.0, PLAYER_W, PLAYER_H)
 
-        // Sin control en el aire: la velocidad horizontal solo se toca con los
-        // pies en el suelo. Es lo que obliga a elegir bien el salto antes de
-        // despegar, que es el juego entero.
+        // No air control: horizontal speed is only touched with the
+        // feet on the ground. That is what forces you to pick the right jump before
+        // taking off, which is the whole game.
         if (this.onGround) then
             this.vx = 0.0
             if (inLeft) then
@@ -866,7 +905,7 @@ class ObjPlayer
         if (this.vx == 0.0) then return end
         var nx = this.x + this.vx
         if (BoxHitsSolid(nx, this.y, PLAYER_W, PLAYER_H)) then
-            // pegarse al muro y perder el avance que quedaba
+            // stick to the wall and lose the remaining movement
             var step = 1.0
             if (this.vx < 0.0) then step = -1.0 end
             while (not BoxHitsSolid(this.x + step, this.y, PLAYER_W, PLAYER_H))
@@ -893,13 +932,13 @@ class ObjPlayer
     end
 
     def Ride(p)
-        // Ir montado en una plataforma: pegarse a su cara de arriba y
-        // acompanarla en horizontal.
+        // Riding a platform: stick to its top face and
+        // follow it horizontally.
         //
-        // Las dos comprobaciones se hacen contra el TERRENO solo, con
-        // BoxHasCell y no con BoxHitsSolid: montado en una plataforma, chocar
-        // contra ella misma dejaria al robot clavado en el sitio en cuanto la
-        // plataforma se moviese un pixel.
+        // Both checks are made against the TERRAIN only, with
+        // BoxHasCell and not BoxHitsSolid: while riding a platform, colliding
+        // with the platform itself would leave the robot stuck in place as soon as the
+        // platform moved one pixel.
         var ny = p.y - PLAYER_H
         if (not BoxHasCell(this.x, ny, PLAYER_W, PLAYER_H, CV_SOLID)) then
             this.y = ny
@@ -913,9 +952,9 @@ class ObjPlayer
         end
     end
 
-    // Fotogramas del robot: 0 parado, 1..4 el ciclo de andar, 5 en el aire.
-    // El ciclo es de CUATRO y no de dos: alternando dos poses el paso se veia
-    // como un parpadeo, no como andar.
+    // Robot frames: 0 standing, 1..4 the walk cycle, 5 in the air.
+    // The cycle has FOUR frames, not two: alternating two poses the step looked
+    // like a flicker, not like walking.
     def animate()
         if (not this.onGround) then
             this.animFrame = FRAME_JUMP
@@ -942,22 +981,22 @@ class ObjPlayer
         jumpTicks = jumpTicks + 1
         if (this.y < jumpPeak) then jumpPeak = this.y end
         if (BoxHitsSolid(this.x, this.y + 1.0, PLAYER_W, PLAYER_H)) then
-            // Solo habla en el BANCO (tecla C), que es para lo que existe la
-            // medicion. En una partida normal era una linea por salto.
+            // It only talks on the BENCH (key C), which is what the measurement
+            // exists for. In a normal game it was one line per jump.
             if (calibMode) then
                 var alto = jumpFromY - jumpPeak
                 var largo = Abs(this.x - jumpFromX)
-                println("salto ", CalibLabel(calibStep), ": altura ", alto,
-                        " px, alcance ", largo, " px, vuelo ", jumpTicks, " ticks")
+                println("jump ", CalibLabel(calibStep), ": height ", alto,
+                        " px, reach ", largo, " px, airtime ", jumpTicks, " ticks")
             end
             jumpActive = false
         end
     end
 
     def draw()
-        // El modulo Sprite ancla por el CENTRO del fotograma, no por la
-        // esquina como draw.bitmap. Sin sumar medio cuerpo el robot sale
-        // flotando medio sprite por encima del suelo.
+        // The Sprite module anchors at the CENTER of the frame, not at the
+        // corner like draw.bitmap. Without adding half the body the robot ends up
+        // floating half a sprite above the ground.
         sprPlayer.x = PLAY_X + this.x + PLAYER_W / 2
         sprPlayer.y = PLAY_Y + this.y + PLAYER_H / 2
         sprPlayer.flipX = (not this.facingRight)
@@ -967,43 +1006,43 @@ class ObjPlayer
 end
 
 // ----------------------------------------------------------------
-// Piloto automatico
+// Autopilot
 // ----------------------------------------------------------------
-// El juego se juega solo por defecto, para poder verlo funcionar sin tocar el
-// teclado. Se apaga con la tecla D.
+// The game plays itself by default, so you can watch it work without touching the
+// keyboard. It is switched off with the D key.
 //
-// No es un guion de tiempos sino un piloto reactivo, y sobre todo NO es "salta
-// cuando el muro te pare": desde pegado a la pared el salto no llega, porque
-// la primera colision horizontal le come la velocidad y sube en vertical, sin
-// avanzar lo suficiente para caer encima. Mira lo que hay DELANTE y elige el
-// salto que toca, que ademas es exactamente la decision que tiene que tomar
-// quien juegue.
+// It is not a timed script but a reactive pilot, and above all it is NOT "jump
+// when the wall stops you": from up against the wall the jump falls short, because
+// the first horizontal collision eats its speed and it goes straight up, without
+// advancing enough to land on top. It looks at what is AHEAD and picks the
+// right jump, which is also exactly the decision the person playing
+// has to make.
 const DEMO_ON = true
-const LOOK_WALL = 16            // dos celdas: cae dentro de la ventana de despegue
-const LOOK_GAP = 8              // una celda por delante del morro
-const LOOK_REACH = 56           // alcance util del salto largo, redondeado a celda
-const LOOK_CLIMB = 48           // altura util del salto alto, redondeada a celda
-// La misma distancia que LOOK_WALL, y no por casualidad: las dos preguntan
-// "?salto ya para caer encima de eso?", y el alcance del salto alto es de
-// 29,25 px. Con 32 px despegaba demasiado pronto y aterrizaba un cuarto de
-// pixel corto del borde de la plataforma, una y otra vez.
+const LOOK_WALL = 16            // two cells: falls inside the take-off window
+const LOOK_GAP = 8              // one cell ahead of the nose
+const LOOK_REACH = 56           // useful reach of the long jump, rounded to a cell
+const LOOK_CLIMB = 48           // useful height of the high jump, rounded to a cell
+// The same distance as LOOK_WALL, and not by chance: both ask
+// "do I jump now to land on top of that?", and the high jump's reach is
+// 29.25 px. With 32 px it took off too early and landed a quarter of a
+// pixel short of the platform edge, again and again.
 const LOOK_LEDGE = 16
 
 var demoMode = DEMO_ON
 
 // ----------------------------------------------------------------
-// La partida ya resuelta
+// The game, already solved
 // ----------------------------------------------------------------
-// Pasarse la torre no es un problema de reflejos sino de planificacion: en que
-// orden se cogen las piezas y por donde se sube. Eso lo resuelve
-// Tools/route.py FUERA del juego, con la misma fisica, y deja el resultado en
-// ROUTE como pares (mascara de teclas, ticks). Aqui solo se reproduce.
+// Beating the tower is not a matter of reflexes but of planning: in which
+// order the pieces are taken and which way you climb. That is solved
+// OUTSIDE the game, with the same physics, and the result is in ROUTE
+// (JaruPhantom_Route.aru) as (key mask, ticks) pairs. Here it is only replayed.
 //
-// La reproduccion es exacta porque el paso es determinista y el planificador
-// usa la misma aritmetica; no es "una IA que suele pasarselo", es la partida
-// ya jugada. Si se acaba la ruta sin ganar, toma el mando el piloto reactivo.
-// La ruta viene partida en trozos porque un literal de lista de JARU no pasa
-// de 254 elementos: con 255 la VM se cuelga al cargar y no da ningun error.
+// The replay is exact because the step is deterministic and the planner
+// uses the same arithmetic; it is not "an AI that usually beats it", it is the game
+// already played. If the route runs out without winning, the reactive pilot takes over.
+// The route comes split into chunks because a JARU list literal cannot exceed
+// 254 elements: with 255 the VM hangs on load and gives no error at all.
 const ROUTE_ON = true
 var routeChunk = 0
 var routeIdx = 0
@@ -1015,7 +1054,7 @@ func Bit(v, b)
     return ((v div b) % 2) == 1
 end
 
-// Coge el siguiente par (mascara, ticks), saltando de trozo si toca.
+// Takes the next (mask, ticks) pair, moving on to the next chunk when needed.
 func RouteNext()
     while (routeChunk < len(ROUTE))
         var seg = ROUTE[routeChunk]
@@ -1041,8 +1080,8 @@ func RouteInput()
         if (not RouteNext()) then
             if (not routeDone) then
                 routeDone = true
-                println("ruta agotada en el tick ", tickCount,
-                        " con ", leversDone, " de ", WORLD_LEVERS_TOTAL, " palancas")
+                println("route exhausted at tick ", tickCount,
+                        " with ", leversDone, " of ", WORLD_LEVERS_TOTAL, " levers")
             end
             DemoInput()
             return
@@ -1063,14 +1102,14 @@ var demoJumpCool = 0
 var demoTurnCool = 0
 var demoAltJump = false
 
-// Punto de sondeo por delante del morro, segun hacia donde mire
+// Probe point ahead of the nose, depending on which way it faces
 func AheadX(d, dist)
     if (d > 0) then return player.x + PLAYER_W - 1 + dist end
     return player.x - dist
 end
 
-// Una repisa donde el robot cabe de pie: suelo con dos celdas libres encima.
-// Es lo que distingue un sitio al que ir de un simple trozo de muro.
+// A ledge where the robot fits standing up: floor with two free cells above.
+// That is what tells a place to go to apart from a mere piece of wall.
 func StandableCell(cx, cy)
     if (CellAt(cx, cy) != CV_SOLID) then return false end
     if (CellAt(cx, cy - 1) != CV_FREE) then return false end
@@ -1078,34 +1117,34 @@ func StandableCell(cx, cy)
 end
 
 func BlockedAt(px)
-    // a la altura de la cabeza y de los pies: una repisa de una sola celda
-    // queda a la altura de la cabeza y tambien frena
+    // at head height and at foot height: a one-cell ledge
+    // sits at head height and also blocks
     return SolidAtPx(px, player.y + 1) or SolidAtPx(px, player.y + PLAYER_H - 2)
 end
 
-// Columna del muro que tiene delante con margen para despegar, o -1.
+// Column of the wall ahead, with room to take off, or -1.
 func WallColumnAhead(d)
     var px = AheadX(d, LOOK_WALL)
     if (BlockedAt(px)) then return CellOf(px) end
     return -1
 end
 
-// Ya pegado al muro, con el morro tocandolo. Aqui saltar NO sirve: la primera
-// colision horizontal del salto se come la velocidad y el robot sube en
-// vertical, cae en el mismo sitio y vuelve a empezar. Se pasaba trece segundos
-// dandose contra la primera plataforma antes de rendirse. Lo que toca es
-// retroceder para coger carrerilla.
+// Already against the wall, nose touching it. Jumping here does NOT work: the first
+// horizontal collision of the jump eats the speed and the robot goes straight
+// up, lands in the same spot and starts again. It spent thirteen seconds
+// banging against the first platform before giving up. What it has to do is
+// back off to get a run-up.
 //
-// Hace falta un sondeo pegado al morro y no solo el lejano porque las paredes
-// del borde de la habitacion caen FUERA del mapa a dos celdas de distancia, y
-// ahi CellAt devuelve libre a proposito: es lo que permite salir por un borde.
+// A probe right at the nose is needed, not only the far one, because the walls
+// at the edge of the room fall OUTSIDE the map two cells away, and
+// there CellAt returns free on purpose: that is what allows leaving through an edge.
 func WallFlush(d)
     return BlockedAt(AheadX(d, 2))
 end
 
-// Un muro solo merece un salto si hay donde caer arriba. Contra el paredon del
-// fondo de la sala no lo hay, y el piloto se quedaba dando botes en la esquina
-// hasta que el contador largo se rendia.
+// A wall is only worth a jump if there is somewhere to land on top. Against the big wall at the
+// back of the room there is not, and the autopilot kept bouncing in the corner
+// until the long counter gave up.
 func WallClimbableAt(cx)
     var feet = player.y + PLAYER_H - 1
     var up = 0
@@ -1116,13 +1155,13 @@ func WallClimbableAt(cx)
     return false
 end
 
-// Una repisa por delante y por encima, al alcance del salto alto.
+// A ledge ahead and above, within reach of the high jump.
 //
-// Sin esto el piloto no sube ni una planta: solo reaccionaba a lo que le tapa
-// el paso, y las repisas de la escalera son de una fila y le pasan por encima
-// de la cabeza, asi que para el no existian. Quien juega si las ve, que es lo
-// que separa el trabajo del piloto (ensenar la mecanica) del de
-// Tools/verify_rooms.py (demostrar que la torre tiene solucion).
+// Without this the autopilot does not climb a single floor: it only reacted to what blocks
+// its way, and the staircase ledges are one row thick and pass above its
+// head, so for it they did not exist. The player does see them, which is what
+// separates the autopilot's job (showing the mechanics) from that of the
+// solved route in ROUTE (proving that the tower can be beaten).
 func LedgeAheadUp(d)
     var here = CellOf(player.y + PLAYER_H)
     var dist = CELL
@@ -1144,15 +1183,15 @@ func GapAhead(d)
     return not SolidAtPx(px, player.y + PLAYER_H)
 end
 
-// Que el suelo se acabe no significa que haya que saltar: al borde de una
-// plataforma volada tambien se acaba, y ahi lo que toca es dejarse caer. Sin
-// esta comprobacion el piloto se tiraba del saliente con un salto largo y
-// aterrizaba de lleno en el foso de pinchos, que es justo lo que el salto
-// pretendia evitar.
+// The floor ending does not mean you have to jump: at the edge of an
+// overhanging platform it ends too, and there the right thing is to drop down. Without
+// this check the autopilot threw itself off the ledge with a long jump and
+// landed right in the spike pit, which is exactly what the jump
+// was meant to avoid.
 //
-// El sitio de aterrizaje tiene que ser PISABLE, no solo solido: si no, el muro
-// del fondo de la sala cuenta como otro lado del hueco y el piloto salta
-// contra el.
+// The landing spot has to be STANDABLE, not just solid: otherwise the wall
+// at the back of the room counts as the other side of the gap and the autopilot jumps
+// into it.
 func GapCrossable(d)
     var cy = CellOf(player.y + PLAYER_H)
     var dist = LOOK_GAP
@@ -1177,9 +1216,9 @@ func DemoInput()
     if (demoJumpCool > 0) then demoJumpCool = demoJumpCool - 1 end
     if (demoTurnCool > 0) then demoTurnCool = demoTurnCool - 1 end
 
-    // Dos contadores de atasco, y hacen falta los dos: el corto se reinicia
-    // con cada salto, asi que con uno solo el piloto se queda saltando contra
-    // la misma pared para siempre sin llegar nunca a rendirse.
+    // Two stuck counters, and both are needed: the short one resets
+    // with every jump, so with just one the autopilot keeps jumping against
+    // the same wall forever without ever giving up.
     if (moved < 0.2 and player.onGround) then
         demoStuck = demoStuck + 1
     else
@@ -1191,10 +1230,10 @@ func DemoInput()
         demoNoProgress = 0
     end
 
-    // Ojo con la forma de este bloque: un `return` sin valor SOLO se puede
-    // poner justo antes de un `end`. Si le sigue un `elsif`, el parser intenta
-    // leer ese `elsif` como el valor devuelto y suelta "no prefix parse
-    // function for elsif" en una linea que a simple vista esta bien.
+    // Watch the shape of this block: a `return` without a value can ONLY be
+    // placed right before an `end`. If an `elsif` follows it, the parser tries to
+    // read that `elsif` as the return value and throws "no prefix parse
+    // function for elsif" on a line that looks fine at first sight.
     if (player.onGround and demoJumpCool <= 0) then
         if (WallFlush(demoDir)) then
             if (demoTurnCool <= 0) then
@@ -1211,8 +1250,8 @@ func DemoInput()
                 demoJumpCool = 30
                 demoStuck = 0
             elsif (demoTurnCool <= 0) then
-                // callejon sin salida: darse la vuelta en el sitio en vez de
-                // gastar dos segundos de saltos inutiles contra el muro
+                // dead end: turn around on the spot instead of
+                // wasting two seconds of useless jumps against the wall
                 demoDir = -demoDir
                 demoTurnCool = 150
                 demoNoProgress = 0
@@ -1225,8 +1264,8 @@ func DemoInput()
             demoStuck = 0
             return
         end
-        // Nada le tapa el paso, pero hay una repisa arriba: a subir, que es a
-        // lo que ha venido el robot.
+        // Nothing blocks the way, but there is a ledge above: go up, which is
+        // what the robot came here for.
         if (LedgeAheadUp(demoDir)) then
             inHigh = true
             demoJumpCool = 30
@@ -1235,8 +1274,8 @@ func DemoInput()
         end
     end
 
-    // Atascado pese al sondeo (una esquina rara, un bicho encima): probar los
-    // dos saltos alternando, que es lo unico que queda por intentar.
+    // Stuck despite the probe (an odd corner, a critter on top): try both
+    // jumps alternately, which is the only thing left to try.
     if (demoStuck > 8 and demoJumpCool <= 0 and player.onGround) then
         if (demoAltJump) then inHigh = true else inLong = true end
         demoAltJump = not demoAltJump
@@ -1245,7 +1284,7 @@ func DemoInput()
         return
     end
 
-    // Sigue sin progresar: darse la vuelta y buscar por el otro lado.
+    // Still no progress: turn around and search the other way.
     if (demoNoProgress > 120 and demoTurnCool <= 0) then
         demoDir = -demoDir
         demoTurnCool = 150
@@ -1254,19 +1293,19 @@ func DemoInput()
 end
 
 // ----------------------------------------------------------------
-// Banco de calibracion de saltos
+// Jump calibration bench
 // ----------------------------------------------------------------
-// Lanza los cuatro saltos posibles (alto y largo, parado y corriendo) desde el
-// mismo punto y mide altura, alcance y vuelo. Sustituye el decorado por un
-// suelo plano infinito: sobre el terreno real los arcos se cortan contra las
-// plataformas y los numeros no valen. Se enciende con la tecla C.
-const CALIB_RUN = 45            // ticks de carrerilla antes de saltar
+// Launches the four possible jumps (high and long, standing and running) from the
+// same point and measures height, reach and airtime. It replaces the scenery with an
+// infinite flat floor: on the real terrain the arcs get cut off by the
+// platforms and the numbers are worthless. It is switched on with the C key.
+const CALIB_RUN = 45            // run-up ticks before jumping
 var calibStep = 0
 var calibPhase = 0
 var calibWait = 0
 var calibDone = false
 
-// Se pinta en el marcador durante el banco, asi que va en ingles como el resto
+// Drawn on the HUD during the bench, so it is in English like the rest
 func CalibLabel(s)
     if (s == 0) then return "HIGH STILL" end
     if (s == 1) then return "HIGH RUN" end
@@ -1284,7 +1323,7 @@ func CalibReset()
     player.vx = 0.0
     player.vy = 0.0
     println("")
-    println("banco de calibracion: cuatro saltos sobre suelo plano")
+    println("calibration bench: four jumps on flat ground")
 end
 
 func CalibInput()
@@ -1306,7 +1345,7 @@ func CalibInput()
             if (calibStep < 2) then inHigh = true else inLong = true end
         end
     elsif (calibPhase == 1) then
-        // sin control en el aire: no se toca nada mientras vuela
+        // no air control: nothing is touched while it flies
         if (not jumpActive) then
             calibPhase = 2
             calibWait = 0
@@ -1319,8 +1358,8 @@ func CalibInput()
             calibWait = 0
             if (calibStep > 3) then
                 calibDone = true
-                println("lo que pide la sala: foso de 40 px y escalon de 32 px")
-                println("banco terminado")
+                println("what the room needs: 40 px pit and 32 px step")
+                println("calibration bench finished")
             else
                 player.x = 40.0
                 player.y = CALIB_FLOOR_ROW * CELL - PLAYER_H
@@ -1332,19 +1371,19 @@ func CalibInput()
 end
 
 // ----------------------------------------------------------------
-// Lectura de entrada del tick
+// Reading the tick's input
 // ----------------------------------------------------------------
 var demoCool = 0
 var calibCool = 0
 var restartCool = 0
 
-// Cualquier tecla de juego saca del piloto automatico, como el modo atraccion
-// de un recreativo: quien se sienta a jugar no tiene por que saberse antes que
-// la D lo apaga. La D sigue valiendo para volver a encenderlo.
-// Las cuatro acciones de juego, por indice, para poder sondearlas y desconfiar
-// de ellas UNA A UNA. Antes el sondeo era todo o nada y en la TTGO eso habria
-// sido peor que el fallo: un solo pin al aire dejaba sin uso los tres botones
-// buenos.
+// Any game key takes it out of autopilot, like the attract mode
+// of an arcade machine: whoever sits down to play need not know beforehand that
+// D turns it off. D still works to turn it back on.
+// The four game actions, by index, so they can be probed and distrusted
+// ONE BY ONE. The probe used to be all or nothing, and on the TTGO that would have
+// been worse than the bug: a single floating pin left the three good buttons
+// useless.
 const A_LEFT = 0
 const A_RIGHT = 1
 const A_HIGH = 2
@@ -1359,7 +1398,7 @@ func RawHeld(i)
     return Held(ACTION.JUMP_LONG, ACTION.ALT_LONG)
 end
 
-// Lo mismo, pero callando las acciones en las que el sondeo no confia
+// The same, but muting the actions the probe does not trust
 func ActionHeld(i)
     if (actionOk[i] == false) then return false end
     return RawHeld(i)
@@ -1384,14 +1423,14 @@ func ReadInput()
         return
     end
 
-    // Al tocar una tecla de juego, el piloto se aparta sin decir nada: que el
-    // rotulo AUTOPILOT desaparezca del marcador ya lo cuenta, y la tecla para
-    // volver a encenderlo esta en la caratula.
+    // When a game key is touched, the autopilot steps aside silently: the
+    // AUTOPILOT label disappearing from the HUD already says so, and the key to
+    // turn it back on is on the title screen.
     //
-    // Pero hay que MANTENERLA unos ticks, no basta una lectura. En placa los
-    // botones son activos a nivel bajo y una sola lectura suelta --un pin con
-    // ruido, un rebote-- apagaba el piloto para el resto de la partida. Cinco
-    // ticks son 0,1 s: quien juega no lo nota y el ruido no llega.
+    // But it has to be HELD for a few ticks, a single reading is not enough. On the board the
+    // buttons are active low and a single stray reading --a noisy pin, a
+    // bounce-- switched off the autopilot for the rest of the game. Five
+    // ticks are 0.1 s: the player does not notice and the noise does not get through.
     if (demoMode) then
         if (AnyPlayKeyHeld()) then
             yieldHold = yieldHold + 1
@@ -1420,9 +1459,9 @@ func ReadInput()
     inLong = ActionHeld(A_LONG)
 end
 
-// Teclas de modo, por nivel y con enfriamiento en vez de por flanco: aqui no
-// importa que se repita mientras se mantiene, y asi tampoco dependen de
-// Input.justPressed.
+// Mode keys, by level and with a cooldown instead of by edge: here it does not
+// matter if they repeat while held, and that way they do not depend on
+// Input.justPressed either.
 func ReadModeKeys()
     if (not hasInput) then return end
 
@@ -1450,10 +1489,10 @@ func ReadModeKeys()
 end
 
 // ----------------------------------------------------------------
-// Habitaciones
+// Rooms
 // ----------------------------------------------------------------
-// Pantalla fija: al salir por un borde se cambia de habitacion y se aparece
-// en el opuesto. Si por ese lado no hay vecino, el jugador se queda dentro.
+// Fixed screen: leaving through an edge changes room and you appear
+// at the opposite one. If there is no neighbour on that side, the player stays inside.
 func CheckRoomChange()
     if (calibMode) then return end
 
@@ -1479,10 +1518,10 @@ func CheckRoomChange()
         var d = WORLD_LINK_U[roomIdx]
         if (d >= 0) then
             LoadRoom(d)
-            // Subiendo NO vale aparecer en el borde de abajo: ese borde es el
-            // hueco por el que se acaba de entrar, y el robot volveria a
-            // caerse por el. Cada planta declara en su mapa donde se aparece
-            // al llegar desde abajo, de pie y al lado del hueco.
+            // Going up, appearing at the bottom edge does NOT work: that edge is the
+            // gap you have just come in through, and the robot would fall
+            // back down it. Each floor declares in its map where you appear
+            // when arriving from below, standing next to the gap.
             if (WORLD_UP_X[d] >= 0) then
                 player.x = WORLD_UP_X[d]
                 player.y = WORLD_UP_Y[d]
@@ -1497,8 +1536,8 @@ func CheckRoomChange()
     elsif (player.y >= PLAY_H) then
         var d = WORLD_LINK_D[roomIdx]
         if (d >= 0) then
-            // Bajando si vale el borde opuesto: los huecos de techo y suelo
-            // estan alineados columna a columna, asi que se sigue cayendo.
+            // Going down, the opposite edge does work: the ceiling and floor gaps
+            // are aligned column by column, so you just keep falling.
             LoadRoom(d)
             player.y = 0
         else
@@ -1509,7 +1548,7 @@ func CheckRoomChange()
 end
 
 // ----------------------------------------------------------------
-// Bateria y golpes
+// Battery and hits
 // ----------------------------------------------------------------
 func Damage()
     if (hitCool > 0) then return end
@@ -1531,10 +1570,10 @@ func UpdatePlats()
 end
 
 func PlatCarry()
-    // Se comprueba DESPUES de mover las plataformas y ANTES de mover al robot:
-    // la sonda son tres pixeles alrededor de los pies, no uno. Con gravedad
-    // fraccionaria el contacto con el suelo solo se da en ticks alternos, y con
-    // un pixel de sonda el robot se bajaria solo de la plataforma cada dos ticks.
+    // Checked AFTER moving the platforms and BEFORE moving the robot:
+    // the probe is three pixels around the feet, not one. With fractional
+    // gravity, contact with the ground only happens on alternate ticks, and with
+    // a one-pixel probe the robot would slip off the platform every other tick.
     foreach (var p in plats)
         if (Overlap(player.x, player.y + PLAYER_H - 1.0, PLAYER_W, 3.0,
                     p.x, p.y, PLAT_W, PLAT_H)) then
@@ -1618,7 +1657,7 @@ func Restart()
     routeLeft = 0
     routeDone = false
 
-    // las palancas vuelven a estar sin dar, y las vidas otra vez en su sitio
+    // the levers are unflipped again, and the lives back in their place
     var r = 0
     while (r < WORLD_ROOMS)
         var lst = onAll[r]
@@ -1638,26 +1677,26 @@ func Restart()
 
     LoadRoom(0)
     player.reset()
-    // La musica se rearranca desde el principio: al morir y al ganar se para (los
-    // dos efectos se quedan el canal), asi que reiniciar tiene que volver a
-    // ponerla o la segunda partida se juega en silencio.
+    // The music restarts from the beginning: on dying and winning it stops (the
+    // two effects keep the channel), so restarting has to put it back
+    // on or the second game is played in silence.
     StartMusic()
 end
 
 // ----------------------------------------------------------------
-// Dibujo
+// Drawing
 // ----------------------------------------------------------------
-// La palanca se dibuja SIEMPRE, dada o sin dar, cambiando el fotograma. Es lo
-// que la separa de un objeto que se recoge: al volver a entrar en una sala se
-// ve de un vistazo lo que llevas hecho de ella.
+// The lever is ALWAYS drawn, flipped or not, by changing the frame. That is
+// what sets it apart from an object you pick up: when you re-enter a room you
+// see at a glance how much of it you have done.
 func DrawLevers()
     var i = 0
     var n = len(leverX)
     while (i < n)
-        // Un solo dibujo para todas: la maneta se lee igual apoyada que
-        // montada en un mueble, y los dos fotogramas ya son sus dos
-        // posiciones. Solo la colgada se voltea, para que la peana quede
-        // arriba.
+        // A single drawing for all of them: the handle reads the same standing on the floor as
+        // mounted on furniture, and the two frames are already its two
+        // positions. Only the hanging one is flipped, so that the base ends up
+        // on top.
         if (leverOn[i]) then sprLever.frame = 1 else sprLever.frame = 0 end
         sprLever.flipY = (leverDir[i] == 3)
         sprLever.x = PLAY_X + leverX[i] + leverW / 2
@@ -1682,8 +1721,8 @@ func DrawLives()
     end
 end
 
-// La puerta ancla por el centro como cualquier sprite, y ocupa el rectangulo
-// entero de celdas que marco el mapa.
+// The door anchors at the center like any sprite, and fills the whole
+// rectangle of cells the map marked.
 func DrawDoor()
     if (doorC0 < 0) then return end
     var w = (doorC1 - doorC0 + 1) * CELL
@@ -1708,8 +1747,8 @@ func DrawBar()
     draw.color = C_BLACK
     draw.rect(BAR_IN_X, BAR_IN_Y, BAR_IN_W, BAR_IN_H, true)
 
-    // El color va por posicion y no por porcentaje, y la barra se vacia de
-    // derecha a izquierda: ver rojo es estar a punto de quedarse seco.
+    // The color goes by position and not by percentage, and the bar empties from
+    // right to left: seeing red means you are about to run dry.
     var e = Clamp(battery, 0, BATTERY_MAX)
     var red = Clamp(e, 0, BAR_RED)
     var mag = Clamp(e - BAR_RED, 0, BAR_MAGENTA - BAR_RED)
@@ -1740,16 +1779,16 @@ func DrawHud()
     draw.color = C_BYELLOW
     var got = leversDone.toString()
     var all = WORLD_LEVERS_TOTAL.toString()
-    // Todo lo que se dibuja en pantalla va en INGLES; los comentarios y las
-    // trazas de consola siguen en castellano, que es la lengua del proyecto.
+    // Everything drawn on screen is in ENGLISH, and so are the console
+    // traces and the comments.
     draw.text(140, HUD_ROW1, "LEVERS " + got + "/" + all)
 
     draw.color = C_CYAN
     draw.text(8, HUD_ROW2, WORLD_NAME[roomIdx])
 
-    // A 8,4 px por caracter, el nombre de sala mas largo ("The Spike Hall", 14)
-    // ocupa hasta el pixel 126, asi que el segundo rotulo arranca en el 136. Con
-    // los nombres en castellano cabia en el 96 y al traducirlos se solapaban.
+    // At 8.4 px per character, the longest room name ("The Spike Hall", 14)
+    // reaches pixel 126, so the second label starts at 136. With
+    // the Spanish names it fit at 96, and once translated they overlapped.
     draw.color = C_BWHITE
     if (calibMode) then
         draw.text(136, HUD_ROW2, "CALIB " + CalibLabel(calibStep))
@@ -1759,21 +1798,21 @@ func DrawHud()
 end
 
 // ----------------------------------------------------------------
-// Caratula
+// Title screen
 // ----------------------------------------------------------------
-// El dibujo entero es Images/Cover.bmp (320x240, lo hace Tools/build_cover.py).
-// Aqui solo van los rotulos, porque uno parpadea y eso no se puede grabar en un
-// mapa de bits.
+// The whole picture is Images/Cover.bmp (320x240).
+// Only the labels go here, because one of them blinks and that cannot be baked into a
+// bitmap.
 func DrawTitle()
     draw.cls(C_BLACK)
     if (coverBmp != nil) then
-        // draw.bitmap es (x, y, bitmap) y no (bitmap, x, y): con el orden malo no
-        // pinta nada y no da ningun error.
+        // draw.bitmap is (x, y, bitmap) and not (bitmap, x, y): with the wrong order it
+        // draws nothing and gives no error.
         draw.bitmap(0, 0, coverBmp)
     else
-        // Sin caratula (en placa son 230 KB de mapa de bits y puede no haber RAM)
-        // la pantalla sigue funcionando con el titulo puesto a mano. Vale mas un
-        // titulo sobrio que una pantalla en negro y un juego que no arranca.
+        // Without a cover (on the board it is 230 KB of bitmap and there may be no RAM)
+        // the screen still works with the title written by hand. A plain
+        // title is better than a black screen and a game that does not start.
         draw.color = C_BWHITE
         draw.text(88, 70, "JARU PHANTOM")
         draw.color = C_CYAN
@@ -1786,11 +1825,11 @@ func DrawTitle()
     end
     draw.color = C_WHITE
     draw.text(36, 228, "O P  Z HIGH  SHIFT LONG  D AUTO")
-    Display.update()
+    steps = StepsDue(Display.update())
 end
 
-// La caratula lee el teclado DE VERDAD, no la ruta del piloto: es la unica
-// pantalla donde el piloto no manda.
+// The title screen reads the REAL keyboard, not the autopilot's route: it is the only
+// screen where the autopilot is not in charge.
 func TitleKey()
     return AnyPlayKeyHeld()
 end
@@ -1810,13 +1849,15 @@ func StartGame()
     Restart()
 end
 
-// Sondeo de los botones, solo en placa: en Windows el teclado no flota, y si
-// alguien arranca el juego con una tecla apretada no hay que castigarle por ello.
+// Button probe, only on the board: on Windows the keyboard does not float, and if
+// someone starts the game with a key held down they should not be punished for it.
 //
-// Va accion por accion. En la TTGO hay tres botones de verdad y un mapeo mal
-// puesto bastaba para dejarlos todos inservibles si el sondeo fuese global.
+// It goes action by action. On the TTGO there are three real buttons, and one badly
+// set mapping was enough to make them all useless if the probe were global.
 func ProbeInput()
-    if (platform() == HW_WIN32) then return end
+    // The gamepad does not float either: holding one of its buttons at startup
+    // must not mute that action for the whole session.
+    if (platform() == HW_WIN32 or gamepad != nil) then return end
     if (probeTicks >= INPUT_PROBE) then return end
     probeTicks = probeTicks + 1
     var i = 0
@@ -1825,14 +1866,14 @@ func ProbeInput()
         i = i + 1
     end
     if (probeTicks < INPUT_PROBE) then return end
-    // Mas de la mitad de las lecturas dicen "pulsado" antes de que empiece la
-    // partida: eso no es un boton, es un pin al aire.
+    // More than half of the readings say "pressed" before the game
+    // starts: that is not a button, it is a floating pin.
     var j = 0
     while (j < A_COUNT)
         if (probeStuck[j] * 2 > INPUT_PROBE) then
             actionOk[j] = false
-            println("accion ", j, ": pin al aire (", probeStuck[j], " de ",
-                    INPUT_PROBE, " lecturas pulsadas al arrancar); se ignora")
+            println("action ", j, ": floating pin (", probeStuck[j], " of ",
+                    INPUT_PROBE, " reads pressed at startup); ignored")
         end
         j = j + 1
     end
@@ -1840,10 +1881,10 @@ end
 
 func TitleTick()
     titleTicks = titleTicks + 1
-    // El sondeo va ANTES de mirar la tecla: si no, un pin al aire da la caratula
-    // por saltada en el primer tick y no hay ocasion de descubrirlo.
+    // The probe goes BEFORE checking the key: otherwise a floating pin counts the title screen
+    // as skipped on the first tick and there is no chance to detect it.
     ProbeInput()
-    if (probeTicks < INPUT_PROBE and platform() != HW_WIN32) then return end
+    if (probeTicks < INPUT_PROBE and platform() != HW_WIN32 and gamepad == nil) then return end
     if (TitleKey() or titleTicks >= TITLE_AUTO) then StartGame() end
 end
 
@@ -1854,7 +1895,7 @@ func DrawGame()
     end
     draw.cls(C_BLACK)
     if (calibMode) then
-        // el banco no dibuja decorado: solo la linea de suelo
+        // the bench draws no scenery: only the floor line
         draw.color = C_YELLOW
         draw.rect(0, CALIB_FLOOR_ROW * CELL, PLAY_W, 2, true)
     else
@@ -1881,11 +1922,11 @@ func DrawGame()
         draw.text(136, 88, "LOOT!")
     end
 
-    Display.update()
+    steps = StepsDue(Display.update())
 end
 
 // ----------------------------------------------------------------
-// Tick de 50 Hz
+// 50 Hz tick
 // ----------------------------------------------------------------
 func Tick()
     tickCount = tickCount + 1
@@ -1897,8 +1938,8 @@ func Tick()
 
     ReadModeKeys()
 
-    // Al acabarse la pausa se vuelve a la CARATULA, no directo a jugar: es donde
-    // suena su musica y donde se decide volver a empezar.
+    // When the pause ends you go back to the TITLE SCREEN, not straight into play: that is where
+    // its music plays and where you decide to start again.
     if (gameOver) then
         deadTicks = deadTicks - 1
         if (deadTicks <= 0) then GoTitle() end
@@ -1911,9 +1952,9 @@ func Tick()
     end
 
     ReadInput()
-    // Las plataformas se mueven antes que el robot y arrastran al que va
-    // montado: al reves el robot se moveria contra la posicion del tick pasado
-    // y se colaria medio pixel dentro de la plataforma en cada viaje.
+    // Platforms move before the robot and carry whoever is
+    // riding them: the other way round, the robot would move against last tick's position
+    // and sink half a pixel into the platform on every trip.
     if (not calibMode) then
         UpdatePlats()
         PlatCarry()
@@ -1941,6 +1982,9 @@ end
 // ================================================================
 
 SetupInput()
+// With the gamepad the S3 has controls: it reads Input like the boards with buttons.
+gamepad = GamepadStart()
+if (gamepad != nil) then hasInput = true end
 
 Display.viewWidth = SCREEN_W
 Display.viewHeight = SCREEN_H
@@ -1967,8 +2011,8 @@ droneH = sprDrone.height
 lootW = sprLoot.width
 lootH = sprLoot.height
 
-// una lista de marcas de pieza por habitacion, para que lo recogido siga
-// recogido al volver a entrar
+// one list of piece marks per room, so that what was picked up stays
+// picked up when you re-enter
 onAll = []
 takenLives = []
 var r = 0
@@ -1994,7 +2038,7 @@ end
 LoadRoom(0)
 player = ObjPlayer()
 
-// Estado del sondeo de botones, una entrada por accion de juego
+// Button probe state, one entry per game action
 var ai = 0
 while (ai < A_COUNT)
     probeStuck.append(0)
@@ -2005,26 +2049,37 @@ end
 coverBmp = Bitmap.load("Images/Cover.bmp")
 
 InitSound()
-// Se arranca en la CARATULA, con su cancion. La del juego la pone Restart()
-// cuando se pulsa una tecla (o cuando salta el arranque automatico).
+// It starts on the TITLE SCREEN, with its song. The game's song is set by Restart()
+// when a key is pressed (or when the automatic start kicks in).
 MusicTitle()
 
 if (calibMode) then CalibReset() end
 
-var lastTick = clock()
+// Fixed step: logic runs at 50 Hz and drawing at 30. Display.update() (at the end
+// of DrawGame) waits until the next 1/30 s frame is due and returns
+// how many frames are due, 1 if it fit in its time and 2 or more if it was
+// late. With more than 150 ms of delay it does not catch them up, so that a stall does not
+// trigger an avalanche of updates.
+//
+// Each frame is 5/3 of a tick, and StepsDue() splits them with an integer remainder,
+// with no accumulating rounding: it comes out as 1, 2, 2, 1, 2, 2... ticks per frame, 50
+// per second as always, and only the last of each batch is drawn. That way each
+// tick is the same as before, which is what the route requires: its waits are in
+// 50 Hz ticks.
+func StepsDue(framesDue)
+    stepsRest = stepsRest + framesDue * (1000 div TICK_MS)
+    var n = stepsRest div DRAW_FPS
+    stepsRest = stepsRest - n * DRAW_FPS
+    return n
+end
+
+Display.fps = DRAW_FPS
 
 while (true)
-    var now = clock()
-    var due = now - lastTick
-
-    // Paso fijo: tantos ticks de 50 Hz como toque, con tope para que un paron
-    // no dispare una avalancha de actualizaciones.
-    var steps = 0
-    while (due >= TICK_MS and steps < 5)
+    GamepadUpdate()
+    while (steps > 0)
         Tick()
-        lastTick = lastTick + TICK_MS
-        due = now - lastTick
-        steps = steps + 1
+        steps = steps - 1
     end
 
     DrawGame()

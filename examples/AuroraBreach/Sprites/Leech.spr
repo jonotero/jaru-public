@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "imageNodeID": 65,
+  "imageRelativePath": "Images\\ExpansionFleet.bmp",
+  "animation": {
+    "fps": 1,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 36,
+    "gridHeight": 28
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 60,
+      "width": 36,
+      "height": 28
+    }
+  ]
+}

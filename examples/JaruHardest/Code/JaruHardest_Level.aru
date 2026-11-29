@@ -1,0 +1,48 @@
+// =================================================================
+// JaruHardest - phase 1 geometry.
+//
+// It has to match Maps/Fase01_cells.gmap: if one changes, so must
+// the other.
+// =================================================================
+
+const MAP_COLS = 240
+const MAP_ROWS = 13
+
+// Cell map values.
+const CELL_EMPTY  = 0
+const CELL_SOLID  = 1
+const CELL_ONEWAY = 2
+const CELL_LAVA   = 3
+const CELL_DOOR   = 4
+
+// Creature types. The ORDER matters: it is the index into the table of
+// sprite templates that LoadGameplay builds.
+const E_OVOIDOIDE  = 0
+const E_KOPTO      = 1
+const E_HORMIGOIDE = 2
+const E_SNAKKER    = 3
+const E_VIGIA      = 4
+
+// Where Freddy lands at the start and where the base door is.
+const START_COL = 2
+const START_ROW = 9
+const DOOR_COL  = 234
+const DOOR_ROW  = 7
+
+// [type, column, row]. Sorted from left to right.
+var SPAWNS = [
+    [ E_KOPTO     ,  28,  9 ],
+    [ E_HORMIGOIDE,  44,  9 ],
+    [ E_KOPTO     ,  75,  9 ],
+    [ E_SNAKKER   ,  81,  9 ],
+    [ E_OVOIDOIDE , 102,  9 ],
+    [ E_OVOIDOIDE , 117,  9 ],
+    [ E_VIGIA     , 126,  7 ],
+    [ E_VIGIA     , 134,  7 ],
+    [ E_OVOIDOIDE , 149,  9 ],
+    [ E_KOPTO     , 169,  6 ],
+    [ E_KOPTO     , 175,  6 ],
+    [ E_HORMIGOIDE, 185,  9 ],
+    [ E_HORMIGOIDE, 197,  9 ],
+    [ E_OVOIDOIDE , 223,  9 ]
+]

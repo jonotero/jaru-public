@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 107,
+  "imageRelativePath": "Images\\Plunger.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 13,
+    "gridHeight": 29,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 1,
+    "colliderY": 1,
+    "colliderW": 11,
+    "colliderH": 27
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 13,
+      "height": 29
+    }
+  ]
+}

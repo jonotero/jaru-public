@@ -1,9 +1,7 @@
 // =================================================================
-// JaruMoves - indices del tileset.
+// JaruMoves - tileset indices.
 //
-// GENERADO POR Tools/gen_assets.py -- no editar a mano: el indice de
-// cada tile es su posicion en la lista TILES de Tools/art_tiles.py y
-// si se tocan por separado dejan de coincidir con Images/Tiles.bmp.
+// Each index is the position of the tile in Images/Tiles.bmp.
 // =================================================================
 
 const TILE_PX = 8

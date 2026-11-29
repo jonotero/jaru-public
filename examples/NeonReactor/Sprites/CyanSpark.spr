@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 113,
+  "imageRelativePath": "Images\\CyanSpark.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 25,
+    "gridHeight": 25,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 0,
+    "colliderY": 0,
+    "colliderW": 25,
+    "colliderH": 25
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 25,
+      "height": 25
+    }
+  ]
+}

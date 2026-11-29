@@ -1,0 +1,367 @@
+// FIST OF ASPHALT - original side-scrolling street brawler.
+// Movement/gravity: Scene physics. Combat: native Sprite.hits.
+// Controls (JaruCade gamepad): joystick left/right move, A punch, B jump, X kick, Start (or A) start.
+use Display,Draw,Sprite,Scene,Bitmap,GridMap,Input,Sound,Math,GC
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+enum MODE
+    TITLE,INTRO,PLAY,DYING,CLEAR,OVER,WIN
+end
+struct Fighter
+    var s=nil,box=nil,hp=100,maxHp=100,dir=1,move=0,kind=0
+    var attack=0,age=0.0,stun=0.0,invincible=0.0,walk=0.0,lastX=0.0
+    var cooldown=0.0,hitDone=false,combo=0,comboTime=0.0
+end
+var draw=Display.draw,scene=nil,templates=[],enemies=[],player=nil
+var background=nil,pavement=nil,tiles=nil,ground=nil
+var state=MODE.TITLE,stateTime=0.0,stage=1,wave=0,gate=920
+var score=0,best=0,lives=3,timer=120.0,checkpoint=65,quit=false
+var actionHold=0.0,jumpLatch=false,flash=0.0,hitX=0,hitY=0
+var defeated=0,bossDefeated=false
+var combatScale=1.0
+const INK=0x101529
+const WHITE=0xF4EDCF
+const GOLD=0xFFD177
+const TEAL=0x7BE5D8
+const RED=0xEE6173
+func Clamp(n,a,b)
+    if (n<a) then return a end
+    if (n>b) then return b end
+    return n
+end
+func Str(n) return n.toString() end
+func Tone(hz,ms)
+    if (audioReady) then Sound.tone(3,hz,ms,Sound.SQUARE,65,25) end
+end
+func MakeFighter(index,x)
+    var f=Fighter()
+    f.s=Sprite.new(templates[index])
+    f.s.frameRate=0 ConfigureBody(f.s)
+    f.s.pos=[x,208] f.lastX=x
+    f.s.bodyType=Sprite.DYNAMIC f.s.mass=1 f.s.rotates=false
+    f.s.elasticity=0 f.s.friction=.5
+    scene.addSprite(f.s)
+    f.box=Sprite.new(templates[3])
+    f.box.pivot=[0,0] f.box.collider=[0,0,1,1]
+    return f
+end
+func ConfigureBody(s)
+    if (windows) then s.pivot=[24,54] s.collider=[17,8,14,46]
+    else s.pivot=[20,44] s.collider=[14,6,12,38] end
+end
+func Initialize()
+    Display.viewWidth=320 Display.viewHeight=240
+    Display.open(320,240) Display.mode(2)
+    Display.autoClear=false Display.showBG=false draw.font(0)
+    SetupHardware()
+    var suffix=""
+    if (not windows) then suffix="Compact" combatScale=.82 end
+    foreach (var n in ["Hero","Thug","Boss"])
+        templates.append(Sprite.load("Sprites/"+n+suffix+".spr"))
+    end
+    templates.append(Sprite.load("Sprites/Invisible.spr"))
+    if (windows) then background=Bitmap.load("Images/Street.bmp")
+    else background=Bitmap.load("Images/StreetCompact.bmp") end
+    tiles=Bitmap.load("Images/Pavement.bmp")
+    pavement=GridMap.load("Maps/Street_tiles.gmap") pavement.tileset=tiles
+    scene=Scene.new() scene.physics=true scene.gravity=650
+    scene.stepRate=60 scene.iters=4
+    scene.setBounds(0,0,640,0) scene.cameraMode([Scene.CLAMP,Scene.CLAMP])
+    ground=Sprite.new(templates[3])
+    ground.pivot=[0,0] ground.pos=[-100,208] ground.collider=[0,0,1220,40]
+    ground.bodyType=Sprite.STATIC ground.friction=.65 scene.addSprite(ground)
+    player=MakeFighter(0,65)
+    for (var i=0;i<4;i++)
+        var e=MakeFighter(1,230+i*60) e.s.active=false enemies.append(e)
+    end
+    if (audioReady and Sound.loadMusic("Music/Asfalto.jmu")) then Sound.playMusic(true) end
+end
+func Living()
+    var n=0
+    foreach (var e in enemies) if (e.s.active and e.hp>0) then n++ end end
+    return n
+end
+func ResetFighter(f,x)
+    f.s.active=true f.s.pos=[x,208] f.s.velocity=[0,0]
+    f.hp=f.maxHp f.attack=0 f.age=0 f.stun=0 f.move=0
+    f.invincible=0 f.combo=0 f.comboTime=0 f.walk=0 f.lastX=x f.s.frame=0
+end
+func BeginStage()
+    foreach (var e in enemies) e.s.active=false end
+    wave=0 gate=920 timer=120 checkpoint=65 bossDefeated=false
+    player.maxHp=100 ResetFighter(player,65) player.dir=1
+    scene.setCamera(0,0) state=MODE.INTRO stateTime=0
+end
+func NewGame()
+    stage=1 score=0 lives=3 defeated=0 actionHold=0 jumpLatch=false BeginStage()
+end
+func SpawnWave(number)
+    wave=number checkpoint=int(player.s.x) gate=Clamp(checkpoint+175,0,910)
+    var n=1+stage
+    if (number==4) then n=1 end
+    for (var i=0;i<n;i++)
+        var e=enemies[i]
+        e.kind=i%2
+        var template=templates[1]
+        e.maxHp=34+stage*6
+        if (number==4) then e.kind=2 template=templates[2] e.maxHp=100+stage*30 end
+        // Replace graphics with a shared template, bounded to the four slots.
+        scene.removeSprite(e.s)
+        e.s=Sprite.new(template) e.s.frameRate=0 ConfigureBody(e.s)
+        e.s.bodyType=Sprite.DYNAMIC
+        e.s.rotates=false e.s.mass=1 e.s.friction=.5 e.s.elasticity=0
+        scene.addSprite(e.s)
+        var x=Clamp(player.s.x+105+i*38,20,908)
+        if (i==1) then x=Clamp(player.s.x-85,20,908) end
+        ResetFighter(e,x) e.dir=-1 e.cooldown=.7+i*.25
+    end
+    Tone(220,100)
+end
+func Attack(f,kind)
+    if (f.hp<=0 or f.attack!=0 or f.stun>0) then return false end
+    f.attack=kind f.age=0 f.hitDone=false
+    if (f.comboTime>0) then f.combo=Clamp(f.combo+1,1,3) else f.combo=1 end
+    f.comboTime=.85
+    return true
+end
+func ResolveStrike(a,b)
+    if (a.attack==0 or a.hitDone or b.hp<=0 or not b.s.active or b.invincible>0) then return end
+    var start=.09,finish=.20,width=22,height=15,y=a.s.y-42,reach=8
+    if (a.attack==2) then start=.16 finish=.32 width=30 height=18 y=a.s.y-32 end
+    width=int(width*combatScale) height=int(height*combatScale) reach=int(reach*combatScale)
+    y=a.s.y-42*combatScale
+    if (a.attack==2) then y=a.s.y-32*combatScale end
+    if (a.age<start or a.age>finish) then return end
+    var x=a.s.x+reach
+    if (a.dir<0) then x=a.s.x-reach-width end
+    a.box.pos=[x,y] a.box.collider=[0,0,width,height]
+    if (a.box.hits(b.s)==nil) then return end
+    a.hitDone=true
+    var damage=10+a.combo*2
+    if (a.attack==2) then damage=20 end
+    if (a.kind==2) then damage+=6 end
+    b.hp=Clamp(b.hp-damage,0,b.maxHp) b.stun=.28 b.attack=0
+    if (b==player) then b.invincible=.72 end
+    b.s.applyImpulse(a.dir*90,-35)
+    flash=.12 hitX=int(b.s.x) hitY=int(b.s.y-32) Tone(680,45)
+    if (a==player) then
+        score+=damage*10
+        if (b.hp<=0) then
+            score+=200+stage*50 defeated++ b.s.active=false
+            if (b.kind==2) then bossDefeated=true score+=1000 end
+        end
+        if (score>best) then best=score end
+    end
+end
+func UpdateFighter(f,dt,speed)
+    if (not f.s.active) then return end
+    f.stun=Clamp(f.stun-dt,0,10) f.invincible=Clamp(f.invincible-dt,0,10)
+    f.cooldown-=dt f.comboTime-=dt
+    if (f.attack!=0) then
+        f.age+=dt
+        var duration=.30
+        if (f.attack==2) then duration=.46 end
+        if (f.age>=duration) then f.attack=0 end
+    end
+    var v=f.s.velocity
+    if (f.stun<=0) then
+        var vx=0
+        if (state==MODE.PLAY and f.attack==0) then vx=f.move*speed end
+        f.s.velocity=[vx,v[1]]
+    end
+    var moved=Math.abs(f.s.x-f.lastX) f.lastX=f.s.x
+    f.s.frame=0
+    if (f.stun>0) then f.s.frame=0
+    elsif (f.attack==1 and f.age>=.09 and f.age<=.20) then f.s.frame=4
+    elsif (f.attack==2 and f.age>=.16 and f.age<=.32) then f.s.frame=5
+    elsif (not f.s.onGround()) then f.s.frame=2
+    elsif (f.move!=0 and moved>.05) then
+        f.walk+=moved/7.0
+        var phase=int(f.walk)%4
+        f.s.frame=1
+        if (phase==1 or phase==3) then f.s.frame=2 end
+        if (phase==2) then f.s.frame=3 end
+    else f.walk=0 end
+    f.s.flipX=f.dir<0
+end
+func AiTick(e,dt)
+    e.move=0
+    if (not e.s.active or e.hp<=0 or state!=MODE.PLAY) then return end
+    e.dir=1
+    if (player.s.x<e.s.x) then e.dir=-1 end
+    var distance=Math.abs(player.s.x-e.s.x)
+    if (e.stun>0 or e.attack!=0) then return end
+    var range=32
+    if (e.kind==2) then range=40 end
+    range*=combatScale
+    if (distance>range) then e.move=e.dir
+    elsif (distance<20) then e.move=-e.dir end
+    if (distance<=range+3 and e.cooldown<=0 and Math.abs(player.s.y-e.s.y)<24) then
+        var kind=1
+        if (e.kind==2 or random(0,9)<3) then kind=2 end
+        Attack(e,kind) e.cooldown=.85+random(0,6)*.14
+        if (e.kind==1) then e.cooldown+=.3 end
+    end
+end
+func Tick(dt)
+    stateTime+=dt flash=Clamp(flash-dt,0,1)
+    if (state==MODE.INTRO and stateTime>1.6) then state=MODE.PLAY stateTime=0 end
+    if (state==MODE.DYING) then
+        if (stateTime>1.3) then
+            if (lives<=0) then state=MODE.OVER
+            else ResetFighter(player,checkpoint) player.invincible=2 state=MODE.PLAY end
+            stateTime=0
+        end
+    end
+    if (state==MODE.CLEAR and stateTime>2) then
+        if (stage==3) then state=MODE.WIN stateTime=0
+        else stage++ BeginStage() end
+    end
+    if (state==MODE.PLAY) then
+        timer-=dt
+        if (Living()==0) then
+            gate=920
+            if (wave==0 and player.s.x>115) then SpawnWave(1)
+            elsif (wave==1 and player.s.x>330) then SpawnWave(2)
+            elsif (wave==2 and player.s.x>565) then SpawnWave(3)
+            elsif (wave==3 and player.s.x>770) then SpawnWave(4) end
+        end
+        foreach (var e in enemies)
+            AiTick(e,dt)
+            var speed=46+stage*4
+            if (e.kind==1) then speed=74 end
+            UpdateFighter(e,dt,speed)
+        end
+    else
+        foreach (var e in enemies) e.move=0 UpdateFighter(e,dt,0) end
+    end
+    UpdateFighter(player,dt,100)
+    scene.update()
+    player.s.x=Clamp(player.s.x,16,gate)
+    foreach (var e in enemies)
+        if (e.s.active) then e.s.x=Clamp(e.s.x,16,912) end
+    end
+    scene.setCamera(Clamp(player.s.x-115,0,640),0)
+    if (state==MODE.PLAY) then
+        foreach (var e in enemies)
+            ResolveStrike(player,e) ResolveStrike(e,player)
+        end
+        if (player.hp<=0) then
+            lives-- state=MODE.DYING stateTime=0 player.move=0 player.attack=0 Tone(110,170)
+        elsif (timer<=0) then lives=0 state=MODE.OVER stateTime=0
+        elsif (bossDefeated and player.s.x>870) then
+            state=MODE.CLEAR stateTime=0 score+=int(timer)*10
+            if (score>best) then best=score end
+            Tone(880,200)
+        end
+    end
+end
+func HandleInput(dt)
+    GamepadUpdate() Input.update()
+    if (windows and Input.justPressed(KEY.QUIT)) then quit=true end
+    var start=Input.justPressed(KEY.ACTION)
+    if ((windows or gamepad!=nil) and Input.justPressed(KEY.START)) then start=true end
+    if (gamepad!=nil and Input.justPressed(KEY.PUNCH)) then start=true end
+    if ((state==MODE.TITLE or state==MODE.OVER or state==MODE.WIN) and start) then NewGame() return end
+    player.move=0
+    if (state!=MODE.PLAY) then return end
+    var left=Input.pressed(KEY.LEFT),right=Input.pressed(KEY.RIGHT)
+    if (left and not right) then player.move=-1 player.dir=-1 end
+    if (right and not left) then player.move=1 player.dir=1 end
+    var jump=left and right
+    if ((windows or gamepad!=nil) and Input.pressed(KEY.JUMP)) then jump=true end
+    if (jump and not jumpLatch and player.s.onGround()) then player.s.applyImpulse(0,-280) Tone(430,30) end
+    jumpLatch=jump
+    if ((windows or gamepad!=nil) and Input.pressed(KEY.PUNCH)) then Attack(player,1) end
+    if ((windows or gamepad!=nil) and Input.pressed(KEY.KICK)) then Attack(player,2) end
+    if (Input.pressed(KEY.ACTION)) then actionHold+=dt end
+    if (Input.released(KEY.ACTION)) then
+        if (actionHold>.24) then Attack(player,2) else Attack(player,1) end
+        actionHold=0
+    end
+end
+func Label(x,y,t,color) draw.text(x,y,t,color) end
+func Panel(x,y,w,h)
+    draw.color=INK draw.rect(x,y,w,h,true)
+    draw.color=GOLD draw.rect(x,y,w,h,false)
+end
+func Render()
+    draw.color=INK draw.rect(0,0,320,240,true)
+    var cam=scene.getCamera()
+    var bw=320
+    if (not windows) then bw=160 end
+    var bx=0-int(cam[0]*.35)%bw
+    draw.bitmap(bx,32,background) draw.bitmap(bx+bw,32,background)
+    if (not windows) then draw.bitmap(bx+bw*2,32,background) end
+    pavement.x=0-int(cam[0]) pavement.y=192 draw.tilemap(pavement)
+    // Repeated scenery is a map; active bodies belong to the native scene.
+    draw.scene(scene)
+    if (flash>0) then
+        var x=hitX-int(cam[0])
+        draw.color=GOLD draw.line(x-8,hitY,x+8,hitY) draw.line(x,hitY-8,x,hitY+8)
+        draw.color=WHITE draw.circle(x,hitY,4,false)
+    end
+    draw.color=INK draw.rect(0,0,320,32,true) draw.rect(0,228,320,12,true)
+    Label(6,4,"AXEL",WHITE)
+    draw.color=RED draw.rect(45,5,90,7,true)
+    draw.color=TEAL draw.rect(45,5,int(player.hp*.9),7,true)
+    Label(148,4,"LIVES "+Str(lives),GOLD) Label(247,4,"T "+Str(int(Clamp(timer,0,120))),WHITE)
+    Label(6,19,"PTS "+Str(score),GOLD) Label(155,19,"BEST "+Str(best),TEAL)
+    var zone="MOON QUARTER"
+    if (stage==2) then zone="COPPER AVENUE" end
+    if (stage==3) then zone="IRON DISTRICT" end
+    Label(6,230,Str(stage)+" / "+zone,WHITE)
+    if (state==MODE.PLAY) then
+        if (Living()>0) then
+            Label(235,230,"FIGHT!",RED)
+            if (wave==4) then
+                var boss=enemies[0]
+                draw.color=INK draw.rect(50,38,220,15,true)
+                draw.color=RED draw.rect(54,47,int(212*boss.hp/boss.maxHp),3,true)
+                Label(106,39,"BOSS: THE BULL",GOLD)
+            end
+        else Label(262,230,"GO >>",TEAL) end
+        if (player.combo>=2 and player.comboTime>0) then Label(12,41,Str(player.combo)+" HIT",GOLD) end
+    end
+    if (state==MODE.TITLE) then
+        Panel(34,48,252,117)
+        Label(78,61,"FIST OF ASPHALT",GOLD)
+        Label(73,82,"THE STREET AWAITS",TEAL)
+        Label(52,104,"3 ZONES / 3 LIVES / 3 BOSSES",WHITE)
+        if (windows) then
+            Label(87,143,"PRESS ENTER TO PLAY",RED)
+            Label(54,177,"ARROW KEYS: MOVE   UP: JUMP",WHITE)
+            Label(90,191,"Z: PUNCH   X: KICK",GOLD)
+        else
+            Label(80,143,"PRESS ACTION TO PLAY",RED)
+            Label(67,177,"LEFT / RIGHT: MOVE AND JUMP",WHITE)
+            Label(61,191,"TAP / HOLD ACTION: STRIKE",GOLD)
+        end
+    elsif (state==MODE.INTRO) then
+        Panel(64,83,192,51) Label(111,93,"ZONE "+Str(stage),GOLD)
+        Label(82,114,zone,WHITE)
+    elsif (state==MODE.DYING) then
+        Panel(83,87,154,43) Label(105,99,"GET BACK UP!",RED)
+    elsif (state==MODE.CLEAR) then
+        Panel(61,80,198,57) Label(89,93,"STREET CLEARED",TEAL)
+        Label(91,116,"BONUS "+Str(int(timer)*10),GOLD)
+    elsif (state==MODE.OVER or state==MODE.WIN) then
+        Panel(47,65,226,91)
+        if (state==MODE.WIN) then Label(70,79,"THE STREETS ARE FREE",TEAL)
+        else Label(108,79,"GAME OVER",RED) end
+        Label(95,104,"SCORE "+Str(score),GOLD)
+        if (windows) then Label(81,133,"ENTER: PLAY AGAIN",WHITE)
+        else Label(74,133,"ACTION: PLAY AGAIN",WHITE) end
+    end
+end
+
+Initialize()
+// The VM keeps the pace: Display.update() waits until the next 1/30 s frame is
+// due, and Display.dt is the length of the previous frame, in microseconds.
+Display.fps=30
+while (not quit)
+    var dt=Clamp(Display.dt,.001,.05)
+    HandleInput(dt) Tick(dt) Render() Display.update()
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

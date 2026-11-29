@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "imageNodeID": 11,
+  "imageRelativePath": "Images\\Fleet.bmp",
+  "animation": {
+    "fps": 10,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 32,
+    "gridHeight": 32
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 402,
+      "width": 32,
+      "height": 32
+    },
+    {
+      "x": 34,
+      "y": 402,
+      "width": 32,
+      "height": 32
+    },
+    {
+      "x": 68,
+      "y": 402,
+      "width": 32,
+      "height": 32
+    }
+  ]
+}

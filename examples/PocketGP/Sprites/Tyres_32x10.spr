@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "imageNodeID": 106,
+  "imageRelativePath": "Images\\Tyres_32x10.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 32,
+    "gridHeight": 10,
+    "colliderType": 1,
+    "colliderX": 6,
+    "colliderY": 1,
+    "colliderW": 20,
+    "colliderH": 8
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 32,
+      "height": 10
+    }
+  ]
+}

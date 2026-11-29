@@ -1,0 +1,6 @@
+use Sound
+Sound.init()
+Sound.envelope(0, 10, 40, 100, 80)
+Sound.tone(0, 440, 255, Sound.PULSE, 500)   // 5th arg = 500ms duration -> automatic gate-off -> release
+for (var a=0;a<8000000;a++) end             // keep the program alive while it plays
+

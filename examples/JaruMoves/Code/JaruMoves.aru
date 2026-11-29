@@ -1,41 +1,45 @@
 // =================================================================
-// JaruMoves - homenaje a Army Moves (Dinamic, 1986) en su version
-//             de Amiga: cuatro fases encadenadas, panel inferior y
-//             mucho color de fondo.
-// Creado : 2026-08-07
-// Autor  : Jon Otero (con Claude)
+// JaruMoves - a tribute to Army Moves (Dinamic, 1986) in its Amiga
+//             version: four chained phases, a bottom panel and
+//             plenty of background color.
+// Created: 2026-08-07
+// Author : Jon Otero (with Claude)
 // Version: 1.0.0
 //
-// Fases:
-//   1  EL PUENTE   jeep sobre el puente, saltando los huecos
-//   2  HELICOPTERO vuelo rasante sobre la selva
-//   3  EL RIO      el buzo cruza a nado entre minas
-//   4  LA JUNGLA   a pie hasta el cuartel enemigo
+// Phases:
+//   1  THE BRIDGE  jeep on the bridge, jumping over the gaps
+//   2  HELICOPTER  low-level flight over the jungle
+//   3  THE RIVER   the diver swims across between mines
+//   4  THE JUNGLE  on foot to the enemy headquarters
 //
-// Controles (Windows): FLECHAS mover, Z disparar, X saltar,
-//                      D demo on/off, N saltar de fase, R reiniciar
-// ESP32 (generico)   : GPIO 39 arriba, 38 abajo, 37 disparo,
-//                      36 salto, 35 avanzar
-// Placas sin botones : modo demo permanente
+// Controls (Windows): ARROWS move, Z fire, X jump,
+//                     D demo on/off, N skip phase, R restart
+// ESP32 (generic)   : GPIO 39 up, 38 down, 37 fire,
+//                     36 jump, 35 advance
+// Controls (JaruCade gamepad): joystick move, A fire, B jump,
+//                     Start take control / back to demo (D),
+//                     Select restart (R)
+// Buttonless boards : permanent demo mode
 //
-// El juego ARRANCA EN MODO DEMO y se juega solo. En Windows se toma
-// el control con D.
+// The game STARTS IN DEMO MODE and plays itself. On Windows you take
+// control with D.
 //
-// Personajes y vehiculos son sprites, el escenario es un tilemap sobre
-// GridMap, y quedan en primitivas los disparos, las explosiones y el
-// panel. Todo el arte lo genera Tools/gen_assets.py y la musica
-// Tools/build_music.py; no hay ningun fichero pintado a mano.
+// Characters and vehicles are sprites, the scenery is a tilemap on a
+// GridMap, and the shots, explosions and panel remain primitives.
 //
-// El audio de la placa lo configura el firmware desde el perfil del
-// dispositivo: aqui no se arranca ningun codec (ver InitSound).
+// The board's audio is configured by the firmware from the device
+// profile: no codec is started here (see InitSound).
 // =================================================================
 
 use Display, Input, Sound, Math, Sprite, Bitmap, GridMap
+use I2C
 
 var draw = Display.draw
 
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
 import "JaruMoves_Tiles.aru"
 import "JaruMoves_Phases.aru"
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"
 
 enum ACTION
     LEFT, RIGHT, UP, DOWN, FIRE, JUMP, DEMO, SKIP, RESTART
@@ -46,24 +50,37 @@ enum GS
 end
 
 // ----------------------------------------------------------------
-// Ajustes
+// Settings
 // ----------------------------------------------------------------
 const SCREEN_W = 320
 const SCREEN_H = 240
-const FRAME_PAUSE_WIN32 = 16
 
-// El juego se autojuega desde el primer fotograma; en Windows la
-// tecla D devuelve el mando al jugador.
+// The game pace, on ALL platforms: RITMO_FPS logic steps per
+// second. The VM keeps it with Display.fps: Display.update() waits
+// until the next step is due and returns how many are due; if a frame
+// comes in late, the main loop runs the missing steps without drawing.
+// Previously only Windows was throttled, with a pause(16) (50-57 fps in play,
+// depending on the phase, ~40 on the title) and boards ran flat out, with speedScale.
+const RITMO_FPS = 30
+
+// Pace the base values are tuned for: Windows during play. It has a
+// decimal point on purpose: in JARU dividing two integers gives single
+// precision (50 / 30 gives 1.6666666269...); with 50.0 it is double.
+const RITMO_BASE = 50.0
+
+// The game plays itself from the first frame; on Windows the
+// D key gives control back to the player.
 const START_IN_DEMO = true
 
 const START_LIVES = 3
 const MAX_ENERGY = 4
 
-// Valores base, medidos a ~40 FPS en Windows. SetupSpeed() los
-// reescala en las placas para que el juego dure lo mismo en
-// segundos. Las velocidades van por k y la gravedad por k*k: asi la
-// PARABOLA del salto es la misma en el mundo aunque haya menos
-// fotogramas para recorrerla.
+// Base values, per logic step at RITMO_BASE steps per second. All
+// platforms run RITMO_FPS steps per second and SetupSpeed() rescales
+// them by k = RITMO_BASE / RITMO_FPS so the game runs at the same
+// speed. Speeds scale by k and gravity by k*k: that way the jump
+// PARABOLA is the same in the world even though there are fewer
+// frames to cover it.
 const SCROLL_BRIDGE = 1.70
 const SCROLL_HELI   = 1.95
 const SCROLL_RIVER  = 1.05
@@ -81,11 +98,11 @@ const BOMB_V   = 1.60
 const FOE_SLOW = 0.55
 const FOE_FAST = 3.10
 
-// Temporizadores en fotogramas (valores de Windows)
-// Enfriamiento entre disparos. Corto a proposito: lo que hace que una
-// rafaga se LEA como rafaga es que los tiros vayan juntos y el silencio de
-// despues sea largo. Con 10 fotogramas entre tiros y 14-26 de pausa, los
-// dos intervalos se parecian y salia un chorro irregular en vez de grupos.
+// Timers in frames at RITMO_BASE (rescaled by SetupSpeed)
+// Cooldown between shots. Short on purpose: what makes a burst
+// READ as a burst is that the shots come close together and the silence
+// after it is long. With 10 frames between shots and 14-26 of pause, the
+// two intervals looked alike and you got an irregular stream instead of groups.
 const FIRE_COOL   = 7
 const INVULN      = 90
 const DEAD_FRAMES = 60
@@ -93,22 +110,22 @@ const CLEAR_FRAMES = 150
 const TITLE_FRAMES = 260
 const OVER_FRAMES  = 200
 
-// Topes de entidades: mantienen estable el tiempo de cuadro del ESP32
+// Entity caps: they keep the ESP32 frame time steady
 const MAX_FOES   = 14
 const MAX_PSHOTS = 12
 const MAX_ESHOTS = 18
 const MAX_BLASTS = 10
 const MAX_PICKS  = 4
 
-// Camara de la fase a pie: el heroe empuja el scroll desde esta X
+// On-foot phase camera: the hero pushes the scroll from this X
 const CAM_PUSH = 132
 
-// Pixeles que sube una burbuja por fotograma. Es lo unico que hay que
-// tocar para cambiarles el ritmo: la trayectoria (cuanto se van quedando
-// atras segun suben) no depende de esto y no se deforma al bajarlo.
+// Pixels a bubble rises per frame. It is the only thing you need to
+// touch to change their pace: the path (how far they drift
+// back as they rise) does not depend on it and is not distorted by lowering it.
 const BUBBLE_RISE = 0.6
 
-// Valores efectivos (los fija SetupSpeed)
+// Effective values (set by SetupSpeed)
 var speedScale = 1.0
 var gravity = GRAVITY
 var jumpV = JUMP_V
@@ -132,7 +149,7 @@ var titleFrames = TITLE_FRAMES
 var overFrames = OVER_FRAMES
 
 // ----------------------------------------------------------------
-// Colores
+// Colors
 // ----------------------------------------------------------------
 const COL_PANEL     = 0x101410
 const COL_PANEL_HI  = 0x384038
@@ -144,30 +161,29 @@ const COL_ESHOT     = 0xFF7050
 const COL_FLAME     = 0xFFB030
 const COL_SMOKE     = 0x808080
 
-// Musica: una pieza por fase. Los .jmu los compone Tools/build_music.py y
-// los deja en Build/Flash/Music; el .jms de al lado es la fuente para el
-// editor del IDE, que produce el mismo binario en su Build.
+// Music: one piece per phase. The .jms files in Music/ are the source for the
+// IDE editor, and the IDE Build compiles them to .jmu in Build/Flash/Music.
 const MUSIC_BRIDGE = "Music/Bridge.jmu"
 const MUSIC_AIR    = "Music/Air.jmu"
 const MUSIC_RIVER  = "Music/River.jmu"
 const MUSIC_JUNGLE = "Music/Jungle.jmu"
 
-// Fanfarrias, que suenan una sola vez: la corta al superar cada fase y la
-// larga al terminar el juego.
+// Fanfares, played only once: the short one after clearing each phase and
+// the long one at the end of the game.
 const MUSIC_CLEAR = "Music/Clear.jmu"
 const MUSIC_WIN   = "Music/Victory.jmu"
 
-// En la placa la salida va por I2S directo y no hay ganancia de codec
-// detras que levante el nivel, asi que el maestro tiene que ir alto. Son
-// los mismos valores que usan JaruQuest (190) y JaruBunny (200).
+// On the board the output goes straight to I2S and there is no codec gain
+// behind it to raise the level, so the master has to be high. These are
+// the same values used by JaruQuest (190) and JaruBunny (200).
 const MASTER_VOL_WIN32 = 110
 const MASTER_VOL_ESP = 190
 
-// Por debajo de los efectos, para que los disparos y las explosiones sigan
-// abriendose paso por encima del tema.
+// Below the effects, so that shots and explosions still
+// cut through over the theme.
 const MUSIC_VOL = 110
 
-// Canales y prioridad de sonido
+// Sound channels and priority
 const SND_PRI = 30
 const CH_HERO = 0
 const CH_FOE = 1
@@ -178,7 +194,7 @@ var musicOk = false
 var musicNow = ""
 
 // ----------------------------------------------------------------
-// Estado global
+// Global state
 // ----------------------------------------------------------------
 var hasInput = true
 var demoMode = START_IN_DEMO
@@ -195,11 +211,11 @@ var waveIdx = 0
 var dropIdx = 0
 var shakeTimer = 0
 
-// ---------------- Arte ----------------
-// Los sprites son PLANTILLAS COMPARTIDAS: todos los helicopteros enemigos
-// dibujan el mismo objeto movido de sitio. La animacion no se acelera por
-// ello porque el avance de fotograma va por reloj (_REF_CLOCK contra
-// lastAnimationUpdate en MSprite.cpp), no por llamada a draw.sprite.
+// ---------------- Art ----------------
+// Sprites are SHARED TEMPLATES: all the enemy helicopters
+// draw the same object moved around. That does not speed up the
+// animation, because frame advance is clock-driven (_REF_CLOCK against
+// lastAnimationUpdate in MSprite.cpp), not per draw.sprite call.
 var tileset = nil
 var grid = nil
 var artOk = false
@@ -219,22 +235,22 @@ var sprFoeMortar = nil
 var sprPickMedal = nil
 var sprPickAmmo = nil
 
-// Vigilante de atasco: la fase a pie la mueve el propio heroe, asi que
-// si el piloto se queda plantado (por ejemplo encima de un tronco,
-// disparando por encima de la cabeza del enemigo) la demo no avanza
-// nunca. Pasado un par de segundos sin progresar, tira hacia adelante.
+// Stall watchdog: the on-foot phase is moved by the hero himself, so
+// if the pilot stands still (for example on top of a log,
+// shooting over the enemy's head) the demo never moves
+// on. After a couple of seconds without progress, it pushes forward.
 var stallX = 0.0
 var stallFrames = 0
 
-// Disciplina de fuego del piloto automatico. Sin esto el gatillo se queda
-// pegado y se nota a la legua que no hay nadie a los mandos: se dispara
-// solo con blanco en la linea de tiro, tras un instante de reaccion, y en
-// rafagas cortas separadas por una pausa.
-var shotCount = 0       // disparos que han salido de verdad (los cuenta HeroFire)
-var aimTimer = 0        // fotogramas seguidos con blanco a tiro
-var burstLen = 0        // disparos de la rafaga en curso, 0 = no hay
-var burstAt = 0         // shotCount cuando arranco la rafaga
-var burstRest = 0       // fotogramas de pausa entre rafagas
+// Autopilot fire discipline. Without this the trigger stays
+// stuck and it is obvious a mile away that nobody is at the controls: it fires
+// only with a target in the line of fire, after a short reaction delay, and in
+// short bursts separated by a pause.
+var shotCount = 0       // shots actually fired (counted by HeroFire)
+var aimTimer = 0        // consecutive frames with a target in range
+var burstLen = 0        // shots in the current burst, 0 = none
+var burstAt = 0         // shotCount when the burst started
+var burstRest = 0       // pause frames between bursts
 
 
 var hero = nil
@@ -244,10 +260,10 @@ var eShots = []
 var blasts = []
 var picks = []
 
-// Entrada virtual del fotograma: la rellena el jugador o el piloto
-// automatico, y de ahi para abajo el juego no sabe cual de los dos
-// fue. Los flancos se calculan a mano porque Input.justPressed
-// pierde el flanco si se consulta Input mas de una vez por cuadro.
+// Virtual input for the frame: filled in by the player or the
+// autopilot, and from there on the game does not know which of the two
+// it was. Edges are computed by hand because Input.justPressed
+// loses the edge if Input is queried more than once per frame.
 var inLeft = false
 var inRight = false
 var inUp = false
@@ -274,7 +290,7 @@ func Sign(v)
 end
 
 // ================================================================
-// Arranque del sistema
+// System startup
 // ================================================================
 
 func SetupInput()
@@ -302,24 +318,56 @@ func SetupInput()
         return
     end
 
-    // Placas sin botones cableados: demo permanente. Ojo, los GPIO
-    // 34-39 del ESP32 no llevan pull-up interno y sin boton flotan,
-    // asi que aqui ni se mapean.
+    // Boards without wired buttons: permanent demo. Careful: ESP32 GPIO
+    // 34-39 have no internal pull-up and float without a button,
+    // so they are not even mapped here.
     hasInput = false
     demoMode = true
 end
 
-func SetupSpeed()
-    var pf = platform()
-    if (pf == HW_ESP32 or pf == HW_ESP32S3) then
-        speedScale = 1.9        // ~21 FPS frente a los ~40 de Windows
-    elsif (pf == HW_ESP32P4) then
-        speedScale = 1.35
-    end
+// --- JaruCade gamepad ----------------------------------------------------------
+// The JaruCade (Waveshare ESP32-S3 2.8) has no buttons: its controls are the
+// Adafruit Mini I2C Gamepad on I2C port 0 (SDA 11, SCL 10). GamepadStart opens it
+// there and binds it to the game's actions; on any other board, or with no gamepad
+// plugged in, it returns nil and the game keeps its keys, GPIO buttons or demo.
+// Called once, AFTER SetupInput (Input.map clears what the gamepad pushed).
+var gamepad = nil
 
+func GamepadStart()
+    if (platform() != HW_ESP32S3) then return nil end
+    I2C.init(0, 11, 10, 400000)
+    var gp = SeesawGamepad(0)
+    if (not gp.beginChecked()) then
+        println("Gamepad not found, error ", gp.getLastError())
+        return nil
+    end
+    gp.bindAxes(ACTION.LEFT, ACTION.RIGHT, ACTION.UP, ACTION.DOWN, 200)
+    gp.bind(ACTION.FIRE, gp.BTN_A)
+    gp.bind(ACTION.JUMP, gp.BTN_B)
+    gp.bind(ACTION.DEMO, gp.BTN_START)       // D: take control / back to the demo
+    gp.bind(ACTION.RESTART, gp.BTN_SELECT)   // R: back to the title
+    println("Gamepad ready")
+    return gp
+end
+
+// Once per frame, before reading Input.
+func GamepadUpdate()
+    if (gamepad != nil) then gamepad.update() end
+end
+
+func SetupSpeed()
+    // The same on all platforms: with Display.fps they all run
+    // RITMO_FPS steps per second (before, it was only scaled on the boards:
+    // 1.9 on ESP32/S3 and 1.35 on the P4).
+    speedScale = RITMO_BASE / RITMO_FPS
     var k = speedScale
     gravity = GRAVITY * k * k
-    jumpV = JUMP_V * k
+    // Half a gravity step: it is added before moving, so each jump
+    // loses g/2 of impulse, and with fewer steps per second each step's g
+    // is larger: the jump would rise 47 px instead of almost 50 and the soldier
+    // would no longer reach the logs (48 px). The difference is given back and
+    // the parabola is the one at RITMO_BASE; with k = 1 nothing changes.
+    jumpV = JUMP_V * k + (gravity - GRAVITY * k) / 2
     jeepVx = JEEP_VX * k
     footVx = FOOT_VX * k
     heliVx = HELI_VX * k
@@ -349,7 +397,7 @@ func PhaseScroll(n)
         case PH_RIVER :
             return SCROLL_RIVER * speedScale
         default :
-            return 0.0          // la fase a pie la mueve el heroe
+            return 0.0          // the on-foot phase is moved by the hero
     end
 end
 
@@ -365,12 +413,12 @@ func InitScreen()
 end
 
 // ----------------------------------------------------------------
-// Carga del arte
+// Loading the art
 //
-// Sprite.load() NO lee el .spr: le quita la extension y abre el .json
-// del mismo nombre mas un .bmp por fotograma. Los .spr de Sprites/ son
-// para el editor del IDE; lo que consume la VM lo escribe
-// Tools/gen_assets.py directamente en Build/Flash/Sprites.
+// Sprite.load() does NOT read the .spr: it strips the extension and opens the .json
+// with the same name plus one .bmp per frame. The .spr files in Sprites/ are
+// for the IDE editor; what the VM consumes is what the IDE Build exports
+// into Build/Flash/Sprites.
 // ----------------------------------------------------------------
 func LoadArt()
     tileset = Bitmap.load("Images/Tiles.bmp")
@@ -398,17 +446,17 @@ func LoadArt()
             sprPickMedal != nil and sprPickAmmo != nil
 
     if (not artOk) then
-        println(">>> ERROR: falta arte en Build/Flash. Ejecuta Tools/gen_assets.py")
+        println(">>> ERROR: missing art in Build/Flash. Build the project in the IDE")
         return
     end
 
-    // El soldado elige postura a mano (andar o saltar), asi que se le
-    // apaga la autoanimacion: si no, draw.sprite adelanta el fotograma
-    // antes de pintar y la pose elegida no es la que sale.
+    // The soldier picks his pose by hand (walking or jumping), so his
+    // auto-animation is turned off: otherwise draw.sprite advances the frame
+    // before drawing and the chosen pose is not the one shown.
     sprHeroSoldier.frameRate = 0
     sprHeroSoldier.loop = true
 
-    println(">>> arte cargado: ", artOk)
+    println(">>> art loaded: ", artOk)
 end
 
 func InitSound()
@@ -416,14 +464,14 @@ func InitSound()
     println(">>> Sound init: ", soundOk)
     if (not soundOk) then return end
 
-    // Aqui NO se levanta ningun codec. En las placas soportadas el audio lo
-    // configura el firmware desde el perfil del dispositivo (la seccion
-    // "audio" de Config/ESP32/device_profiles.json; en la Waveshare S3 es
-    // I2S directo). Este juego nacio copiando a JaruType, que SI arranca a
-    // mano el ES8311 de la Freenove FNK0104A, y ese arranque en cualquier
-    // otra placa falla y dejaba soundOk a false: ni musica ni efectos, todo
-    // mudo. Los ejemplos que suenan en varias placas --JaruQuest,
-    // JaruBunny-- no tocan el codec.
+    // NO codec is brought up here. On the supported boards the audio is
+    // configured by the firmware from the device profile (the
+    // "audio" section of Config/ESP32/device_profiles.json; on the Waveshare S3 it is
+    // direct I2S). This game started as a copy of JaruType, which DOES bring up
+    // the ES8311 of the Freenove FNK0104A by hand, and on any other
+    // board that startup fails and left soundOk false: no music, no effects, all
+    // silent. The examples that play sound on several boards --JaruQuest,
+    // JaruBunny-- do not touch the codec.
     if (platform() == HW_WIN32) then
         Sound.setMasterVolume(MASTER_VOL_WIN32)
     else
@@ -434,7 +482,7 @@ func InitSound()
 end
 
 // ----------------------------------------------------------------
-// Musica
+// Music
 // ----------------------------------------------------------------
 func MusicPath(n)
     switch (n)
@@ -449,10 +497,10 @@ func MusicPath(n)
     end
 end
 
-// Carga y arranca una pieza. `loop` distingue los temas de fase, que van en
-// bucle, de las fanfarrias, que suenan UNA vez: musicOk se queda a false en
-// esas para que la red de seguridad de UpdatePlaying no las relance al
-// terminar, que es justo lo contrario de lo que se quiere.
+// Loads and starts a piece. `loop` tells the phase themes, which
+// loop, apart from the fanfares, which play ONCE: musicOk stays false for
+// those so the UpdatePlaying safety net does not restart them when they
+// end, which is exactly the opposite of what we want.
 func PlayTrack(path, loop)
     if (not soundOk) then return end
 
@@ -462,37 +510,37 @@ func PlayTrack(path, loop)
     musicNow = ""
 
     if (not Sound.loadMusic(path)) then
-        println(">>> no se pudo cargar la musica: ", path)
+        println(">>> could not load music: ", path)
         return
     end
     if (not Sound.playMusic(loop)) then
-        println(">>> no se pudo reproducir la musica: ", path)
+        println(">>> could not play music: ", path)
         Sound.unloadMusic()
         return
     end
 
-    // DESPUES de playMusic, no antes: arrancar una cancion resetea el
-    // volumen de musica al de su cabecera (JaruAudio.cpp), asi que fijarlo
-    // una sola vez al inicio funciona hasta el primer tema y a partir de ahi
-    // cada fase suena al volumen que traiga su .jmu.
+    // AFTER playMusic, not before: starting a song resets the
+    // music volume to the one in its header (JaruAudio.cpp), so setting it
+    // just once at startup works until the first theme, and from then on
+    // each phase plays at whatever volume its .jmu carries.
     Sound.setMusicVolume(MUSIC_VOL)
 
     musicNow = path
     musicOk = loop
 end
 
-// Cierto mientras suene algo. Sirve para que los carteles de fase superada y
-// de final de juego duren lo que dura su fanfarria, en vez de cuadrar
-// fotogramas a mano: los frames por segundo no son los mismos en Windows que
-// en la placa y el cartel se quedaria corto o largo segun donde corra.
+// True while something is playing. It makes the phase-cleared and
+// game-over banners last as long as their fanfare, instead of counting
+// frames by hand: frames per second are not the same on Windows as
+// on the board, and the banner would end up too short or too long depending on where it runs.
 func MusicBusy()
     if (not soundOk) then return false end
     return Sound.isMusicPlaying()
 end
 
-// Se lleva la cuenta de que pieza esta cargada para no descargar y volver a
-// cargar la misma: el titulo y la fase 1 comparten la marcha, y recargarla
-// al empezar la partida cortaria el tema en seco por nada.
+// Keeps track of which piece is loaded so the same one is not unloaded and
+// loaded again: the title and phase 1 share the march, and reloading it
+// when the game starts would cut the theme off abruptly for nothing.
 func PlayPhaseMusic(n)
     if (not soundOk) then return end
 
@@ -510,7 +558,7 @@ func StopMusic()
 end
 
 // ----------------------------------------------------------------
-// Efectos de sonido
+// Sound effects
 // ----------------------------------------------------------------
 func Tone(ch, freq, vol, wave, ms)
     if (not soundOk) then return end
@@ -560,7 +608,7 @@ func SndOver()
 end
 
 // ================================================================
-// Entidades
+// Entities
 // ================================================================
 
 class Shot
@@ -606,7 +654,7 @@ class Foe
     end
 end
 
-// Medias cajas de colision por tipo
+// Collision half-boxes per type
 func FoeHW(k)
     switch (k)
         case FK_CHOPPER :
@@ -628,11 +676,11 @@ func FoeHW(k)
     end
 end
 
-// Medias alturas. Van a un 90% del alto del sprite: algo mas pequenas que
-// el dibujo, que es lo normal para que el jugador no se sienta estafado,
-// pero no la mitad. El helicoptero, el caza y el torpedo se quedaron en el
-// 70%, 62% y 71% al pasar de primitivas a sprites, y con el helicoptero
-// eso se notaba: le pasaban las balas por encima del rotor.
+// Half heights. They are 90% of the sprite height: a bit smaller than
+// the drawing, which is normal so the player does not feel cheated,
+// but not half. The helicopter, the fighter and the torpedo were left at
+// 70%, 62% and 71% when moving from primitives to sprites, and with the helicopter
+// it showed: bullets went over its rotor.
 func FoeHH(k)
     switch (k)
         case FK_CHOPPER :
@@ -669,7 +717,7 @@ func SpawnEShot(wx, y, vx, vy, grav)
     eShots.append(Shot(wx, y, vx, vy, grav))
 end
 
-// Disparo dirigido al heroe, normalizado sin raiz cuadrada
+// Shot aimed at the hero, normalized without a square root
 func SpawnAimed(wx, y, speed)
     var dx = HeroWX() - wx
     var dy = hero.y - y
@@ -692,9 +740,9 @@ func SpawnFoe(kind, wx, y)
             f.hp = 2
             f.vx = -foeSlow * 1.5
             f.base = y
-            // En el puente la y de la oleada es la ALTURA DE PASADA: entra
-            // por arriba y baja hasta ella. f.vy lleva esa altura mientras
-            // desciende (los helicopteros no usan vy para nada mas).
+            // On the bridge the wave's y is the PASS HEIGHT: it comes in
+            // from the top and drops down to it. f.vy holds that height while
+            // it descends (helicopters do not use vy for anything else).
             if (phaseNum == PH_BRIDGE) then
                 f.vy = y - 30
                 f.y = f.vy
@@ -731,7 +779,7 @@ func SpawnFoe(kind, wx, y)
 end
 
 // ================================================================
-// El heroe
+// The hero
 // ================================================================
 class Hero
     def init()
@@ -739,8 +787,8 @@ class Hero
         this.resetFor(PH_BRIDGE)
     end
 
-    // En los modos de suelo (jeep y soldado) y es la Y de los PIES;
-    // en helicoptero y nadando es el centro del cuerpo.
+    // In the ground modes (jeep and soldier) y is the Y of the FEET;
+    // in helicopter and swimming it is the center of the body.
     def resetFor(ph)
         this.md = ph
         this.x = 74.0
@@ -782,8 +830,8 @@ class Hero
         end
     end
 
-    // Altura del cuerpo por encima de this.y en los modos de suelo,
-    // media altura en los de vuelo/nado.
+    // Body height above this.y in the ground modes,
+    // half height in the flying/swimming ones.
     def bodyH()
         switch (this.md)
             case PH_BRIDGE :
@@ -802,7 +850,7 @@ func HeroWX()
     return scrollX + hero.x
 end
 
-// Caja del heroe en coordenadas del mundo
+// Hero box in world coordinates
 var hbX0 = 0.0
 var hbY0 = 0.0
 var hbX1 = 0.0
@@ -823,7 +871,7 @@ func ComputeHeroBox()
 end
 
 // ----------------------------------------------------------------
-// Disparo del heroe
+// Hero shot
 // ----------------------------------------------------------------
 func HeroFire()
     if (hero.cool > 0) then return end
@@ -845,16 +893,16 @@ func HeroFire()
 end
 
 // ----------------------------------------------------------------
-// Fisica de suelo compartida por el jeep y el soldado.
+// Ground physics shared by the jeep and the soldier.
 //
-// Las plataformas altas son atravesables desde abajo: solo se aterriza
-// en ellas cuando se estaba por encima y se cruza el borde cayendo.
+// The high platforms can be passed through from below: you only land
+// on them when you were above and cross the edge while falling.
 // ----------------------------------------------------------------
 func GroundStep(vxWant)
     hero.x += vxWant
 
     if (hero.md == PH_JUNGLE) then
-        // La camara la empuja el propio heroe y nunca retrocede
+        // The camera is pushed by the hero himself and never goes back
         if (hero.x > CAM_PUSH) then
             scrollX += hero.x - CAM_PUSH
             hero.x = CAM_PUSH
@@ -869,7 +917,7 @@ func GroundStep(vxWant)
     var over = OverAtPx(wx)
 
     if (hero.onGround) then
-        // Se sigue de pie mientras la superficie de apoyo exista aqui
+        // Stays standing while the supporting surface exists here
         if (surf == hero.standY) then
             hero.y = surf
         elsif (over == hero.standY) then
@@ -891,7 +939,7 @@ func GroundStep(vxWant)
     var newFeet = hero.y + hero.vy
 
     if (hero.vy >= 0) then
-        // Se prueba primero la plataforma alta: es la de arriba
+        // The high platform is tried first: it is the upper one
         if (over != NO_GROUND and prevFeet <= over and newFeet >= over) then
             hero.y = over
             hero.vy = 0.0
@@ -912,7 +960,7 @@ func GroundStep(vxWant)
 end
 
 // ----------------------------------------------------------------
-// Actualizacion del heroe segun la fase
+// Hero update depending on the phase
 // ----------------------------------------------------------------
 func UpdateHero()
     if (hero.cool > 0) then hero.cool-- end
@@ -925,9 +973,9 @@ func UpdateHero()
             if (inRight) then vx += jeepVx end
             if (inLeft) then vx -= jeepVx end
             GroundStep(vx)
-            hero.anim += 0.5
+            hero.anim += 0.5 * speedScale
             if (hero.y > PLAY_BOT + 12) then
-                KillHero("al agua")
+                KillHero("into the water")
                 return
             end
 
@@ -938,10 +986,10 @@ func UpdateHero()
             if (inDown) then hero.y += heliVy end
             hero.x = Clamp(hero.x, 26, SCREEN_W - 70)
             hero.y = Clamp(hero.y, PLAY_TOP + 12, PLAY_BOT - 8)
-            // Rozar la copa de los arboles es mortal
+            // Brushing the treetops is deadly
             var g = SurfAtPx(HeroWX())
             if (hero.y + 7 >= g) then
-                KillHero("contra el arbolado")
+                KillHero("into the trees")
                 return
             end
 
@@ -959,9 +1007,9 @@ func UpdateHero()
             if (inRight) then vx2 += footVx end
             if (inLeft) then vx2 -= footVx end
             GroundStep(vx2)
-            if (vx2 != 0 and hero.onGround) then hero.anim += 0.28 end
+            if (vx2 != 0 and hero.onGround) then hero.anim += 0.28 * speedScale end
             if (hero.y > PLAY_BOT + 12) then
-                KillHero("al foso")
+                KillHero("into the pit")
                 return
             end
     end
@@ -970,7 +1018,7 @@ func UpdateHero()
 end
 
 // ================================================================
-// Enemigos
+// Enemies
 // ================================================================
 func UpdateFoes()
     var heroWX = HeroWX()
@@ -984,20 +1032,20 @@ func UpdateFoes()
             case FK_CHOPPER :
                 f.ph += 0.07 * speedScale
                 if (phaseNum == PH_BRIDGE) then
-                    // Pasada en picado hasta la altura que traiga la oleada:
-                    // CHOP_LOW se barre desde la cubierta y CHOP_HIGH obliga
-                    // a saltar.
+                    // Diving pass down to the height the wave carries:
+                    // CHOP_LOW is swept from the deck and CHOP_HIGH forces
+                    // a jump.
                     //
-                    // El cabeceo se SUMA a la altura de pasada (f.vy) en vez
-                    // de acumularse sobre f.y. Sumarlo a f.y integra el seno,
-                    // y con paso 0,07 eso no es el vaiven de +-1,4 que
-                    // parece sino uno de +-20, que se comia la diferencia
-                    // entre volar alto y volar bajo.
-                    // Baja deprisa (~30 fotogramas): con el descenso lento
-                    // de antes ninguno llegaba a su altura antes de cruzarse
-                    // con el jeep, y los dos tipos acababan volando igual de
-                    // altos. Las alturas de pasada solo significan algo si
-                    // se alcanzan a tiempo.
+                    // The bobbing is ADDED to the pass height (f.vy) instead
+                    // of accumulating on f.y. Adding it to f.y integrates the sine,
+                    // and with step 0.07 that is not the +-1.4 sway it
+                    // seems but one of +-20, which ate up the difference
+                    // between flying high and flying low.
+                    // It descends fast (~30 frames): with the old slow descent
+                    // none of them reached its height before crossing
+                    // the jeep, and both types ended up flying equally
+                    // high. Pass heights only mean something if
+                    // they are reached in time.
                     if (f.vy < f.base) then f.vy += foeSlow * 1.8 end
                     if (f.vy > f.base) then f.vy = f.base end
                     f.y = f.vy + Math.sin(f.ph) * 5
@@ -1010,7 +1058,7 @@ func UpdateFoes()
                 end
 
             case FK_JEEP :
-                // Cae al agua si se le acaba la cubierta
+                // Falls into the water if it runs out of deck
                 var s = SurfAtPx(f.wx)
                 if (s == NO_GROUND) then
                     f.y += 2.2 * speedScale
@@ -1041,7 +1089,7 @@ func UpdateFoes()
                 f.y = f.base + Math.sin(f.ph) * 5
 
             case FK_FISH :
-                // Persigue en vertical con paso corto
+                // Chases vertically with a short step
                 if (hero.y > f.y + 2) then
                     f.y += foeSlow * 0.8
                 elsif (hero.y < f.y - 2) then
@@ -1055,7 +1103,7 @@ func UpdateFoes()
                     if (f.y > PLAY_BOT + 20) then f.hp = 0 end
                 else
                     f.y = s2 - 11
-                    // Se planta a media distancia y dispara
+                    // Stops at mid distance and shoots
                     if (f.wx - heroWX < 120) then f.vx = 0.0 end
                     if (f.t mod int(64 / speedScale) == 0 and f.wx > heroWX + 20) then
                         SpawnEShot(f.wx - 8, f.y - 3, -eShotV, 0, false)
@@ -1064,7 +1112,7 @@ func UpdateFoes()
                 end
 
             default :
-                // Mortero: granada en parabola
+                // Mortar: grenade on a parabola
                 if (f.t mod int(96 / speedScale) == 0 and
                     f.wx > heroWX + 40 and f.wx < heroWX + 250) then
                     SpawnEShot(f.wx - 8, f.y - 10, -eShotV * 0.85, -3.2 * speedScale, true)
@@ -1104,7 +1152,7 @@ func KillFoe(f)
 end
 
 // ================================================================
-// Proyectiles, explosiones y recogibles
+// Projectiles, explosions and pickups
 // ================================================================
 func UpdateShots()
     for (var i = pShots.size() - 1;i >= 0;i--)
@@ -1113,7 +1161,7 @@ func UpdateShots()
         b.y += b.vy
         var dead = b.wx > scrollX + SCREEN_W + 8 or b.wx < scrollX - 20
         if (not dead and b.y < PLAY_TOP or b.y > PLAY_BOT) then dead = true end
-        // En tierra y en el puente la bala choca contra el escenario
+        // On land and on the bridge the bullet hits the scenery
         if (not dead and (hero.md == PH_BRIDGE or hero.md == PH_JUNGLE)) then
             var s = SurfAtPx(b.wx)
             if (s != NO_GROUND and b.y > s) then dead = true end
@@ -1156,7 +1204,7 @@ func UpdatePicks()
 end
 
 // ================================================================
-// Colisiones
+// Collisions
 // ================================================================
 func Overlap(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1)
     if (ax1 < bx0 or ax0 > bx1) then return false end
@@ -1167,14 +1215,14 @@ end
 func HurtHero(deadly)
     if (hero.invuln > 0) then return end
     if (deadly) then
-        KillHero("mina")
+        KillHero("mine")
         return
     end
     energy--
     hero.invuln = invulnFrames
     shakeTimer = int(10 / speedScale)
     if (energy <= 0) then
-        KillHero("energia")
+        KillHero("energy")
     else
         SndHurt()
     end
@@ -1182,7 +1230,7 @@ end
 
 func KillHero(cause)
     if (gameState != GS.PLAY) then return end
-    println(">>> baja: fase ", phaseNum, " x ", int(scrollX), " causa ", cause)
+    println(">>> life lost: phase ", phaseNum, " x ", int(scrollX), " cause ", cause)
     SpawnBlast(HeroWX(), hero.y - 6, true)
     SndBigBlast()
     lives--
@@ -1194,7 +1242,7 @@ end
 func CheckCollisions()
     ComputeHeroBox()
 
-    // Balas del heroe contra enemigos
+    // Hero bullets against enemies
     for (var i = pShots.size() - 1;i >= 0;i--)
         var b = pShots[i]
         var used = false
@@ -1219,7 +1267,7 @@ func CheckCollisions()
     end
 
     if (hero.invuln <= 0) then
-        // Balas enemigas contra el heroe
+        // Enemy bullets against the hero
         for (var m = eShots.size() - 1;m >= 0;m--)
             var e = eShots[m]
             if (Overlap(e.wx - 3, e.y - 3, e.wx + 3, e.y + 3,
@@ -1231,14 +1279,14 @@ func CheckCollisions()
             end
         end
 
-        // Choque contra un enemigo
+        // Crash into an enemy
         foreach (var f2 in foes)
             if (f2.hp <= 0) then continue end
             var hw2 = FoeHW(f2.k)
             var hh2 = FoeHH(f2.k)
             if (Overlap(f2.wx - hw2, f2.y - hh2, f2.wx + hw2, f2.y + hh2,
                         hbX0, hbY0, hbX1, hbY1)) then
-                // Una mina revienta al contacto: eso no lo aguanta nadie
+                // A mine blows up on contact: nobody survives that
                 if (f2.k == FK_MINE) then
                     KillFoe(f2)
                     HurtHero(true)
@@ -1250,7 +1298,7 @@ func CheckCollisions()
         end
     end
 
-    // Recogidas
+    // Pickups
     for (var p = picks.size() - 1;p >= 0;p--)
         var pk = picks[p]
         if (Overlap(pk.wx - 8, pk.y - 8, pk.wx + 8, pk.y + 8,
@@ -1268,16 +1316,16 @@ func CheckCollisions()
 end
 
 // ================================================================
-// Piloto automatico
+// Autopilot
 //
-// No es un jugador aparte: escribe las mismas variables inLeft,
-// inRight, ... que leeria el teclado, asi que a partir de ahi corre
-// exactamente el mismo codigo que en una partida humana.
+// It is not a separate player: it writes the same variables inLeft,
+// inRight, ... that the keyboard would, so from there on it runs
+// exactly the same code as in a human game.
 // ================================================================
 
-// Y por la que sale el disparo en cada modo. Es la que decide si un blanco
-// esta a tiro: ni el canon del jeep ni el fusil del soldado apuntan, tiran
-// en horizontal, asi que lo que no este a esa altura no se puede tocar.
+// Y the shot comes out at in each mode. It decides whether a target
+// is in range: neither the jeep's cannon nor the soldier's rifle aims, they fire
+// horizontally, so whatever is not at that height cannot be hit.
 func AimY()
     switch (hero.md)
         case PH_BRIDGE :
@@ -1291,15 +1339,15 @@ func AimY()
     end
 end
 
-// Cierto si hay un enemigo por delante, dentro de alcance y cerca de la
-// altura de la linea de tiro.
+// True if there is an enemy ahead, within range and close to the
+// height of the line of fire.
 //
-// La holgura (media altura del enemigo mas 10 px) no es vaguedad: los
-// helicopteros cabecean y los aviones suben y bajan, y exigir alineacion
-// exacta deja al piloto esperando el instante justo. Pero tampoco conviene
-// pasarse: con 16 px casi siempre habia algo "en linea" y el gatillo volvia
-// a sonar a automatico. Un jugador tira cuando lo ve venir, no cuando lo
-// tiene clavado ni cuando le pasa a media pantalla.
+// The slack (half the enemy's height plus 10 px) is not vagueness: the
+// helicopters bob and the planes go up and down, and demanding exact
+// alignment leaves the pilot waiting for the perfect moment. But it should
+// not be overdone either: with 16 px there was almost always something "in line" and the trigger
+// sounded automatic again. A player shoots when he sees it coming, not when he
+// has it dead on nor when it is already halfway across the screen.
 func FoeInLine(rangePx)
     var wx = HeroWX()
     var ay = AimY()
@@ -1312,9 +1360,9 @@ func FoeInLine(rangePx)
     return false
 end
 
-// Traduce "hay blanco" en un gatillo con maneras humanas: un instante de
-// reaccion antes de abrir fuego, rafagas de dos a cuatro disparos y una
-// pausa entre ellas. Se suelta el gatillo en cuanto el blanco se va.
+// Turns "there is a target" into a trigger with human manners: a moment of
+// reaction before opening fire, bursts of two to four shots and a
+// pause between them. The trigger is released as soon as the target leaves.
 func WantFire(hayBlanco)
     if (burstRest > 0) then
         burstRest--
@@ -1331,11 +1379,11 @@ func WantFire(hayBlanco)
         return false
     end
 
-    // Retardo de reaccion corto. Tres fotogramas bastan para que no se
-    // dispare en el mismo instante en que algo cruza la linea; con siete la
-    // ocasion de un salto del jeep --unos diez fotogramas de tiro claro
-    // mientras esta arriba-- se consumia casi entera esperando, y de 106
-    // fotogramas aprovechables solo salian 8 disparos.
+    // Short reaction delay. Three frames are enough so it does not
+    // fire the very instant something crosses the line; with seven the
+    // chance given by a jeep jump --about ten frames of clear shot
+    // while it is up-- was almost entirely spent waiting, and out of 106
+    // usable frames only 8 shots came out.
     aimTimer++
     if (aimTimer < int(2 / speedScale) + 1) then return false end
 
@@ -1359,7 +1407,7 @@ func ResetFireDiscipline()
     burstAt = shotCount
 end
 
-// Primera columna sin suelo por delante, en px del mundo, o -1
+// First column with no ground ahead, in world px, or -1
 func GapAhead(fromWX, rangePx)
     var c0 = int(fromWX) div TCOL
     var c1 = int(fromWX + rangePx) div TCOL
@@ -1369,9 +1417,9 @@ func GapAhead(fromWX, rangePx)
     return -1
 end
 
-// Rehace la caida del heroe fotograma a fotograma con una velocidad de
-// avance dada y devuelve la X del mundo donde aterrizaria, o -1 si se
-// va al vacio. Es la misma cuenta que GroundStep, sin tocar el estado.
+// Replays the hero's fall frame by frame with a given forward
+// speed and returns the world X where it would land, or -1 if it
+// falls into the void. It is the same math as GroundStep, without touching the state.
 func PredictLanding(vxWorld)
     var y = hero.y
     var vy = hero.vy
@@ -1401,10 +1449,10 @@ func AutoJeep()
     inFire = WantFire(FoeInLine(210))
     inJump = false
 
-    // 0. En el aire no se decide por instinto sino simulando la caida
-    //    con cada marcha. Acelerar a ciegas parece lo prudente y no lo
-    //    es: al bajar de la pasarela el jeep gana 26 px de alcance y se
-    //    planta justo dentro del hueco que venia despues.
+    // 0. In the air the decision is not made by instinct but by simulating the fall
+    //    with each speed. Speeding up blindly looks prudent and is
+    //    not: coming down from the walkway the jeep gains 26 px of reach and
+    //    lands right inside the gap that came next.
     if (not hero.onGround) then
         if (PredictLanding(scrollSpeed + jeepVx) >= 0) then
             inRight = true
@@ -1413,13 +1461,13 @@ func AutoJeep()
         elsif (PredictLanding(scrollSpeed - jeepVx) >= 0) then
             inLeft = true
         else
-            inRight = true      // no hay aterrizaje bueno: al menos llegar lejos
+            inRight = true      // no good landing: at least get as far as possible
         end
         return
     end
 
-    // 1. Los huecos mandan. La distancia se mide al centro, no al morro:
-    //    el jeep empieza a caer cuando su centro pasa el borde.
+    // 1. Gaps come first. Distance is measured to the center, not the nose:
+    //    the jeep starts falling when its center passes the edge.
     if (hero.onGround and hero.standY == DECK_LOW) then
         var gap = GapAhead(wx, 70)
         if (gap >= 0) then
@@ -1428,12 +1476,12 @@ func AutoJeep()
         end
     end
 
-    // 1.5 Saltar PARA DISPARAR a los helicopteros que van ALTOS. A los de
-    //     pasada baja se les llega desde la cubierta y saltar no aporta
-    //     nada; el corte esta por encima de su cabeceo, asi que solo se
-    //     salta por los que de verdad no se alcanzan de otro modo. Se salta
-    //     con el helicoptero todavia por delante, porque el jeep tarda en
-    //     subir y la bala en llegar.
+    // 1.5 Jump TO SHOOT the helicopters flying HIGH. The low-pass
+    //     ones can be reached from the deck and jumping adds
+    //     nothing; the cutoff is above their bobbing, so it only
+    //     jumps for the ones that really cannot be reached otherwise. It jumps
+    //     while the helicopter is still ahead, because the jeep takes time to
+    //     rise and the bullet to arrive.
     if (not inJump and hero.onGround and hero.standY == DECK_LOW) then
         if (GapAhead(wx, 90) < 0) then
             foreach (var f in foes)
@@ -1448,7 +1496,7 @@ func AutoJeep()
         end
     end
 
-    // 2. Subir a la pasarela si hay botiquin arriba y no hay hueco cerca
+    // 2. Climb onto the walkway if there is a medkit up there and no gap nearby
     if (not inJump and hero.onGround and hero.standY == DECK_LOW) then
         if (GapAhead(wx, 100) < 0) then
             foreach (var p in picks)
@@ -1460,10 +1508,10 @@ func AutoJeep()
         end
     end
 
-    // 3. Colocacion horizontal. Le caen bombas desde arriba y le vienen
-    //    jeeps de frente; en los dos casos lo que salva es abrir hueco
-    //    longitudinal. Aguantar atras casi clava al jeep en el sitio
-    //    (scroll 1,7 menos su marcha 2,0), asi que la bomba cae delante.
+    // 3. Horizontal positioning. Bombs fall on it from above and
+    //    jeeps come at it head-on; in both cases what saves it is opening
+    //    distance along the track. Holding back almost pins the jeep in place
+    //    (scroll 1.7 minus its speed 2.0), so the bomb falls ahead of it.
     var hold = false
     var push = false
 
@@ -1480,9 +1528,9 @@ func AutoJeep()
     end
 
     if (not hold and not push) then
-        // Cualquier enemigo que venga de frente a la altura del jeep, no
-        // solo los jeeps enemigos: desde que los helicopteros bajan en
-        // picado, ellos tambien embisten.
+        // Any enemy coming head-on at the jeep's height, not
+        // just enemy jeeps: since the helicopters dive
+        // down, they ram it too.
         foreach (var f in foes)
             var dxf = f.wx - wx
             if (dxf > 0 and dxf < 96 and f.y + FoeHH(f.k) > hero.y - 18) then
@@ -1504,11 +1552,11 @@ func AutoJeep()
     end
 end
 
-// Elige la altura mas despejada de una banda en vez de reaccionar a
-// una sola amenaza: recorre carriles cada 8 px y puntua cada uno por
-// lo que se le viene encima, pesando mas lo que esta cerca. Esquivar
-// "la bala mas proxima" funciona con una, pero con cuatro minas o dos
-// baterias disparando a la vez te mete en la siguiente.
+// Picks the clearest height in a band instead of reacting to
+// a single threat: it scans lanes every 8 px and scores each one by
+// what is coming at it, weighting nearby things more. Dodging
+// "the nearest bullet" works with one, but with four mines or two
+// batteries firing at once it puts you into the next one.
 func BestLane(loY, hiY, aheadPx)
     var wx = HeroWX()
     var bestY = hero.y
@@ -1532,7 +1580,7 @@ func BestLane(loY, hiY, aheadPx)
             var dxf = f.wx - wx
             if (dxf > -16 and dxf < aheadPx) then
                 var margin = FoeHH(f.k) + 20
-                // A una mina no se la roza: reventar al contacto
+                // Never brush a mine: it blows up on contact
                 if (f.k == FK_MINE) then margin = 40 end
                 var dyf = abs(f.y - y)
                 if (dyf < margin) then
@@ -1541,7 +1589,7 @@ func BestLane(loY, hiY, aheadPx)
             end
         end
 
-        // A igualdad de peligro, quedarse cerca de donde ya se esta
+        // With equal danger, stay close to where we already are
         cost += abs(y - hero.y) * 0.06
 
         if (cost < bestCost) then
@@ -1554,8 +1602,8 @@ func BestLane(loY, hiY, aheadPx)
     return bestY
 end
 
-// Cierto si hay algo que esquivar lo bastante cerca como para dejar de
-// buscar blanco y dedicarse a sobrevivir.
+// True if there is something to dodge close enough to stop
+// looking for a target and focus on surviving.
 func ThreatClose(rangeShot, rangeFoe)
     var wx = HeroWX()
     foreach (var e in eShots)
@@ -1579,7 +1627,7 @@ func AutoHeli()
     inFire = WantFire(FoeInLine(220))
     inJump = false
 
-    // Nunca apuntar contra el arbolado que viene
+    // Never aim into the oncoming trees
     var gAhead = SurfAtPx(wx + 70)
     var gHere = SurfAtPx(wx + 16)
     var lowLimit = gAhead < gHere ? gAhead : gHere
@@ -1589,7 +1637,7 @@ func AutoHeli()
 
     var targetY = BestLane(loY, hiY, 130)
 
-    // Con el carril limpio, alinearse con el blanco mas proximo
+    // With a clear lane, line up with the nearest target
     if (not ThreatClose(96, 76)) then
         var best = 9999
         foreach (var f in foes)
@@ -1624,9 +1672,9 @@ func AutoSwim()
     inRight = false
     inUp = false
     inDown = false
-    // El arpon sale a la altura del buzo, o sea que lo que entra en la
-    // linea de tiro es justo lo que le cierra el paso. Alcance corto: bajo
-    // el agua se dispara a lo que se tiene encima, no a media pantalla.
+    // The harpoon comes out at the diver's height, so whatever enters the
+    // line of fire is exactly what blocks its way. Short range: under
+    // water you shoot at what is right on top of you, not across half the screen.
     inFire = WantFire(FoeInLine(150))
     inJump = false
 
@@ -1662,14 +1710,14 @@ func AutoFoot()
     inUp = false
     inDown = false
 
-    // 0. En el aire sobre un foso se sigue corriendo pase lo que pase
+    // 0. In the air over a pit, keep running no matter what
     if (not hero.onGround and GapAhead(wx - 8, 90) >= 0) then
         return
     end
 
-    // 1. Fosos: el salto del soldado cubre ~64 px y el foso mas ancho
-    //    mide 40. La distancia va al centro del cuerpo, que es lo que
-    //    decide si hay suelo debajo.
+    // 1. Pits: the soldier's jump covers ~64 px and the widest pit
+    //    is 40. Distance is to the body center, which is what
+    //    decides whether there is ground below.
     if (hero.onGround) then
         var gap = GapAhead(wx, 80)
         if (gap >= 0) then
@@ -1678,7 +1726,7 @@ func AutoFoot()
         end
     end
 
-    // 2. Granadas: si viene una cayendo cerca, saltar
+    // 2. Grenades: if one is falling nearby, jump
     if (not inJump and hero.onGround) then
         foreach (var e in eShots)
             if (e.grav and e.wx > wx and e.wx < wx + 34 and e.y > hero.y - 40) then
@@ -1688,10 +1736,10 @@ func AutoFoot()
         end
     end
 
-    // 3. No echarse encima del enemigo: a bocajarro se frena y se
-    //    dispara hasta tumbarlo. Solo desde el suelo firme -- subido a
-    //    un tronco el fusil pasa por encima del casco enemigo y la
-    //    escena se eterniza -- y solo mientras se este progresando.
+    // 3. Do not run into the enemy: at point-blank range brake and
+    //    shoot until it goes down. Only from solid ground -- standing on
+    //    a log the rifle shoots over the enemy's helmet and the
+    //    scene drags on forever -- and only while making progress.
     if (not hero.onGround) then return end
     if (hero.standY != JUNGLE_GROUND) then return end
     if (stallFrames > int(80 / speedScale)) then return end
@@ -1757,7 +1805,7 @@ func ReadInput()
 end
 
 // ================================================================
-// Flujo de fases
+// Phase flow
 // ================================================================
 func ClearEntities()
     foes = []
@@ -1808,14 +1856,14 @@ func StartTitle()
     dropIdx = 0
     ClearEntities()
     hero.resetFor(PH_BRIDGE)
-    // El titulo suena con la marcha de la fase 1, y al empezar partida
-    // PlayPhaseMusic la deja seguir en vez de recargarla
+    // The title plays the phase 1 march, and when the game starts
+    // PlayPhaseMusic lets it continue instead of reloading it
     PlayPhaseMusic(PH_BRIDGE)
 end
 
-// Vuelve a poner al heroe en pie donde se quedo, en vez de mandarlo al
-// principio de la fase: la demo tiene que seguir avanzando sola aunque
-// se coma un mal salto.
+// Puts the hero back on his feet where he was, instead of sending him to the
+// start of the phase: the demo has to keep advancing on its own even if
+// it botches a jump.
 func Respawn()
     if (lives <= 0) then
         gameState = GS.OVER
@@ -1883,7 +1931,7 @@ func UpdatePlaying()
         return
     end
 
-    // Red de seguridad: si el bucle de la musica se cae, se relanza
+    // Safety net: if the music loop drops out, it is restarted
     if (musicOk and not Sound.isMusicPlaying()) then
         Sound.playMusic(true)
         Sound.setMusicVolume(MUSIC_VOL)
@@ -1915,19 +1963,19 @@ func UpdatePlaying()
         score += 1000 * phaseNum
         gameState = GS.CLEAR
         stateTimer = clearFrames
-        // La fanfarria sustituye al acorde de tres notas que habia antes:
-        // los dos a la vez se pisan, y el tema de la fase tiene que
-        // callarse de todos modos.
+        // The fanfare replaces the three-note chord there was before:
+        // both at once clash, and the phase theme has to
+        // go quiet anyway.
         PlayTrack(MUSIC_CLEAR, false)
     end
 end
 
 // ================================================================
-// Dibujado
+// Drawing
 // ================================================================
 
-// Digitos de siete segmentos: en el bucle de juego no se usa draw.text
-// porque rasteriza la TTF en cada llamada y se come el cuadro.
+// Seven-segment digits: draw.text is not used in the game loop
+// because it rasterizes the TTF on every call and eats up the frame.
 var SEG = [[1,1,1,1,1,1,0],
            [0,1,1,0,0,0,0],
            [1,1,0,1,1,0,1],
@@ -1966,7 +2014,7 @@ func DrawCenteredText(txt, y, col)
     draw.text((SCREEN_W / 2) - (txt.size() * 3), y, txt, col)
 end
 
-// ---------------- Fondo ----------------
+// ---------------- Background ----------------
 func DrawSky()
     draw.color = colSky1
     draw.rect(0, 0, SCREEN_W, 44, true)
@@ -1978,13 +2026,13 @@ func DrawSky()
     draw.rect(0, 110, SCREEN_W, PLAY_BOT - 110, true)
 end
 
-// Las dos sierras se pintan en columnas de 16 px desplazadas a la
-// izquierda por el resto del scroll, o sea que la fila SIEMPRE empieza
-// fuera de pantalla. Con 20 columnas (SCREEN_W / 16) la fila mide justo
-// el ancho de la pantalla, y ese desplazamiento deja hasta 15 px sin
-// pintar por la DERECHA: se veia entrar el escenario a trozos, como si
-// se dibujara al llegar al borde. Hace falta una columna de mas por cada
-// lado, y el numero se saca del ancho para que no vuelva a descuadrarse.
+// Both mountain ranges are drawn in 16 px columns shifted to the
+// left by the scroll remainder, so the row ALWAYS starts
+// off screen. With 20 columns (SCREEN_W / 16) the row is exactly
+// the screen width, and that shift leaves up to 15 px undrawn
+// on the RIGHT: you could see the scenery coming in in chunks, as if
+// it were drawn on reaching the edge. One extra column is needed on each
+// side, and the count is taken from the width so it does not get out of step again.
 const RIDGE_COLS = SCREEN_W div 16 + 2
 
 func DrawRidges()
@@ -2006,19 +2054,19 @@ func DrawRidges()
 end
 
 // ================================================================
-// El escenario como tilemap
+// The scenery as a tilemap
 //
-// La colision NO pasa por aqui: sigue yendo por surfY/overY, que es de
-// lo que dependen la parabola del salto y PredictLanding. El GridMap es
-// solo la capa de dibujado, y se pinta una vez al empezar la fase.
+// Collision does NOT go through here: it still uses surfY/overY, which is
+// what the jump parabola and PredictLanding depend on. The GridMap is
+// only the drawing layer, and it is painted once when the phase starts.
 // ================================================================
-const GRID_ROWS = 27        // 27 * 8 px = 216, justo el campo de juego
+const GRID_ROWS = 27        // 27 * 8 px = 216, exactly the playfield
 
-// El grid se reserva UNA vez con el ancho de la fase mas larga y despues
-// solo se limpia y se repinta. Crear uno nuevo por fase deja 12 KB de
-// basura cada vez, y en el monton del ESP32 eso es pedir fragmentacion a
-// cambio de nada: las columnas que sobran quedan vacias y el culling del
-// renderizador ni las mira.
+// The grid is allocated ONCE with the width of the longest phase and then
+// only cleared and repainted. Creating a new one per phase leaves 12 KB of
+// garbage each time, and on the ESP32 heap that is asking for fragmentation in
+// exchange for nothing: the leftover columns stay empty and the renderer's
+// culling does not even look at them.
 const MAX_GRID_COLS = 480
 
 func PaintBridgeGrid()
@@ -2027,8 +2075,8 @@ func PaintBridgeGrid()
     var rWater = WATER_Y div TILE_PX
 
     for (var c = 0;c < phaseCols;c++)
-        // El rio va debajo de todo y no se interrumpe en los huecos:
-        // es justo lo que se ve por ellos.
+        // The river goes under everything and is not interrupted at the gaps:
+        // it is exactly what you see through them.
         grid.set(c, rWater, T_WATER_TOP)
         for (var r = rWater + 1;r < GRID_ROWS;r++)
             grid.set(c, r, r >= rWater + 2 ? T_WATER_DEEP : T_WATER)
@@ -2086,8 +2134,8 @@ func PaintRiverGrid()
     end
 end
 
-// El cuartel enemigo: ocho columnas de muro al final del recorrido, con
-// la puerta por la que se recuperan los documentos.
+// The enemy headquarters: eight wall columns at the end of the course, with
+// the door through which the documents are recovered.
 func PaintHQ(rGround)
     var c0 = (phaseEndPx + 24) div TILE_PX
     if (c0 + 8 >= phaseCols) then c0 = phaseCols - 9 end
@@ -2148,8 +2196,8 @@ func BuildGrid()
     grid.clear(T_EMPTY)
 
     if (phaseCols > MAX_GRID_COLS) then
-        println(">>> AVISO: la fase tiene ", phaseCols,
-                " columnas y el grid solo ", MAX_GRID_COLS)
+        println(">>> WARNING: the phase has ", phaseCols,
+                " columns but the grid only ", MAX_GRID_COLS)
     end
 
     switch (phaseNum)
@@ -2164,8 +2212,8 @@ func BuildGrid()
     end
 end
 
-// Bajo el agua no hay sierra de fondo: solo la orilla lejana y los rayos
-// de luz que entran por la superficie.
+// Under water there is no background range: only the far shore and the rays
+// of light coming in through the surface.
 func DrawRiverSky()
     draw.color = colSky1
     draw.rect(0, 0, SCREEN_W, 20, true)
@@ -2188,13 +2236,13 @@ func DrawScene()
     draw.tilemap(grid, tileset, T_EMPTY)
 end
 
-// ---------------- El heroe ----------------
+// ---------------- The hero ----------------
 
-// Burbujas del regulador. Van como primitivas y no dentro del sprite del
-// buzo porque tienen su propio ciclo: suben, se van quedando atras y
-// vuelven a salir, todo ello independiente del fotograma del nadador.
-// El contador se escala por speedScale para que suban al mismo ritmo en
-// segundos aunque en la placa haya menos fotogramas.
+// Regulator bubbles. They are primitives and not part of the diver
+// sprite because they have their own cycle: they rise, drift back and
+// come out again, all independent of the swimmer's frame.
+// The counter is scaled by speedScale so they rise at the same rate in
+// seconds even with fewer steps per second than RITMO_BASE.
 func DrawBubbles(x, y)
     var t = int(hero.rotor * speedScale * BUBBLE_RISE)
     var a = t mod 16
@@ -2209,23 +2257,23 @@ func DrawBubbles(x, y)
     end
 end
 
-// El soldado es el unico que elige postura a mano: tres pasos de andar y
-// una de salto. El resto se autoanima por reloj.
+// The soldier is the only one who picks his pose by hand: three walking steps and
+// one jump. The rest auto-animate by clock.
 func HeroSoldierFrame()
     if (not hero.onGround) then return 3 end
     return int(hero.anim) mod 3
 end
 
 func DrawHero()
-    if (hero.invuln > 0 and (hero.invuln div 3) mod 2 == 1) then return end
+    if (hero.invuln > 0 and (int(hero.invuln * speedScale) div 3) mod 2 == 1) then return end
 
     var x = int(hero.x)
     var y = int(hero.y)
 
     switch (hero.md)
         case PH_BRIDGE :
-            // En los modos de suelo hero.y son los PIES y draw.sprite
-            // ancla por el CENTRO: de ahi la media altura de correccion.
+            // In the ground modes hero.y is the FEET and draw.sprite
+            // anchors at the CENTER: hence the half-height correction.
             sprHeroJeep.x = x
             sprHeroJeep.y = y - 11
             draw.sprite(sprHeroJeep)
@@ -2249,7 +2297,7 @@ func DrawHero()
     end
 end
 
-// ---------------- Enemigos ----------------
+// ---------------- Enemies ----------------
 func FoeSprite(k)
     switch (k)
         case FK_CHOPPER :
@@ -2345,17 +2393,17 @@ func DrawHUD()
     draw.color = COL_KHAKI_DK
     draw.rect(0, HUD_Y + 2, SCREEN_W, 1, true)
 
-    // Marcador y record
+    // Score and high score
     DrawNumber(6, HUD_Y + 8, score, 6, COL_PSHOT)
     DrawNumber(62, HUD_Y + 8, hiScore, 6, 0x80B0E0)
 
-    // Fase alcanzada
+    // Phase reached
     for (var i = 1;i <= TOTAL_PHASES;i++)
         draw.color = i <= phaseNum ? COL_FLAME : 0x303830
         draw.rect(120 + i * 9, HUD_Y + 9, 6, 9, true)
     end
 
-    // Energia
+    // Energy
     draw.color = 0x303830
     draw.rect(174, HUD_Y + 8, MAX_ENERGY * 11 + 2, 11, true)
     for (var e = 0;e < energy;e++)
@@ -2363,7 +2411,7 @@ func DrawHUD()
         draw.rect(176 + e * 11, HUD_Y + 10, 9, 7, true)
     end
 
-    // Vidas: un casco por vida restante
+    // Lives: one helmet per remaining life
     for (var l = 0;l < lives;l++)
         var lx = 250 + l * 16
         draw.color = COL_KHAKI
@@ -2382,10 +2430,10 @@ end
 func DrawTitle()
     DrawScene()
 
-    // El jeep rueda por el puente detras del rotulo. A la derecha del
-    // todo: los renglones de controles van centrados y ocupan de la
-    // columna 67 a la 253, y ahi en medio el jeep se comia la primera
-    // tecla de la linea.
+    // The jeep rolls along the bridge behind the title. At the far
+    // right: the control lines are centered and span from
+    // column 67 to 253, and in the middle the jeep covered the first
+    // key of the line.
     sprHeroJeep.x = 280
     sprHeroJeep.y = DECK_LOW - 11
     draw.sprite(sprHeroJeep)
@@ -2411,10 +2459,14 @@ func DrawTitle()
     DrawHUD()
 end
 
+// Logic steps due: returned by Display.update() (see the main
+// loop)
+var pasos = 1
+
 func DrawGame()
     if (gameState == GS.TITLE) then
         DrawTitle()
-        Display.update()
+        pasos = Display.update()
         return
     end
 
@@ -2447,11 +2499,11 @@ func DrawGame()
             DrawCenteredText("SCORE " + score.toString(), 120, 0x90E090)
     end
 
-    Display.update()
+    pasos = Display.update()
 end
 
 // ================================================================
-// Maquina de estados
+// State machine
 // ================================================================
 func UpdateGame()
     ReadInput()
@@ -2475,7 +2527,7 @@ func UpdateGame()
         case GS.CLEAR :
             UpdateBlasts()
             stateTimer--
-            // El contador es el MINIMO; manda la fanfarria si dura mas
+            // The timer is the MINIMUM; the fanfare wins if it lasts longer
             if (stateTimer <= 0 and not MusicBusy()) then NextPhase() end
 
         case GS.DEAD :
@@ -2490,19 +2542,23 @@ func UpdateGame()
 
         case GS.WIN :
             stateTimer--
-            // La pantalla final aguanta los nueve segundos que dura la
-            // fanfarria de victoria, sin cuadrar fotogramas a mano
+            // The end screen holds for the nine seconds the
+            // victory fanfare lasts, without counting frames by hand
             if (stateTimer <= 0 and not MusicBusy()) then StartTitle() end
     end
 end
 
 // ================================================================
-// Programa principal
+// Main program
 // ================================================================
 println("JaruMoves - mem use: ", memUse(), " free: ", memFree())
 
 SetupSpeed()
 SetupInput()
+// With the JaruCade gamepad the S3 has buttons: Start takes control from the
+// demo, as D does on Windows, instead of a permanent demo.
+gamepad = GamepadStart()
+if (gamepad != nil) then hasInput = true end
 InitScreen()
 InitSound()
 LoadArt()
@@ -2516,7 +2572,20 @@ println(">>> platform=", platform(), " hasInput=", hasInput,
 var frameCount = 0
 var lastFpsTime = clock()
 
+Display.fps = RITMO_FPS
+
 while (true)
+    // Once per frame, before the steps read Input.
+    GamepadUpdate()
+    // If the previous frame came in late, first the missing steps, without
+    // drawing. Input is read on every step (ReadInput, at the start of
+    // UpdateGame): they are levels with hand-made edges, so repeating it neither
+    // loses nor duplicates presses, and the pilot has to decide on every step.
+    while (pasos > 1)
+        UpdateGame()
+        pasos = pasos - 1
+    end
+
     frameCount++
     UpdateGame()
     DrawGame()
@@ -2525,12 +2594,8 @@ while (true)
         println("FPS ", frameCount, " ph ", phaseNum, " st ", gameState,
                 " x ", int(scrollX), "/", phaseEndPx,
                 " sc ", score, " lv ", lives, " en ", energy,
-                " foes ", foes.size(), " tiros ", shotCount, " mem ", memUse())
+                " foes ", foes.size(), " shots ", shotCount, " mem ", memUse())
         frameCount = 0
         lastFpsTime = clock()
-    end
-
-    if (platform() == HW_WIN32) then
-        pause(FRAME_PAUSE_WIN32)
     end
 end

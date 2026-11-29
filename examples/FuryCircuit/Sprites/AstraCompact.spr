@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "imageNodeID": 106,
+  "imageRelativePath": "Images\\AstraCompact.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 52,
+    "gridHeight": 48,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 19,
+    "colliderY": 6,
+    "colliderW": 14,
+    "colliderH": 40
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 52,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 104,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 156,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 208,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 260,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 312,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 364,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 416,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 468,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 520,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 572,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 624,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 676,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    },
+    {
+      "x": 728,
+      "y": 0,
+      "width": 52,
+      "height": 48
+    }
+  ]
+}

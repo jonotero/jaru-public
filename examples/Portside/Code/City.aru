@@ -1,0 +1,1423 @@
+// The living city: the drawbridge and its timetable, the traffic that follows
+// the lanes, the people on the sidewalks and the harbour police.
+use Math, Sound, Sprite, Draw
+
+// ---- the drawbridge ------------------------------------------------------------
+const BR_OPEN = 0        // open to traffic
+const BR_WARN = 1        // horn and amber lights
+const BR_SHUT = 2        // barriers down, the deck still in place
+const BR_UP = 3          // raised: nobody crosses
+
+const BR_T_WARN = 55.0
+const BR_T_SHUT = 62.0
+const BR_T_UP = 65.0
+const BR_T_CYCLE = 90.0
+
+const BRIDGE_X = 1024
+const BRIDGE_Y = 640
+
+var bridgeClock = 20.0
+var bridgeState = 0
+var bridgeHorn = false       // the horn has just sounded: the HUD flashes
+
+func SetSigns(tiles)
+    var n = tiles.size()
+    for (var i = 0; i < n; i++)
+        cityTiles.set(SIGN_CELLS[i * 2], SIGN_CELLS[i * 2 + 1], tiles[i])
+    end
+end
+
+func SetBridge(state)
+    bridgeState = state
+    // the deck
+    for (var i = 0; i < 24; i++)
+        var cx = DECK_CELLS[i * 2]
+        var cy = DECK_CELLS[i * 2 + 1]
+        if (state == BR_UP) then
+            SetCell(cx, cy, DECK_UP[i], V_RAISED)
+        else
+            SetCell(cx, cy, DECK_TILES[i], V_DECK)
+        end
+    end
+    // the barriers
+    for (var b = 0; b < 4; b++)
+        if (state >= BR_SHUT) then
+            SetCell(BARRIER_CELLS[b * 2], BARRIER_CELLS[b * 2 + 1], BARRIER_CLOSED[b], V_BARRIER)
+        else
+            SetCell(BARRIER_CELLS[b * 2], BARRIER_CELLS[b * 2 + 1], BARRIER_OPEN[b], V_ROAD)
+        end
+    end
+    if (state == BR_OPEN) then
+        SetSigns(SIGN_GREEN)
+    elsif (state == BR_WARN) then
+        SetSigns(SIGN_AMBER)
+    else
+        SetSigns(SIGN_RED)
+    end
+end
+
+// Is anyone inside this strip of the bridge street? (x in pixels)
+func BridgeStripBusy(x0, x1)
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var o = cars[j]
+        if (o.active and o.x > x0 - 14 and o.x < x1 + 14 and o.y > 600 and o.y < 680) then return true end
+    end
+    if (inCar < 0 and daniX > x0 - 6 and daniX < x1 + 6 and daniY > 600 and daniY < 680) then return true end
+    return false
+end
+
+// Seconds until the bridge changes for whoever wants to cross.
+func BridgeSeconds()
+    if (bridgeState <= BR_WARN) then return int(BR_T_SHUT - bridgeClock) + 1 end
+    return int(BR_T_CYCLE - bridgeClock) + 1
+end
+
+func UpdateBridge()
+    var t = bridgeClock + DT
+    bridgeHorn = false
+    if (bridgeState == BR_OPEN and t >= BR_T_WARN) then
+        SetBridge(BR_WARN)
+        bridgeHorn = true
+    elsif (bridgeState == BR_WARN and t >= BR_T_SHUT) then
+        // the barriers wait for whoever is under them
+        if (BridgeStripBusy(960, 976) or BridgeStripBusy(1072, 1088)) then
+            t = BR_T_SHUT
+        else
+            SetBridge(BR_SHUT)
+        end
+    elsif (bridgeState == BR_SHUT and t >= BR_T_UP) then
+        // and the deck waits for whoever is still on it
+        if (BridgeStripBusy(976, 1072)) then
+            t = BR_T_UP
+        else
+            SetBridge(BR_UP)
+        end
+    elsif (bridgeState == BR_UP and t >= BR_T_CYCLE) then
+        t = 0.0
+        SetBridge(BR_OPEN)
+    end
+    bridgeClock = t
+    // amber lights blink during the warning
+    if (bridgeState == BR_WARN and (frameCount mod 12) == 0) then
+        if (((frameCount div 12) mod 2) == 0) then
+            SetSigns(SIGN_AMBER)
+        else
+            SetSigns(SIGN_OFF)
+        end
+    end
+end
+
+// The workshop gate: shut while the police are after Dani.
+var gateShut = false
+
+func SetGate(shut)
+    if (shut == gateShut) then return end
+    gateShut = shut
+    for (var i = 0; i < 5; i++)
+        if (shut) then
+            SetCell(GATE_CELLS[i * 2], GATE_CELLS[i * 2 + 1], GATE_CLOSED[i], V_BARRIER)
+        else
+            SetCell(GATE_CELLS[i * 2], GATE_CELLS[i * 2 + 1], GATE_OPEN[i], V_YARD)
+        end
+    end
+end
+
+// ---- the road graph --------------------------------------------------------------
+var NODE_COUNT = 0
+var adjN = []            // per crossing: the crossings it leads to
+var adjLane = []         // and how far from the middle line the lane is
+var adjBridge = []       // and whether that street is the drawbridge
+
+func BuildGraph()
+    NODE_COUNT = NODE_X.size()
+    for (var i = 0; i < NODE_COUNT; i++)
+        adjN.append([])
+        adjLane.append([])
+        adjBridge.append([])
+    end
+    var edges = EDGE_A.size()
+    for (var e = 0; e < edges; e++)
+        var a = EDGE_A[e]
+        var b = EDGE_B[e]
+        var la = adjN[a]
+        la.append(b)
+        var lb = adjN[b]
+        lb.append(a)
+        la = adjLane[a]
+        la.append(EDGE_LANE[e])
+        lb = adjLane[b]
+        lb.append(EDGE_LANE[e])
+        la = adjBridge[a]
+        la.append(EDGE_BRIDGE[e])
+        lb = adjBridge[b]
+        lb.append(EDGE_BRIDGE[e])
+    end
+end
+
+func NearestNode(px, py)
+    var best = 0
+    var bestD = 999999.0
+    for (var i = 0; i < NODE_COUNT; i++)
+        var d = Math.abs(NODE_X[i] - px) + Math.abs(NODE_Y[i] - py)
+        if (d < bestD) then
+            bestD = d
+            best = i
+        end
+    end
+    return best
+end
+
+// The first crossing on the shortest way from one crossing to another, or -1.
+// A raised bridge is not a way.
+func NextHop(fromN, toN)
+    if (fromN == toN) then return -1 end
+    var dist = []
+    for (var i = 0; i < NODE_COUNT; i++)
+        dist.append(-1)
+    end
+    var queue = [toN]
+    dist[toN] = 0
+    var head = 0
+    while (head < queue.size())
+        var n = queue[head]
+        head++
+        var list = adjN[n]
+        var brs = adjBridge[n]
+        for (var k = 0; k < list.size(); k++)
+            var nb = list[k]
+            if (brs[k] == 1 and bridgeState >= BR_SHUT) then continue end
+            if (dist[nb] < 0) then
+                dist[nb] = dist[n] + 1
+                queue.append(nb)
+            end
+        end
+    end
+    var best = -1
+    var bestD = 9999
+    var mine = adjN[fromN]
+    var mbr = adjBridge[fromN]
+    for (var m = 0; m < mine.size(); m++)
+        var cand = mine[m]
+        if (mbr[m] == 1 and bridgeState >= BR_SHUT) then continue end
+        if (dist[cand] >= 0 and dist[cand] < bestD) then
+            bestD = dist[cand]
+            best = cand
+        end
+    end
+    return best
+end
+
+// ---- cars that drive by themselves -----------------------------------------------
+// A leg goes from one crossing to the next: first the point where the car
+// leaves the crossing, on its lane, then the point where it reaches the next.
+func AiSetLeg(c, a, b)
+    c.nFrom = a
+    c.nTo = b
+    var dx = NODE_X[b] - NODE_X[a]
+    var dy = NODE_Y[b] - NODE_Y[a]
+    var d = sqrt(dx * dx + dy * dy)
+    if (d < 1) then d = 1.0 end
+    dx = dx / d
+    dy = dy / d
+    var lane = 8
+    var list = adjN[a]
+    var lanes = adjLane[a]
+    for (var k = 0; k < list.size(); k++)
+        if (list[k] == b) then lane = lanes[k] end
+    end
+    var nx = 0 - dy
+    var ny = dx
+    c.wx = NODE_X[a] + dx * 20 + nx * lane
+    c.wy = NODE_Y[a] + dy * 20 + ny * lane
+    c.w2x = NODE_X[b] - dx * 20 + nx * lane
+    c.w2y = NODE_Y[b] - dy * 20 + ny * lane
+    c.wstage = 0
+end
+
+var stars = 0
+var lastSeenX = 0.0
+var lastSeenY = 0.0
+
+func AiNextLeg(c)
+    var b = c.nTo
+    var a = c.nFrom
+    var pick = -1
+    if (c.mode == MODE_POLICE and stars > 0) then
+        pick = NextHop(b, NearestNode(lastSeenX, lastSeenY))
+    end
+    if (pick < 0) then
+        var list = adjN[b]
+        var brs = adjBridge[b]
+        var opts = []
+        for (var k = 0; k < list.size(); k++)
+            var nb = list[k]
+            if (nb == a) then continue end
+            if (brs[k] == 1 and bridgeState >= BR_WARN) then continue end
+            opts.append(nb)
+        end
+        if (opts.size() == 0) then
+            pick = a
+        else
+            pick = opts[random(0, opts.size() - 1)]
+        end
+    end
+    AiSetLeg(c, b, pick)
+end
+
+// ---- people --------------------------------------------------------------------
+struct Ped
+    var active = false
+    var x = 0.0, y = 0.0
+    var tx = 0.0, ty = 0.0
+    var dx = 0, dy = 1
+    var skin = 2
+    var phase = 0
+    var scare = 0.0
+    var ground = 3          // the cell value it walks on
+    var vx = 0.0, vy = 0.0  // thrown by a car, or running from a fright
+    var push = 0.0          // seconds left of that
+    var dead = 0.0          // seconds left lying on the street
+    // the cars that are near (PedLookAround)
+    var nearCars = nil
+    var nearAt = -1000      // the step it last looked around
+    var nearEpoch = -1
+end
+
+const MAX_PEDS = 18
+var peds = []
+var pedEpoch = 0        // goes up whenever a person is put somewhere at once
+var evPedHit = false
+var evPedKilled = false
+
+// A car going faster than this crushes who it catches with the middle of
+// its nose. Slower, or with a corner, it only throws them aside.
+const RUN_OVER_SPEED = 40.0
+// The middle of the car is most of its width: only its two edges are corners.
+const RUN_OVER_BAND = 0.85
+const BODY_SECONDS = 5.0
+
+// A car that drives by itself looks at everything around it only every few
+// steps, and keeps who is near. In between it minds only those: nothing gets
+// to its nose from further away in that time (the 46 px it looks at, plus what
+// two cars close in on each other in those steps at their fastest).
+const NEAR_STEPS = 6
+const NEAR_REACH = 130.0
+
+func AiLookAround(c)
+    if (c.nearCars == nil) then
+        c.nearCars = []
+        c.nearPeds = []
+    end
+    var nc = c.nearCars
+    var np = c.nearPeds
+    nc.clear()
+    np.clear()
+    var cx = c.x
+    var cy = c.y
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var o = cars[j]
+        if (not o.active) then continue end
+        var ex = o.x - cx
+        if (ex > NEAR_REACH or ex < 0 - NEAR_REACH) then continue end
+        var ey = o.y - cy
+        if (ey > NEAR_REACH or ey < 0 - NEAR_REACH) then continue end
+        nc.append(o)
+    end
+    var m = peds.size()
+    for (var q = 0; q < m; q++)
+        var p = peds[q]
+        if (not p.active) then continue end
+        var fx = p.x - cx
+        if (fx > NEAR_REACH or fx < 0 - NEAR_REACH) then continue end
+        var fy = p.y - cy
+        if (fy > NEAR_REACH or fy < 0 - NEAR_REACH) then continue end
+        np.append(p)
+    end
+    c.nearAt = frameCount
+    c.nearEpoch = nearEpoch + pedEpoch
+end
+
+// Is something in the way of a car that drives by itself?
+func AiBlocked(c, dirX, dirY)
+    var cx = c.x
+    var cy = c.y
+    // the two spots it looks at: just ahead, and a car's length further on
+    var px = cx + dirX * 20
+    var py = cy + dirY * 20
+    if (CAR_BLOCK[CellAtPx(px, py)]) then return true end
+    var age = frameCount - c.nearAt
+    if (age >= NEAR_STEPS or age < 0 or c.nearEpoch != nearEpoch + pedEpoch) then AiLookAround(c) end
+    // an officer on foot in the way: he may be far from his patrol
+    var nk = copIdx.size()
+    for (var k = 0; k < nk; k++)
+        var w = cars[copIdx[k]]
+        if (w.active and w.mode == MODE_POLICE and (w.oOut == 1 or w.oOut == 2)) then
+            if (w.x == cx and w.y == cy) then continue end
+            if (Math.abs(w.ox - px) < 9 and Math.abs(w.oy - py) < 9) then return true end
+        end
+    end
+    var qx = cx + dirX * 34
+    var qy = cy + dirY * 34
+    // a car going through the others, or a patrol in a search, only minds Dani's car
+    var onlyPlayer = c.ghost > 0 or (c.mode == MODE_POLICE and stars > 0)
+    var nc = c.nearCars
+    var n = nc.size()
+    for (var j = 0; j < n; j++)
+        var o = nc[j]
+        if (not o.active) then continue end
+        var ox = o.x
+        var oy = o.y
+        if (ox == cx and oy == cy) then continue end
+        if (onlyPlayer and o.mode != MODE_PLAYER) then continue end
+        if (Math.abs(ox - px) < 13 and Math.abs(oy - py) < 13) then return true end
+        if (Math.abs(ox - qx) < 11 and Math.abs(oy - qy) < 11) then return true end
+    end
+    if (inCar < 0 and Math.abs(daniX - px) < 11 and Math.abs(daniY - py) < 11) then return true end
+    var np = c.nearPeds
+    var m = np.size()
+    for (var q = 0; q < m; q++)
+        var p = np[q]
+        var fx = p.x - px
+        if (fx >= 9 or fx <= -9) then continue end
+        if (p.active and p.dead <= 0 and Math.abs(p.y - py) < 9) then return true end
+    end
+    return false
+end
+
+func AiDrive(c, cruise)
+    var tx = c.wx
+    var ty = c.wy
+    if (c.wstage == 1) then
+        tx = c.w2x
+        ty = c.w2y
+    end
+    var dx = tx - c.x
+    var dy = ty - c.y
+    var d = sqrt(dx * dx + dy * dy)
+    if (d < 5) then
+        if (c.wstage == 0) then
+            c.wstage = 1
+        else
+            AiNextLeg(c)
+        end
+        return
+    end
+    dx = dx / d
+    dy = dy / d
+    var diff = AngleDiff(HeadingOf(dx, dy), c.a)
+    c.a = WrapAngle(c.a + Clamp(diff, -0.16, 0.16))
+    var target = cruise
+    if (Math.abs(diff) > 0.5) then target = cruise * 0.45 end
+    if (c.ghost > 0) then c.ghost = c.ghost - DT end
+    if (AiBlocked(c, dx, dy)) then
+        target = 0.0
+        // a driver held up in front of the screen leans on the horn
+        if (c.stuck < 1.6 and c.stuck + DT >= 1.6 and c.mode == MODE_TRAFFIC and OnScreen(c.x, c.y, 0)) then
+            Sfx(392, 260, Sound.SQUARE, 0.3)
+        end
+        c.stuck = c.stuck + DT
+        if (c.stuck > 12) then
+            c.ghost = 2.5
+            c.stuck = 6.0
+        end
+    else
+        c.stuck = 0.0
+    end
+    if (c.spd < target) then
+        c.spd = Math.min(target, c.spd + 70 * DT)
+    else
+        c.spd = Math.max(target, c.spd - 200 * DT)
+    end
+    c.vx = dx * c.spd
+    c.vy = dy * c.spd
+    c.x = c.x + c.vx * DT
+    c.y = c.y + c.vy * DT
+end
+
+// Puts a car on a street, out of view: between minDist and maxDist from the
+// middle of the screen.
+func PlaceOnRoad(c, minDist, maxDist)
+    for (var tries = 0; tries < 40; tries++)
+        var a = random(0, NODE_COUNT - 1)
+        if (Math.abs(NODE_X[a] - camX - 160) > maxDist + 200 or Math.abs(NODE_Y[a] - camY - 120) > maxDist + 200) then continue end
+        var list = adjN[a]
+        var brs = adjBridge[a]
+        var k = random(0, list.size() - 1)
+        if (brs[k] == 1) then continue end
+        AiSetLeg(c, a, list[k])
+        // somewhere along the street, not always at its start
+        var f = random(0, 80) / 100.0
+        var px = c.wx + (c.w2x - c.wx) * f
+        var py = c.wy + (c.w2y - c.wy) * f
+        var d = Dist(px, py, camX + 160, camY + 120)
+        if (d < minDist or d > maxDist) then continue end
+        if (OnScreen(px, py, 30)) then continue end
+        if (not FreeOfCars(px, py, 26.0, -1)) then continue end
+        c.x = px
+        c.y = py
+        c.a = HeadingOf(c.w2x - c.wx, c.w2y - c.wy)
+        c.wstage = 1
+        c.spd = 0.0
+        c.stuck = 0.0
+        c.offroad = false
+        nearEpoch = nearEpoch + 1
+        return true
+    end
+    return false
+end
+
+const TRAFFIC_COUNT = 8
+var TRAFFIC_ROWS = [ROW_RED, ROW_GREY, ROW_GREEN, ROW_TAXI, ROW_RED, ROW_VAN, ROW_GREY, ROW_TAXI]
+
+func SpawnTraffic()
+    for (var i = 0; i < TRAFFIC_COUNT; i++)
+        var kind = KIND_SEDAN
+        if (TRAFFIC_ROWS[i] == ROW_VAN) then kind = KIND_VAN end
+        var idx = NewCar(kind, TRAFFIC_ROWS[i], 0, 0, 0, MODE_TRAFFIC)
+        if (idx >= 0) then
+            var c = cars[idx]
+            if (not PlaceOnRoad(c, 0, 700)) then c.active = false end
+        end
+    end
+end
+
+func UpdateTraffic()
+    var n = cars.size()
+    var moving = 0
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if (not c.active) then continue end
+        if (c.mode == MODE_TRAFFIC and c.hp <= 0) then
+            // its engine is dead: it stays where it stopped
+            c.mode = MODE_PARKED
+            c.wasTraffic = true
+            c.vx = 0.0
+            c.vy = 0.0
+            c.spd = 0.0
+            continue
+        end
+        if (c.mode == MODE_TRAFFIC) then
+            moving++
+            var cruise = 52.0
+            if (c.nFrom >= 29 and c.nTo >= 29) then cruise = 78.0 end     // the ring road
+            AiDrive(c, cruise)
+            // a car jammed out of sight goes somewhere else
+            if (c.stuck > 7 and (not OnScreen(c.x, c.y, 40))) then PlaceOnRoad(c, 240, 600) end
+            // the traffic stays around Dani: a car left far behind comes back ahead
+            if (((frameCount + j * 13) mod 60) == 0 and Dist(c.x, c.y, camX + 160, camY + 120) > 620) then PlaceOnRoad(c, 220, 520) end
+        elsif (c.mode == MODE_PARKED and (not c.mission) and (not c.owned) and j > 3) then
+            // nothing here: parked cars just stay
+        end
+    end
+    // a car Dani took and left far away, or one left dead in the street, goes
+    // back to being traffic
+    if ((frameCount mod 90) == 0 and moving < TRAFFIC_COUNT) then
+        for (var q = 4; q < n; q++)
+            var o = cars[q]
+            if (o.active and o.mode == MODE_PARKED and (o.owned or o.wasTraffic) and (not o.mission) and (not o.loaded) and q != inCar) then
+                if (Dist(o.x, o.y, PlayerX(), PlayerY()) > 420 and moving < TRAFFIC_COUNT) then
+                    if (PlaceOnRoad(o, 240, 600)) then
+                        o.mode = MODE_TRAFFIC
+                        o.owned = false
+                        o.wasTraffic = false
+                        o.hp = K_HP[o.kind]
+                        moving++
+                    end
+                end
+            end
+        end
+    end
+end
+
+// ---- people on the sidewalks -------------------------------------------------------
+func PedPickStep(p)
+    // keep going, sometimes turn, almost never go back
+    var cx = int(p.x / TILE)
+    var cy = int(p.y / TILE)
+    var ox = [p.dx, 0 - p.dy, p.dy, 0 - p.dx]
+    var oy = [p.dy, p.dx, 0 - p.dx, 0 - p.dy]
+    var weight = [70, 12, 12, 1]
+    var total = 0
+    var ok = [false, false, false, false]
+    for (var k = 0; k < 4; k++)
+        if (CellAt(cx + ox[k], cy + oy[k]) == p.ground) then
+            ok[k] = true
+            total = total + weight[k]
+        end
+    end
+    if (total == 0) then
+        // off the sidewalk (thrown, or after running): back to the nearest one
+        p.tx = cx * TILE + 8
+        p.ty = cy * TILE + 8
+        for (var r = 4; r >= 1; r--)
+            if (CellAt(cx + r, cy) == p.ground) then p.tx = (cx + r) * TILE + 8 end
+            if (CellAt(cx - r, cy) == p.ground) then p.tx = (cx - r) * TILE + 8 end
+        end
+        for (var r2 = 4; r2 >= 1; r2--)
+            if (CellAt(cx, cy + r2) == p.ground) then
+                p.tx = cx * TILE + 8
+                p.ty = (cy + r2) * TILE + 8
+            end
+            if (CellAt(cx, cy - r2) == p.ground) then
+                p.tx = cx * TILE + 8
+                p.ty = (cy - r2) * TILE + 8
+            end
+        end
+        return
+    end
+    var roll = random(0, total - 1)
+    for (var k2 = 0; k2 < 4; k2++)
+        if (ok[k2]) then
+            if (roll < weight[k2]) then
+                p.dx = ox[k2]
+                p.dy = oy[k2]
+                p.tx = (cx + p.dx) * TILE + 5 + random(0, 6)
+                p.ty = (cy + p.dy) * TILE + 5 + random(0, 6)
+                return
+            end
+            roll = roll - weight[k2]
+        end
+    end
+end
+
+// Puts someone on a sidewalk cell near the camera but out of view.
+func PlacePed(p, ground, anywhere)
+    for (var tries = 0; tries < 12; tries++)
+        var cx = int((camX + 160) / TILE) + random(-17, 17)
+        var cy = int((camY + 120) / TILE) + random(-14, 14)
+        if (CellAt(cx, cy) != ground) then continue end
+        var px = cx * TILE + 8
+        var py = cy * TILE + 8
+        if ((not anywhere) and OnScreen(px, py, 16)) then continue end
+        p.active = true
+        p.x = px
+        p.y = py
+        p.ground = ground
+        p.scare = 0.0
+        p.push = 0.0
+        p.dead = 0.0
+        var dirs = [1, 0, -1, 0, 0, 1, 0, -1]
+        var k = random(0, 3)
+        p.dx = dirs[k * 2]
+        p.dy = dirs[k * 2 + 1]
+        PedPickStep(p)
+        p.nearAt = -1000
+        pedEpoch = pedEpoch + 1
+        return true
+    end
+    return false
+end
+
+func SpawnPeds()
+    for (var i = 0; i < MAX_PEDS; i++)
+        var p = Ped()
+        p.skin = 2 + (i mod 3)
+        peds.append(p)
+        PlacePed(p, V_WALK, true)
+    end
+end
+
+var DIR_OF = [0, 0, 0, 0]
+
+func PedDir(dx, dy)
+    if (dx > 0) then return 2 end
+    if (dx < 0) then return 6 end
+    if (dy > 0) then return 4 end
+    return 0
+end
+
+// Everybody near a spot runs away from it.
+func PedPanic(x, y)
+    var n = peds.size()
+    for (var i = 0; i < n; i++)
+        var p = peds[i]
+        if ((not p.active) or p.dead > 0 or p.push > 0) then continue end
+        var d = Dist(x, y, p.x, p.y)
+        if (d < 100 and d > 1) then
+            p.vx = (p.x - x) / d * 80
+            p.vy = (p.y - y) / d * 80
+            p.push = 1.3
+        end
+    end
+end
+
+// Who walks looks at the cars around only every few steps, as the cars do
+// (AiLookAround), and in between minds only the ones that were near.
+func PedLookAround(p)
+    if (p.nearCars == nil) then p.nearCars = [] end
+    var pc = p.nearCars
+    pc.clear()
+    var px = p.x
+    var py = p.y
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if (not c.active) then continue end
+        var ex = c.x - px
+        if (ex > NEAR_REACH or ex < 0 - NEAR_REACH) then continue end
+        var ey = c.y - py
+        if (ey > NEAR_REACH or ey < 0 - NEAR_REACH) then continue end
+        pc.append(c)
+    end
+    p.nearAt = frameCount
+    p.nearEpoch = nearEpoch
+end
+
+func UpdatePeds()
+    evPedHit = false
+    evPedKilled = false
+    var n = peds.size()
+    for (var i = 0; i < n; i++)
+        var p = peds[i]
+        if (not p.active) then
+            if ((frameCount mod 20) == i) then PlacePed(p, V_WALK, false) end
+            continue
+        end
+        // run over: the body stays a while and then is gone
+        if (p.dead > 0) then
+            p.dead = p.dead - DT
+            if (p.dead <= 0) then p.active = false end
+            continue
+        end
+        // too far from the camera: used again nearer
+        if (Math.abs(p.x - camX - 160) > 330 or Math.abs(p.y - camY - 120) > 270) then
+            p.active = false
+            continue
+        end
+        // thrown aside by a car, or running from a fright
+        if (p.push > 0) then
+            p.push = p.push - DT
+            ResolveCircle(p.x + p.vx * DT, p.y + p.vy * DT, 3.0, FOOT_BLOCK)
+            p.x = rcX
+            p.y = rcY
+            p.phase = p.phase + 2
+            if (Math.abs(p.vx) > Math.abs(p.vy)) then
+                p.dx = Math.sign(p.vx)
+                p.dy = 0
+            else
+                p.dx = 0
+                p.dy = Math.sign(p.vy)
+            end
+            if (p.push <= 0) then PedPickStep(p) end
+            continue
+        end
+        // the cars around: is one coming this way, or already here?
+        var busy = false
+        var age = frameCount - p.nearAt
+        if (age >= NEAR_STEPS or age < 0 or p.nearEpoch != nearEpoch) then PedLookAround(p) end
+        var pc = p.nearCars
+        var m = pc.size()
+        for (var j = 0; j < m; j++)
+            if (busy) then continue end
+            var c = pc[j]
+            if ((not c.active) or c.mode == MODE_PARKED) then continue end
+            var dx = p.x - c.x
+            if (dx > 40 or dx < -40) then continue end
+            var dy = p.y - c.y
+            if (dy > 40 or dy < -40) then continue end
+            var sp = CarSpeed(c)
+            if (sp < 12) then continue end
+            // where the person is as the car sees it: how far ahead on its
+            // way, and how far to one side of its middle line
+            var ux = c.vx / sp
+            var uy = c.vy / sp
+            var ahead = dx * ux + dy * uy
+            var side = dy * ux - dx * uy
+            var halfW = K_RAD[c.kind]
+            var nose = K_OFF[c.kind] + K_RAD[c.kind]
+            var out = 1.0
+            if (side < 0) then out = -1.0 end
+            if (c.mode == MODE_PLAYER and ahead > 0 and ahead < nose + 4 and Math.abs(side) < halfW + 3) then
+                busy = true
+                if (sp >= RUN_OVER_SPEED and Math.abs(side) <= halfW * RUN_OVER_BAND) then
+                    // caught by the middle of the car: run over
+                    p.dead = BODY_SECONDS
+                    evPedKilled = true
+                    SfxCrash(0.6)
+                    camShake = 3.0
+                    PedPanic(p.x, p.y)
+                else
+                    // caught by a corner: thrown to that side, and still alive
+                    var throw = 40 + sp * 0.8
+                    p.vx = (0 - uy) * out * throw + ux * sp * 0.35
+                    p.vy = ux * out * throw + uy * sp * 0.35
+                    p.push = 0.35
+                    if (sp > 30) then evPedHit = true end
+                    Sfx(160, 70, Sound.SQUARE, 0.3)
+                end
+            else
+                // People step out of the way of a car that comes slowly. The
+                // faster it comes the later they see it, and from the speed
+                // of a brisk drive on they do not see it at all.
+                var reach = nose + Clamp(14.0 - (sp - 35.0) * 0.7, 0.0, 14.0)
+                if (ahead > -4 and ahead < reach and Math.abs(side) < halfW + 6) then
+                    ResolveCircle(p.x - uy * out * 55 * DT, p.y + ux * out * 55 * DT, 3.0, FOOT_BLOCK)
+                    p.x = rcX
+                    p.y = rcY
+                    p.scare = 0.6
+                    p.phase = p.phase + 2
+                    busy = true
+                end
+            end
+        end
+        if (busy) then continue end
+        if (p.scare > 0) then
+            p.scare = p.scare - DT
+            if (p.scare <= 0) then PedPickStep(p) end
+            continue
+        end
+        var tx = p.tx - p.x
+        var ty = p.ty - p.y
+        var td = sqrt(tx * tx + ty * ty)
+        if (td < 1.5) then
+            PedPickStep(p)
+        else
+            p.x = p.x + tx / td * 22 * DT
+            p.y = p.y + ty / td * 22 * DT
+            p.phase = p.phase + 1
+        end
+    end
+end
+
+// Who has been run over lies on the street: drawn before the cars, which go
+// over. The body blinks before it is taken away.
+func DrawBodies()
+    var n = peds.size()
+    for (var i = 0; i < n; i++)
+        var p = peds[i]
+        if ((not p.active) or p.dead <= 0) then continue end
+        if (p.dead < 1.5 and ((frameCount div 3) mod 2) == 0) then continue end
+        if (not OnScreen(p.x, p.y, 16)) then continue end
+        sprPeople.frame = p.skin * PERSON_FRAMES + FRAME_LYING
+        sprPeople.flipX = false
+        sprPeople.x = int(p.x) - camX
+        sprPeople.y = int(p.y) - camY - 3
+        Draw.sprite(sprPeople)
+    end
+    // an officer who is down
+    var m = cars.size()
+    for (var j = 0; j < m; j++)
+        var c = cars[j]
+        if ((not c.active) or c.mode != MODE_POLICE or c.oOut != 3 or c.oDown <= 0) then continue end
+        if (c.oDown < 1.5 and ((frameCount div 3) mod 2) == 0) then continue end
+        if (not OnScreen(c.ox, c.oy, 16)) then continue end
+        sprPeople.frame = SKIN_POLICE * PERSON_FRAMES + FRAME_LYING
+        sprPeople.flipX = false
+        sprPeople.x = int(c.ox) - camX
+        sprPeople.y = int(c.oy) - camY - 3
+        Draw.sprite(sprPeople)
+    end
+end
+
+// The same picture DrawPerson gives, without a call for each one: there are
+// many, and on a board every call counts.
+func DrawPeds()
+    var n = peds.size()
+    var x0 = camX - 16
+    var x1 = camX + SCREEN_W + 16
+    var y0 = camY - 16
+    var y1 = camY + SCREEN_H + 16
+    Draw.color = 0x0E1018            // the shadow under the feet
+    for (var i = 0; i < n; i++)
+        var p = peds[i]
+        if ((not p.active) or p.dead > 0) then continue end
+        var wx = p.x
+        if (wx <= x0 or wx >= x1) then continue end
+        var wy = p.y
+        if (wy <= y0 or wy >= y1) then continue end
+        var sx = int(wx) - camX
+        var sy = int(wy) - camY
+        Draw.rect(sx - 5, sy + 4, 10, 1, true)
+        var dir = 0
+        if (p.dx > 0) then
+            dir = 2
+        elsif (p.dx < 0) then
+            dir = 6
+        elsif (p.dy > 0) then
+            dir = 4
+        end
+        sprPeople.frame = p.skin * PERSON_FRAMES + PERSON_VIEW[dir] * 3 + WALK_CYCLE[(p.phase div 6) mod 4]
+        sprPeople.flipX = PERSON_FLIP[dir]
+        sprPeople.x = sx
+        sprPeople.y = sy - 3
+        Draw.sprite(sprPeople)
+    end
+end
+
+// ---- the harbour police --------------------------------------------------------------
+var seenNow = false
+var holdNow = false         // an officer on foot has got to Dani
+var unseen = 0.0
+var bustT = 0.0
+var evBusted = false
+var offenceCool = 0.0
+
+// With no patrol near, a killing still has witnesses: somebody on the street
+// calls it in, and a patrol comes to see.
+const CALL_NEAR = 100.0         // a person this near has seen it
+const CALL_SECONDS = 4.0        // what the call takes
+const CALL_PATIENCE = 10.0      // the patrol comes from far: the search lasts this much longer
+var callT = 0.0                 // seconds until the police know, or 0
+var callX = 0.0                 // where it happened
+var callY = 0.0
+
+// Each patrol has one officer. He drives; when the patrol gets to Dani on
+// foot he stops the car and goes after him on his own feet.
+const OFFICER_SPEED = 72.0      // px/s: faster than Dani walking, slower than Dani running
+const OFFICER_OUT_AT = 55.0     // the patrol stops this near and he gets out
+const OFFICER_HOLD = 13.0       // this near, with one star, he is making the arrest
+const OFFICER_KEEP = 70.0       // with two stars he stays this far and shoots
+const OFFICER_GIVE_UP = 4.0     // seconds without seeing Dani before he walks back
+const OFFICER_MAX_WAY = 30      // cells: a longer way round is not worth walking
+
+// Can this patrol still do anything? Not with its officer down, nor with its
+// engine dead and him still inside.
+func CopAwake(c)
+    if ((not c.active) or c.mode != MODE_POLICE or c.oOut == 3) then return false end
+    if (c.oOut == 0 and c.hp <= 0) then return false end
+    return true
+end
+
+// Where the officer is: in the car, or on the street.
+func CopEyeX(c)
+    if (c.oOut != 0) then return c.ox end
+    return c.x
+end
+
+func CopEyeY(c)
+    if (c.oOut != 0) then return c.oy end
+    return c.y
+end
+
+func CopSees(c)
+    if (not CopAwake(c)) then return false end
+    var px = PlayerX()
+    var py = PlayerY()
+    var ex = CopEyeX(c)
+    var ey = CopEyeY(c)
+    if (Dist(ex, ey, px, py) > 170) then return false end
+    return CanSee(ex, ey, px, py)
+end
+
+func RaiseStars(n)
+    if (n <= stars) then return end
+    stars = n
+    unseen = 0.0
+    bustT = 0.0
+    lastSeenX = PlayerX()
+    lastSeenY = PlayerY()
+    SfxSlide(600, 1100, 350, Sound.SQUARE, 0.5)
+end
+
+// Something illegal has just happened. It only counts with a patrol watching.
+func Offence()
+    if (offenceCool > 0) then return end
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if (c.active and c.mode == MODE_POLICE and CopSees(c)) then
+            offenceCool = 4.0
+            if (stars == 0) then
+                RaiseStars(1)
+                Toast("A patrol saw that!", COL_RED)
+            elsif (stars == 1) then
+                RaiseStars(2)
+                Toast("Second patrol on its way!", COL_RED)
+            end
+            return
+        end
+    end
+end
+
+// Is any patrol looking at Dani right now?
+func Witnessed()
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if (c.active and c.mode == MODE_POLICE and CopSees(c)) then return true end
+    end
+    return false
+end
+
+// Dani has just killed someone at (x, y) and no patrol noticed. If anybody
+// else is near enough to have seen it, the police get a call in a moment.
+func WitnessCall(x, y)
+    if (stars > 0 or callT > 0) then return end
+    var n = peds.size()
+    for (var i = 0; i < n; i++)
+        var p = peds[i]
+        if ((not p.active) or p.dead > 0) then continue end
+        if (Dist(x, y, p.x, p.y) < CALL_NEAR) then
+            callT = CALL_SECONDS
+            callX = x
+            callY = y
+            return
+        end
+    end
+end
+
+// The call gets through: one star, and the patrol drives to where it happened.
+func UpdateWitnessCall()
+    if (callT <= 0) then return end
+    callT = callT - DT
+    if (callT > 0) then return end
+    callT = 0.0
+    if (stars > 0) then return end
+    RaiseStars(1)
+    lastSeenX = callX
+    lastSeenY = callY
+    unseen = 0 - CALL_PATIENCE
+    Toast("Somebody called the police!", COL_RED)
+end
+
+func ClearStars()
+    stars = 0
+    unseen = 0.0
+    bustT = 0.0
+    offenceCool = 0.0
+    callT = 0.0
+end
+
+func CountCops()
+    var k = 0
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if (CopAwake(c)) then k++ end
+    end
+    return k
+end
+
+func SpawnCop(minDist)
+    var idx = NewCar(KIND_SEDAN, ROW_POLICE, 0, 0, 0, MODE_POLICE)
+    if (idx < 0) then return -1 end
+    var c = cars[idx]
+    if (not PlaceOnRoad(c, minDist, minDist + 500)) then
+        c.active = false
+        return -1
+    end
+    return idx
+end
+
+// A patrol that left the lanes to chase: straight at a point, pushed by walls.
+func CopSteer(c, tx, ty, top, stopAt)
+    var dx = tx - c.x
+    var dy = ty - c.y
+    var d = sqrt(dx * dx + dy * dy)
+    if (d < 0.5) then return d end
+    var diff = AngleDiff(HeadingOf(dx, dy), c.a)
+    c.a = WrapAngle(c.a + Clamp(diff, -0.11, 0.11))
+    var target = top
+    if (Math.abs(diff) > 1.0) then target = 38.0 end
+    if (stopAt > 0) then
+        // close to Dani: slow down early and never drive into him
+        if (d < stopAt * 3 and target > 45.0) then target = 45.0 end
+        if (d < stopAt) then
+            target = 0.0
+            c.spd = 0.0
+        end
+    end
+    if (c.spd < target) then
+        c.spd = Math.min(target, c.spd + 110 * DT)
+    else
+        c.spd = Math.max(target, c.spd - 260 * DT)
+    end
+    c.vx = Math.sin(c.a) * c.spd
+    c.vy = 0 - Math.cos(c.a) * c.spd
+    c.x = c.x + c.vx * DT
+    c.y = c.y + c.vy * DT
+    if (CarVsTiles(c) > 20) then c.spd = c.spd * 0.5 end
+    // jammed against something for a while: give up the straight line
+    if (c.spd < 12 and target > 0) then
+        c.stuck = c.stuck + DT
+    else
+        c.stuck = 0.0
+    end
+    return d
+end
+
+// The heading, of Dani's eight, that looks along (dx, dy).
+func Dir8Of(dx, dy)
+    return ((Frame16(HeadingOf(dx, dy)) + 1) div 2) mod 8
+end
+
+// The officer gets out by the driver's door, or by the other one if that side
+// is blocked. False if there is no room on either.
+func OfficerOut(c)
+    var rx = Math.cos(c.a)
+    var ry = Math.sin(c.a)
+    for (var s = 0; s < 2; s++)
+        var side = -1
+        if (s == 1) then side = 1 end
+        var px = c.x + rx * 13 * side
+        var py = c.y + ry * 13 * side
+        if (CircleFree(px, py, 4.5, FOOT_BLOCK)) then
+            c.ox = px
+            c.oy = py
+            c.oOut = 1
+            c.oHp = 2
+            c.oLost = 0.0
+            c.oStall = 0.0
+            c.oPlan = 0.0
+            c.oAim = 0.0
+            c.oPhase = 0
+            c.oWalk = false
+            c.oDir = Dir8Of(PlayerX() - px, PlayerY() - py)
+            c.fire = 0.7
+            c.vx = 0.0
+            c.vy = 0.0
+            c.spd = 0.0
+            Sfx(260, 50, Sound.SQUARE, 0.25)
+            return true
+        end
+    end
+    return false
+end
+
+func OfficerDown(c)
+    c.oOut = 3
+    c.oDown = BODY_SECONDS
+    c.oWalk = false
+    SfxCrash(0.4)
+    PedPanic(c.ox, c.oy)
+end
+
+// One step towards a point. Walls always stop him; so do cars, unless he is
+// told to squeeze past them. Returns how far he really got.
+func OfficerWalk(c, tx, ty, cars)
+    var dx = tx - c.ox
+    var dy = ty - c.oy
+    var d = sqrt(dx * dx + dy * dy)
+    if (d < 0.5) then return 0.0 end
+    var step = OFFICER_SPEED * DT
+    if (step > d) then step = d end
+    var nx = c.ox + dx / d * step
+    var ny = c.oy + dy / d * step
+    if (cars) then
+        FootVsCars(nx, ny, 4.0)
+        nx = rcX
+        ny = rcY
+    end
+    ResolveCircle(nx, ny, 4.0, FOOT_BLOCK)
+    nx = rcX
+    ny = rcY
+    var moved = Dist(c.ox, c.oy, nx, ny)
+    c.ox = nx
+    c.oy = ny
+    c.oDir = Dir8Of(dx, dy)
+    c.oPhase = c.oPhase + 2
+    c.oWalk = true
+    return moved
+end
+
+// Where the officer walks next to get to (tx, ty). With nothing in the
+// straight line, there. With a fence, a wall or water in between, the map
+// finds the way round and he takes the farthest cell of it that he can walk
+// straight to; held up, the very next one. Worked out a few times a second.
+func OfficerPlan(c, tx, ty)
+    c.oPlan = 0.3
+    c.oWayX = tx
+    c.oWayY = ty
+    c.oWayLen = 0
+    var sx = int(c.ox / TILE)
+    var sy = int(c.oy / TILE)
+    var gx = int(tx / TILE)
+    var gy = int(ty / TILE)
+    if (c.oStall < 0.4) then
+        if (cityCells.see(sx, sy, gx, gy, FOOT_SOLIDS)) then return end
+    end
+    var p = cityCells.path(sx, sy, gx, gy)
+    if (p == nil) then
+        c.oWayLen = -1
+        return
+    end
+    var n = p.size() div 2
+    if (n < 2) then return end
+    c.oWayLen = n - 1
+    var k = 1
+    if (c.oStall < 0.4) then
+        var top = n - 1
+        if (top > 8) then top = 8 end
+        for (var i = 2; i <= top; i++)
+            if (cityCells.see(sx, sy, p[i * 2], p[i * 2 + 1], FOOT_SOLIDS)) then k = i end
+        end
+    end
+    c.oWayX = p[k * 2] * TILE + 8
+    c.oWayY = p[k * 2 + 1] * TILE + 8
+end
+
+// One step of the way to (tx, ty), round whatever is in between. Returns how
+// far he got.
+func OfficerGo(c, tx, ty, cars)
+    c.oPlan = c.oPlan - DT
+    if (c.oPlan <= 0) then OfficerPlan(c, tx, ty) end
+    if (c.oWayLen <= 0) then return OfficerWalk(c, tx, ty, cars) end
+    // at the cell he was going to: look for the next one
+    if (Dist(c.ox, c.oy, c.oWayX, c.oWayY) < 2) then OfficerPlan(c, tx, ty) end
+    if (c.oWayLen <= 0) then return OfficerWalk(c, tx, ty, cars) end
+    return OfficerWalk(c, c.oWayX, c.oWayY, cars)
+end
+
+// An officer out of his car: after Dani, or on his way back to the wheel.
+func UpdateOfficer(c)
+    var px = PlayerX()
+    var py = PlayerY()
+    c.oWalk = false
+    c.vx = 0.0
+    c.vy = 0.0
+    c.spd = 0.0
+    if (c.oAim > 0) then c.oAim = c.oAim - DT end
+    // left behind with a dead car: taken away once nobody looks
+    if (c.hp <= 0 and (not OnScreen(c.ox, c.oy, 40)) and (not OnScreen(c.x, c.y, 60))) then
+        c.active = false
+        return
+    end
+    var d = Dist(c.ox, c.oy, px, py)
+    var sees = false
+    if (d < 170) then sees = CanSee(c.ox, c.oy, px, py) end
+    if (sees and stars > 0) then
+        seenNow = true
+        lastSeenX = px
+        lastSeenY = py
+        c.oLost = 0.0
+    else
+        c.oLost = c.oLost + DT
+    end
+    // caught by the nose of the car Dani drives: run over
+    if (inCar >= 0) then
+        var pc = cars[inCar]
+        var sp = CarSpeed(pc)
+        if (sp > 25) then
+            var ux = pc.vx / sp
+            var uy = pc.vy / sp
+            var ahead = (c.ox - pc.x) * ux + (c.oy - pc.y) * uy
+            var side = (c.oy - pc.y) * ux - (c.ox - pc.x) * uy
+            if (ahead > 0 and ahead < K_OFF[pc.kind] + K_RAD[pc.kind] + 4 and Math.abs(side) < K_RAD[pc.kind] + 2) then
+                OfficerDown(c)
+                camShake = 3.0
+                if (stars < 2) then Toast("You ran over an officer!", COL_RED) end
+                RaiseStars(2)
+                return
+            end
+        end
+    end
+    if (c.oOut == 1) then
+        // Dani drove off, got away or the search is over: back to the car
+        if (stars == 0 or inCar >= 0 or c.oLost > OFFICER_GIVE_UP or d > 220) then
+            c.oOut = 2
+            c.oStall = 0.0
+            c.oPlan = 0.0
+            return
+        end
+        var tx = lastSeenX
+        var ty = lastSeenY
+        var keep = 8.0
+        if (sees) then
+            tx = px
+            ty = py
+            if (stars >= 2) then keep = OFFICER_KEEP end
+        end
+        if (Dist(c.ox, c.oy, tx, ty) > keep) then
+            var moved = OfficerGo(c, tx, ty, true)
+            if (moved < OFFICER_SPEED * DT * 0.3) then
+                c.oStall = c.oStall + DT
+            else
+                c.oStall = 0.0
+            end
+            // No way on foot, too long a way round, or held up by something:
+            // he gives up, and the patrol looks for another way before it
+            // comes straight again.
+            if (c.oWayLen < 0 or c.oWayLen > OFFICER_MAX_WAY or c.oStall > 2.5) then
+                c.oOut = 2
+                c.oStall = 0.0
+                c.oPlan = 0.0
+                c.oTired = 6.0
+                c.ghost = 5.0
+            end
+        elsif (sees) then
+            c.oDir = Dir8Of(px - c.ox, py - c.oy)
+        end
+        if (stars == 1 and inCar < 0 and d < OFFICER_HOLD) then holdNow = true end
+        return
+    end
+    // walking back: Dani shows up on foot again, and he turns round
+    if (stars > 0 and inCar < 0 and sees and d < 150 and c.oTired <= 0) then
+        c.oOut = 1
+        c.oStall = 0.0
+        c.oPlan = 0.0
+        return
+    end
+    // at the door, or out of view (then nobody sees how he gets there)
+    if (Dist(c.ox, c.oy, c.x, c.y) < 18 or (not OnScreen(c.ox, c.oy, 16))) then
+        c.oOut = 0
+        c.offroad = true
+        c.stuck = 0.0
+        if (OnScreen(c.x, c.y, 0)) then Sfx(260, 50, Sound.SQUARE, 0.25) end
+        return
+    end
+    // held up for too long by a car in his way, he squeezes past it
+    var free = c.oStall < 4.0
+    var back = OfficerGo(c, c.x, c.y, free)
+    if (back < OFFICER_SPEED * DT * 0.3) then
+        c.oStall = c.oStall + DT
+    elsif (free) then
+        c.oStall = 0.0
+    end
+end
+
+func UpdatePolice()
+    evBusted = false
+    holdNow = false
+    if (offenceCool > 0) then offenceCool = offenceCool - DT end
+    UpdateWitnessCall()
+    seenNow = false
+    var near = false
+    var px = PlayerX()
+    var py = PlayerY()
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if ((not c.active) or c.mode != MODE_POLICE) then continue end
+        if (c.oTired > 0) then c.oTired = c.oTired - DT end
+        if (c.oOut == 3) then
+            // its officer is down: the car stays there until nobody looks
+            if (c.oDown > 0) then c.oDown = c.oDown - DT end
+            c.vx = 0.0
+            c.vy = 0.0
+            c.spd = 0.0
+            if ((not OnScreen(c.x, c.y, 60)) and (c.oDown <= 0 or (not OnScreen(c.ox, c.oy, 30)))) then c.active = false end
+            continue
+        end
+        if (c.oOut != 0) then
+            UpdateOfficer(c)
+            continue
+        end
+        if (c.hp <= 0) then
+            // its engine is dead. With Dani near and on foot the officer goes on
+            // without it; if not, the car is taken away once out of view.
+            c.vx = 0.0
+            c.vy = 0.0
+            c.spd = 0.0
+            var chase = false
+            if (stars > 0 and inCar < 0 and Dist(c.x, c.y, px, py) < 150) then chase = CanSee(c.x, c.y, px, py) end
+            if (chase and c.oTired <= 0) then
+                OfficerOut(c)
+            elsif (not OnScreen(c.x, c.y, 60)) then
+                c.active = false
+            end
+            continue
+        end
+        if (stars == 0) then
+            if (c.parkedCop) then continue end
+            if (c.offroad) then
+                var nn = NearestNode(c.x, c.y)
+                if (CopSteer(c, NODE_X[nn], NODE_Y[nn], 60.0, 0.0) < 14) then
+                    c.offroad = false
+                    c.nFrom = nn
+                    c.nTo = nn
+                    AiNextLeg(c)
+                end
+            else
+                AiDrive(c, 48.0)
+            end
+            continue
+        end
+        c.parkedCop = false
+        var d = Dist(c.x, c.y, px, py)
+        var sees = false
+        if (d < 170) then sees = CanSee(c.x, c.y, px, py) end
+        if (sees) then
+            seenNow = true
+            lastSeenX = px
+            lastSeenY = py
+        end
+        if (d < 30) then near = true end
+        if (c.ghost > 0) then c.ghost = c.ghost - DT end
+        if (sees and d < 150 and c.ghost <= 0) then
+            c.offroad = true
+            if (inCar >= 0) then
+                CopSteer(c, px, py, 104.0, 26.0)
+            else
+                // Dani is on foot: the patrol stops short of him and the officer
+                // gets out, also when the car cannot get any nearer
+                CopSteer(c, px, py, 104.0, 45.0)
+                if ((d < OFFICER_OUT_AT or c.stuck > 1.0) and c.spd < 20) then OfficerOut(c) end
+            end
+            if (c.stuck > 2.5) then
+                c.ghost = 5.0
+                c.stuck = 0.0
+            end
+        elsif (c.offroad) then
+            var nn2 = NearestNode(c.x, c.y)
+            if (CopSteer(c, NODE_X[nn2], NODE_Y[nn2], 90.0, 0.0) < 14) then
+                c.offroad = false
+                c.nFrom = nn2
+                c.nTo = nn2
+                AiNextLeg(c)
+            elsif (c.stuck > 4 and (not OnScreen(c.x, c.y, 40))) then
+                PlaceOnRoad(c, 260, 700)
+            end
+        else
+            AiDrive(c, 100.0)
+        end
+    end
+    copLights = stars > 0
+    if (stars > 0) then
+        if (seenNow) then
+            unseen = 0.0
+        else
+            unseen = unseen + DT
+        end
+        if (unseen >= 20) then
+            ClearStars()
+            Toast("You lost them.", COL_MINT)
+            Sfx(660, 120, Sound.TRIANGLE, 0.4)
+        end
+        // caught: at the wheel, with a patrol right next to the car while it
+        // stands still; on foot, by an officer who gets to Dani and stays on him
+        var held = 0.0
+        if (inCar >= 0) then
+            if (near and PlayerSpeed() < 8) then held = 1.0 end
+        elsif (holdNow) then
+            held = 2.0
+        end
+        if (held > 0) then
+            bustT = bustT + DT * held
+            if (bustT >= 3.0) then
+                evBusted = true
+                bustT = 0.0
+            end
+        else
+            bustT = Math.max(0.0, bustT - DT * 2)
+        end
+    end
+    // one patrol always does the rounds; a second one joins a two-star search
+    if ((frameCount mod 45) == 0) then
+        var want = 1
+        if (stars == 2) then want = 2 end
+        if (CountCops() < want) then SpawnCop(300) end
+    end
+end
+
+func DrawOfficers()
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if ((not c.active) or c.mode != MODE_POLICE) then continue end
+        if (c.oOut != 1 and c.oOut != 2) then continue end
+        var f = 0
+        if (c.oWalk) then f = WALK_CYCLE[(c.oPhase div 4) mod 4] end
+        if (c.oAim > 0) then f = FRAME_AIM end
+        DrawPerson(c.ox, c.oy, SKIN_POLICE, c.oDir, f)
+    end
+end
+
+func RemoveCops()
+    var n = cars.size()
+    for (var j = 0; j < n; j++)
+        var c = cars[j]
+        if (c.active and c.mode == MODE_POLICE) then c.active = false end
+    end
+end

@@ -1,0 +1,1 @@
+{ "version" : 1, "imageNodeID" : 20, "imageRelativePath" : "Images\\spritesheet.bmp", "animation" : { "fps" : 5, "alignment" : 0, "isTransparent" : true, "backgroundColor" : 4473924, "gridWidth" : 16, "gridHeight" : 16 }, "regions" : [{ "x" : 2, "y" : 95, "width" : 14, "height" : 14 }, { "x" : 18, "y" : 95, "width" : 14, "height" : 14 }] }

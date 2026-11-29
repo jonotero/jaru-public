@@ -1,0 +1,543 @@
+// POCKET GP. Four cars and the entire circuit on one fixed 320x240 screen.
+// Controls (JaruCade gamepad): joystick steer, B brake, X back on track, Start start/pause, Select demo.
+use Display,Draw,Sprite,Scene,Bitmap,GridMap,Input,Sound,Math,GC
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+import "Tracks.aru"
+import "Palm.gen.aru"
+import "Canyon.gen.aru"
+import "Harbor.gen.aru"
+
+enum MODE
+    TITLE,GRID,RACE,RESULT,CHAMPION
+end
+struct Car
+    var x=0.0,y=0.0,vx=0.0,vy=0.0,angle=0.0,speed=0.0
+    var segment=0,progress=0.0,travel=0.0,gate=1,laps=0
+    var lapStarted=0.0,lastLap=0.0,bestLap=999.0
+    var finished=false,finishRank=0,finishTime=0.0
+    var offroad=false,wrong=0.0,id=0,s=nil
+    var aiLane=0.0,passLane=0.0,passTime=0.0
+    // Last AI decision, kept between re-plans (DriveAI runs every other frame).
+    var aiSteer=0.0,aiTarget=0.0,aiDt=0.0,aiFresh=true
+    // Where the last projection onto the racing line was taken, and its distance.
+    var projX=-999.0,projY=-999.0,projDist=0.0
+end
+struct Mark
+    var x=0.0,y=0.0,age=10.0,kind=0
+end
+const PI=3.14159265359
+const INK=0x111E2A
+const WHITE=0xECEAD6
+const GOLD=0xF4BF68
+const RED=0xF47468
+const CYAN=0x78CED3
+const LAPS=5
+var draw=Display.draw
+var cars=[],marks=[],scenery=[],room=nil,path=[],trackLength=0.0
+var state=MODE.TITLE,track=1,stateTime=0.0,raceTime=0.0
+var autoPilot=false,paused=false,quit=false
+var finishCount=0,totals=[0,0,0,0],racePoints=[10,6,3,1]
+var markCursor=0,markClock=0.0,resetHold=0.0,engineClock=0.0
+var notice="",noticeTime=0.0,countBeat=0
+var colors=[0xEB5648,0x5ACDD4,0xF1C34F,0xE7D7EE]
+// HUD texts that rarely change: looked up every frame instead of rebuilt.
+var POS_TEXT=["POS 1/4","POS 2/4","POS 3/4","POS 4/4"]
+var LAP_TEXT=["LAP 1/5","LAP 2/5","LAP 3/5","LAP 4/5","LAP 5/5"]
+var trackLabel=""
+var driverNames=["YOU","CYAN","GOLD","PEARL"]
+
+func Clamp(v,a,b)
+    if (v<a) then return a end
+    if (v>b) then return b end
+    return v
+end
+func Str(v)
+    return v.toString()
+end
+func WrapAngle(a)
+    while (a>PI) a-=2*PI end
+    while (a<-PI) a+=2*PI end
+    return a
+end
+func Heading(x,y)
+    var ay=abs(y)+.00001
+    var r=0.0,a=0.0
+    if (x>=0) then r=(x-ay)/(x+ay) a=PI/4
+    else r=(x+ay)/(ay-x) a=3*PI/4 end
+    a+=(.1963*r*r-.9817)*r
+    if (y<0) then a=-a end
+    return a
+end
+func TimeText(t)
+    var sec=int(t)
+    var hundred=int((t-sec)*100)
+    var pad=""
+    if (hundred<10) then pad="0" end
+    return Str(sec)+"."+pad+Str(hundred)
+end
+func TrackMusic(name)
+    if (not audioReady) then return end
+    Sound.stopMusic() Sound.unloadMusic()
+    if (Sound.loadMusic("Music/"+name+".jmu")) then Sound.playMusic(true) end
+end
+func Beep(high)
+    if (audioReady) then
+        var pitch=460
+        if (high) then pitch=960 end
+        Sound.tone(3,pitch,70,Sound.SQUARE,100,35)
+    end
+end
+func Tell(message)
+    notice=message noticeTime=1.8
+end
+func Initialize()
+    Display.viewWidth=320 Display.viewHeight=240 Display.open(320,240) Display.mode(2)
+    Display.autoClear=false Display.showBG=false draw.font(0)
+    SetupHardware()
+    var files=["Scarlet","Cyan","Gold","Pearl"]
+    for (var i=0;i<4;i++)
+        var c=Car() c.id=i c.s=Sprite.load("Sprites/"+files[i]+".spr")
+        c.s.bodyType=Sprite.VISUAL c.s.frameRate=0 cars.append(c)
+    end
+    for (var i=0;i<24;i++) marks.append(Mark()) end
+    LoadTrack(1) state=MODE.TITLE TrackMusic("Grid")
+    println("POCKET READY memory=",memUse())
+end
+// Segments [x, y, dx, dy, length, start] of one circuit, built from its flat
+// point list. Only the loaded circuit has segments in memory.
+func BuildPath(points)
+    var segs=[],distance=0.0,count=int(len(points)/2)
+    for (var i=0;i<count;i++)
+        var j=(i+1)%count
+        var x=points[i*2],y=points[i*2+1]
+        var dx=points[j*2]-x,dy=points[j*2+1]-y
+        var length=Math.sqrt(dx*dx+dy*dy)
+        segs.append([x,y,dx,dy,length,distance])
+        distance+=length
+    end
+    return segs
+end
+func LoadTrack(n)
+    if (room!=nil) then room.scene.clearSprites() end
+    room=nil scenery=[] path=[] GC.collect()
+    track=n path=BuildPath(TRACK_POINTS[n-1])
+    trackLabel="0"+Str(n)+" "+TRACK_NAMES[n-1]
+    var last=path[len(path)-1]
+    trackLength=last[5]+last[4]
+    var entities=nil
+    if (n==1) then room=PalmLoad(nil) entities=PALM_ENTITIES
+    elsif (n==2) then room=CanyonLoad(nil) entities=CANYON_ENTITIES
+    else room=HarborLoad(nil) entities=HARBOR_ENTITIES end
+    room.scene.setCamera(0,0)
+    // Solid scenery: the sprites the scene placed with the "obstacle" tag. They
+    // are VISUAL, so they carry no physics block; contacts() only needs their
+    // collider, rotation included.
+    foreach (var e in entities) if (e.tag=="obstacle") then scenery.append(room.named[e.name]) end end
+    foreach (var c in cars) room.scene.addSprite(c.s) end
+    foreach (var m in marks) m.age=10.0 end
+    SetGrid()
+end
+func Place(c,d,lane)
+    var p=(d+trackLength*3)%trackLength
+    for (var i=0;i<len(path);i++)
+        var s=path[i]
+        if (p>=s[5] and p<=s[5]+s[4]+.02) then
+            var u=Clamp((p-s[5])/s[4],0,1)
+            c.x=s[0]+s[2]*u-s[3]/s[4]*lane
+            c.y=s[1]+s[3]*u+s[2]/s[4]*lane
+            c.angle=Heading(s[2],s[3]) c.segment=i c.progress=p
+            c.vx=0.0 c.vy=0.0 c.speed=0.0 return
+        end
+    end
+end
+func SetGrid()
+    raceTime=0.0 stateTime=0.0 finishCount=0 paused=false countBeat=0 resetHold=0.0
+    noticeTime=0.0 markClock=0.0 engineClock=0.0
+    for (var i=0;i<4;i++)
+        var c=cars[i]
+        c.laps=0 c.gate=1 c.lapStarted=0.0 c.lastLap=0.0 c.bestLap=999.0
+        c.finished=false c.finishRank=0 c.finishTime=0.0 c.wrong=0.0 c.offroad=false
+        var offset=-15-i*18
+        var lane=-5
+        if (i%2==1) then lane=5 end
+        Place(c,offset,lane) c.travel=offset
+        c.aiLane=lane c.passLane=lane c.passTime=0.0
+        c.aiFresh=true c.aiDt=0.0
+    end
+end
+func NewChampionship()
+    totals=[0,0,0,0] LoadTrack(1) BeginRace()
+end
+func BeginRace()
+    SetGrid() state=MODE.GRID
+    if (track==1) then TrackMusic("PalmRace")
+    elsif (track==2) then TrackMusic("CanyonRace")
+    else TrackMusic("HarborRace") end
+    Beep(false)
+end
+// Reuse a fixed return array to avoid per-car, per-frame allocations.
+var projection=[0.0,0.0,0,0.0,0.0]
+func Project(c,full)
+    var best=999999.0,along=0.0,bestIndex=0,qx=0.0,qy=0.0
+    var count=7
+    if (full) then count=len(path) end
+    for (var k=0;k<count;k++)
+        var i=k
+        if (not full) then i=(c.segment+k-3+len(path)*2)%len(path) end
+        var s=path[i]
+        var u=Clamp(((c.x-s[0])*s[2]+(c.y-s[1])*s[3])/(s[4]*s[4]),0,1)
+        var xx=s[0]+u*s[2],yy=s[1]+u*s[3]
+        var dist=(c.x-xx)*(c.x-xx)+(c.y-yy)*(c.y-yy)
+        if (dist<best) then best=dist along=s[5]+u*s[4] bestIndex=i qx=xx qy=yy end
+    end
+    projection[0]=along projection[1]=Math.sqrt(best) projection[2]=bestIndex projection[3]=qx projection[4]=qy
+end
+func Progress(c,p,distance,dt)
+    var before=c.progress
+    var delta=p-before
+    if (delta>trackLength/2) then delta-=trackLength end
+    if (delta<-trackLength/2) then delta+=trackLength end
+    c.progress=p c.offroad=distance>15
+    if (abs(delta)<20) then c.travel+=delta end
+    if (delta<-.1) then c.wrong+=dt else c.wrong=Clamp(c.wrong-dt,0,3) end
+    if (c.finished or delta<=0 or delta>=20 or distance>17) then return end
+    var gateAt=trackLength*c.gate/4
+    var crossed=before<gateAt and p>=gateAt
+    if (c.gate==4) then crossed=before>trackLength*.75 and p<trackLength*.25 end
+    if (crossed) then
+        c.gate++
+        if (c.gate>4) then
+            c.gate=1 c.laps++ c.lastLap=raceTime-c.lapStarted c.lapStarted=raceTime
+            if (c.lastLap<c.bestLap) then c.bestLap=c.lastLap end
+            if (c.id==0) then Beep(true) Tell("LAP "+Str(c.laps)+"  "+TimeText(c.lastLap)) end
+            if (c.laps>=LAPS) then
+                finishCount++ c.finished=true c.finishRank=finishCount c.finishTime=raceTime
+                println("FINISH track=",track," car=",c.id," rank=",finishCount," time=",raceTime)
+            end
+        end
+    end
+end
+func Rank(c)
+    if (c.finished) then return c.finishRank end
+    var rank=1
+    foreach (var other in cars)
+        if (other.id!=c.id and (other.finished or other.travel>c.travel)) then rank++ end
+    end
+    return rank
+end
+func ResetCar(c)
+    // Recover to the last projected position; never advance gates or distance.
+    Place(c,c.progress,0) c.wrong=0.0
+    if (c.id==0) then raceTime+=2 Tell("RECOVERY +2 SEC") end
+end
+var aiSteer=0.0,aiTarget=0.0,aiFrame=0
+// Small driver profiles: preferred line, pace, corner caution and look-ahead.
+var aiLines=[-2,-4.5,0,4.5],aiPaces=[86,87,84,85]
+var aiCaution=[31,36,25,30],aiLook=[22,24,20,22]
+func DriveAI(c,dt)
+    var phase=raceTime*(.53+c.id*.047)+c.id*2.1+track*.7
+    var wantedLane=aiLines[c.id]+Math.sin(phase*.61)*1.8
+    c.passTime=Clamp(c.passTime-dt,0,2)
+    if (c.passTime<=0) then
+        // Commit to one side briefly, so traffic does not cause left/right twitching.
+        var nearest=30.0,blocking=nil
+        foreach (var other in cars)
+            if (other.id!=c.id) then
+                var gap=other.progress-c.progress
+                if (gap<0) then gap+=trackLength end
+                if (gap>1 and gap<nearest) then nearest=gap blocking=other end
+            end
+        end
+        if (blocking!=nil) then
+            var s=path[c.segment]
+            var lateral=((blocking.x-c.x)*(-s[3])+(blocking.y-c.y)*s[2])/s[4]
+            if (abs(lateral)<9) then
+                c.passLane=6.0
+                if (c.aiLane+lateral>=0) then c.passLane=-6.0 end
+                c.passTime=1.4
+            end
+        end
+    end
+    if (c.passTime>0) then wantedLane=c.passLane end
+    c.aiLane+=(Clamp(wantedLane,-6,6)-c.aiLane)*Clamp(dt*2.8,0,1)
+    var ahead=c.progress+aiLook[c.id]+c.speed*.13
+    if (ahead>=trackLength) then ahead-=trackLength end
+    var targetX=c.x,targetY=c.y
+    for (var k=0;k<8;k++)
+        var i=(c.segment+k)%len(path)
+        var s=path[i]
+        if (ahead>=s[5] and ahead<=s[5]+s[4]+.02) then
+            var u=(ahead-s[5])/s[4]
+            targetX=s[0]+s[2]*u-s[3]/s[4]*c.aiLane targetY=s[1]+s[3]*u+s[2]/s[4]*c.aiLane
+            break
+        end
+    end
+    var difference=WrapAngle(Heading(targetX-c.x,targetY-c.y)-c.angle)
+    aiSteer=Clamp(difference*2.8,-1,1)
+    aiTarget=aiPaces[c.id]+Math.sin(phase)*7-Clamp(abs(difference)*aiCaution[c.id],0,36)
+    if (c.passTime>0) then aiTarget+=4 end
+end
+func MoveCar(c,steer,target,brake,dt)
+    // Reuse the projection taken at the end of the previous move while the car
+    // has barely moved since (collision pushes); recompute after any jump.
+    var dist=c.projDist
+    if (abs(c.x-c.projX)+abs(c.y-c.projY)>3) then
+        Project(c,false) c.segment=projection[2] dist=projection[1]
+    end
+    if (dist>45) then Project(c,true) c.segment=projection[2] dist=projection[1] end
+    var grass=dist>16
+    if (grass) then target=Clamp(target,0,37) end
+    var oldCos=Math.cos(c.angle),oldSin=Math.sin(c.angle)
+    var forward=c.vx*oldCos+c.vy*oldSin
+    c.angle=WrapAngle(c.angle+steer*(1.9+abs(forward)*.014)*dt)
+    var cs=Math.cos(c.angle),sn=Math.sin(c.angle)
+    forward=c.vx*cs+c.vy*sn
+    var lateral=-c.vx*sn+c.vy*cs
+    var grip=7.8
+    if (brake) then target=43 grip=3.7 end
+    if (grass) then grip=4.5 end
+    forward+=(target-forward)*Clamp(dt*3.5,0,1)
+    lateral*=Clamp(1-grip*dt,0,1)
+    c.vx=cs*forward-sn*lateral c.vy=sn*forward+cs*lateral
+    c.x=Clamp(c.x+c.vx*dt,9,311) c.y=Clamp(c.y+c.vy*dt,29,215)
+    c.speed=Math.sqrt(c.vx*c.vx+c.vy*c.vy)
+    Project(c,false) c.segment=projection[2]
+    c.projX=c.x c.projY=c.y c.projDist=projection[1]
+    Progress(c,projection[0],projection[1],dt)
+    if ((abs(lateral)>13 or (brake and abs(steer)>.15)) and c.speed>25 and markClock<=0) then
+        var m=marks[markCursor] markCursor=(markCursor+1)%len(marks)
+        m.x=c.x-cs*6 m.y=c.y-sn*6 m.age=0.0 m.kind=0
+        if (grass) then m.kind=1 end
+    end
+end
+// The body of every car is the collider of its sprite, rotated with it. The
+// native contacts() gives, per touching sprite, the unit direction that moves
+// the car out and the penetration depth; the response (push, impact) stays
+// the game's own. The sprite must carry the car position before each query.
+func Sync(c)
+    c.s.x=c.x c.s.y=c.y
+end
+func Collisions()
+    foreach (var c in cars) c.s.angle=c.angle*180/PI+90 Sync(c) end
+    // Resolve piles as well as pairs: moving one car can touch a third car.
+    for (var pass=0;pass<8;pass++)
+        var touching=false
+        for (var i=0;i<4;i++)
+            for (var j=i+1;j<4;j++)
+                var a=cars[i],b=cars[j]
+                var found=a.s.contacts(b.s)
+                if (found!=nil) then
+                    touching=true
+                    var nx=found[0][1],ny=found[0][2]
+                    var push=(found[0][3]+.05)*.5
+                    a.x+=nx*push a.y+=ny*push b.x-=nx*push b.y-=ny*push
+                    Sync(a) Sync(b)
+                    var impact=(b.vx-a.vx)*nx+(b.vy-a.vy)*ny
+                    if (impact>0) then
+                        a.vx+=nx*impact*.55 a.vy+=ny*impact*.55
+                        b.vx-=nx*impact*.55 b.vy-=ny*impact*.55
+                    end
+                end
+            end
+        end
+        foreach (var c in cars)
+            var found=c.s.contacts(scenery)
+            if (found!=nil) then
+                touching=true
+                foreach (var contact in found)
+                    var nx=contact[1],ny=contact[2]
+                    // Scenery is immovable; all separation and impact affect the car.
+                    c.x+=nx*(contact[3]+.05) c.y+=ny*(contact[3]+.05)
+                    var impact=-(c.vx*nx+c.vy*ny)
+                    if (impact>0) then
+                        c.vx+=nx*impact*1.15 c.vy+=ny*impact*1.15
+                    end
+                end
+                Sync(c)
+            end
+        end
+        if (not touching) then break end
+    end
+    foreach (var c in cars) c.speed=Math.sqrt(c.vx*c.vx+c.vy*c.vy) end
+end
+func FinishRace()
+    for (var i=0;i<4;i++) totals[i]+=racePoints[Rank(cars[i])-1] end
+    state=MODE.RESULT stateTime=0.0 TrackMusic("Podium")
+end
+func Advance()
+    if (track<3) then LoadTrack(track+1) BeginRace()
+    else state=MODE.CHAMPION stateTime=0.0 end
+end
+func Tick(dt)
+    if (paused) then return end
+    stateTime+=dt noticeTime=Clamp(noticeTime-dt,0,2)
+    foreach (var m in marks) m.age+=dt end
+    if (state==MODE.TITLE) then
+        if (stateTime>10) then autoPilot=true NewChampionship() end
+        return
+    end
+    if (state==MODE.GRID) then
+        if (int(stateTime)>countBeat and stateTime<3) then countBeat=int(stateTime) Beep(false) end
+        if (stateTime>=3) then state=MODE.RACE stateTime=0.0 Beep(true) Tell("GO!") end
+        return
+    end
+    if (state==MODE.RESULT) then
+        if (autoPilot and stateTime>4) then Advance() end
+        return
+    end
+    if (state==MODE.CHAMPION) then
+        if (autoPilot and stateTime>8) then NewChampionship() end
+        return
+    end
+    raceTime+=dt markClock-=dt engineClock-=dt aiFrame++
+    foreach (var c in cars)
+        var steer=0.0,target=99.0,brake=false
+        if (c.id>0 or autoPilot or c.finished) then
+            // Each driver re-plans every other frame, half of them on each frame;
+            // in between it keeps its last steering and target speed.
+            c.aiDt+=dt
+            if (c.aiFresh or (aiFrame+c.id)%2==0) then
+                DriveAI(c,c.aiDt) c.aiSteer=aiSteer c.aiTarget=aiTarget c.aiDt=0.0 c.aiFresh=false
+            end
+            steer=c.aiSteer target=c.aiTarget
+        else
+            c.aiFresh=true
+            if (Input.pressed(KEY.LEFT)) then steer=-1.0 end
+            if (Input.pressed(KEY.RIGHT)) then steer=1.0 end
+            brake=Input.pressed(KEY.BRAKE)
+        end
+        MoveCar(c,steer,target,brake,dt)
+    end
+    Collisions()
+    if (markClock<=0) then markClock=.045 end
+    if (audioReady and engineClock<=0) then
+        Sound.tone(3,int(70+cars[0].speed*1.3),24,Sound.SAW,70,35) engineClock=.12
+    end
+    // The first car to complete the required laps ends the race.
+    if (finishCount>0) then FinishRace() end
+end
+func Label(x,y,text,color)
+    draw.color=color draw.text(x,y,text)
+end
+func Panel(x,y,w,h)
+    draw.color=INK draw.rect(x,y,w,h,true)
+    draw.color=0x6E9893 draw.rect(x,y,w,h,false)
+    draw.color=GOLD draw.line(x+2,y,x+26,y)
+end
+var glyphs=[[30,17,17,30,16,16,16],[14,17,17,17,17,17,14],[15,16,16,16,16,16,15],[17,18,20,24,20,18,17],[31,16,16,30,16,16,31],[31,4,4,4,4,4,4],[14,17,16,23,17,17,14]]
+func Logo(ids,x,y,size)
+    for (var n=0;n<len(ids);n++)
+        for (var row=0;row<7;row++)
+            var bits=glyphs[ids[n]][row]
+            for (var col=0;col<5;col++)
+                if (bits%2==1) then
+                    draw.color=WHITE
+                    if (row>2) then draw.color=GOLD end
+                    if (row>4) then draw.color=0xD97E51 end
+                    draw.rect(x+n*6*size+(4-col)*size,y+row*size,size,size,true)
+                end
+                bits=int(bits/2)
+            end
+        end
+    end
+end
+func Render()
+    foreach (var c in cars)
+        c.s.active=true c.s.x=c.x c.s.y=c.y c.s.angle=c.angle*180/PI+90
+    end
+    room.scene.update()
+    if (track==1) then PalmDraw(room)
+    elsif (track==2) then CanyonDraw(room)
+    else HarborDraw(room) end
+    foreach (var m in marks)
+        if (m.age<.65) then
+            draw.color=0xCCD2B6
+            if (m.kind==1) then draw.color=0xC7A078 end
+            draw.rect(int(m.x),int(m.y),2,2,true)
+        end
+    end
+    // Small marker above the red player, readable among four rotated cars.
+    if (state==MODE.RACE or state==MODE.GRID) then
+        draw.color=WHITE draw.line(int(cars[0].x)-2,int(cars[0].y)-13,int(cars[0].x),int(cars[0].y)-10)
+        draw.line(int(cars[0].x)+2,int(cars[0].y)-13,int(cars[0].x),int(cars[0].y)-10)
+    end
+    draw.color=INK draw.rect(0,0,320,20,true) draw.rect(0,223,320,17,true)
+    Label(5,6,POS_TEXT[Rank(cars[0])-1],GOLD)
+    Label(92,6,LAP_TEXT[Clamp(cars[0].laps+1,1,LAPS)-1],WHITE)
+    Label(204,6,TimeText(raceTime),CYAN)
+    Label(5,228,trackLabel,WHITE)
+    if (autoPilot) then Label(273,228,"DEMO",GOLD)
+    else Label(241,228,Str(int(cars[0].speed*2))+" KMH",GOLD) end
+    if (state==MODE.TITLE) then
+        Panel(44,63,232,104)
+        Label(80,73,"JARU ARCADE RACING",CYAN)
+        Logo([0,1,2,3,4,5],73,90,5) Logo([6,0],135,132,4)
+        Panel(57,190,206,22)
+        if (windows) then Label(74,198,"ENTER / START ENGINE",WHITE)
+        else Label(78,198,"BUTTON / START ENGINE",WHITE) end
+        draw.color=INK draw.rect(0,223,320,17,true)
+        if (windows) then Label(13,228,"STEER LEFT/RIGHT  SPACE BRAKE",WHITE)
+        else Label(17,228,"LEFT/RIGHT STEER  BUTTON BRAKE",WHITE) end
+    elsif (state==MODE.GRID) then
+        Panel(126,98,68,43) Label(146,112,"0"+Str(3-int(stateTime)),GOLD)
+    elsif (paused) then Panel(110,98,100,33) Label(132,110,"PAUSED",GOLD)
+    elsif (state==MODE.RESULT) then
+        Panel(61,45,198,141)
+        Label(93,57,"RACE FINISHED",GOLD)
+        for (var i=0;i<4;i++)
+            var c=cars[i]
+            Label(77,80+(Rank(c)-1)*18,Str(Rank(c))+" "+driverNames[i]+"  +"+Str(racePoints[Rank(c)-1]),colors[i])
+        end
+        if (cars[0].laps>0) then Label(77,159,"BEST "+TimeText(cars[0].bestLap),CYAN)
+        else Label(77,159,"BEST --.--",CYAN) end
+        Label(88,176,"PRESS TO CONTINUE",WHITE)
+    elsif (state==MODE.CHAMPION) then
+        Panel(45,51,230,131) Label(72,63,"POCKET GP / FINAL",GOLD)
+        for (var i=0;i<4;i++) Label(80,87+i*17,driverNames[i]+"    "+Str(totals[i])+" PTS",colors[i]) end
+        Label(77,164,"PRESS TO RACE AGAIN",WHITE)
+    elsif (state==MODE.RACE) then
+        if (cars[0].wrong>1.2) then Panel(97,23,126,17) Label(107,28,"WRONG WAY",RED)
+        elsif (noticeTime>0) then Panel(77,23,166,17) Label(86,28,notice,GOLD) end
+    end
+end
+func HandleInput(dt)
+    GamepadUpdate()
+    Input.update()
+    var action=Input.justPressed(KEY.BRAKE)
+    if (windows or gamepad!=nil) then
+        if (Input.justPressed(KEY.QUIT)) then quit=true end
+        if (Input.justPressed(KEY.START)) then action=true end
+        if (Input.justPressed(KEY.PAUSE) and state==MODE.RACE) then paused=not paused end
+        if (Input.justPressed(KEY.RESET) and state==MODE.RACE) then ResetCar(cars[0]) end
+        if (Input.justPressed(KEY.DEMO)) then autoPilot=not autoPilot if (state==MODE.TITLE) then NewChampionship() end end
+    elsif (state==MODE.RACE and Input.pressed(KEY.LEFT) and Input.pressed(KEY.RIGHT) and Input.pressed(KEY.BRAKE)) then
+        resetHold+=dt
+        if (resetHold>1) then ResetCar(cars[0]) resetHold=0.0 end
+    else resetHold=0.0 end
+    if (action and state==MODE.TITLE) then autoPilot=false NewChampionship()
+    elsif (action and state==MODE.RESULT) then Advance()
+    elsif (action and state==MODE.CHAMPION) then autoPilot=false NewChampionship()
+    elsif (state==MODE.RACE and autoPilot and (action or Input.justPressed(KEY.LEFT) or Input.justPressed(KEY.RIGHT))) then autoPilot=false end
+end
+
+// ENTRY POINT
+Initialize()
+// The VM keeps the pace on every platform: Display.update() waits until the
+// next 1/30 s frame is due.
+Display.fps=30
+var perfSince=clock(),perfFrames=0
+while (not quit)
+    var start=clock()
+    // Display.dt: the length of the previous frame, measured by the VM in
+    // microseconds.
+    var dt=Clamp(Display.dt,.001,.05)
+    HandleInput(dt) Tick(dt) Render() Display.update()
+    perfFrames++
+    if (start-perfSince>=5000) then
+        println("PERF fps=",perfFrames*1000.0/(start-perfSince)," memory=",memUse()," free=",memFree())
+        perfFrames=0 perfSince=start
+    end
+end
+if (audioReady) then Sound.stopAll() end
+Display.close()

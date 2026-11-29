@@ -1,0 +1,391 @@
+{
+  "projectname" : "StarterPlatformer",
+  "description" : "Template: a platformer with a title screen, two rooms (scene editor) and game over. Start your own game from here.",
+  "mainfilename" : "Code\\StarterPlatformer.aru",
+  "mainfileid" : 6,
+  "active_esp32_profile_id" : "",
+  "active_esp32_chip" : "",
+  "target_id" : "windows",
+  "line_numbers" : true,
+  "nodes" : [
+    {
+      "id" : 0,
+      "name" : "Code",
+      "filename" : "",
+      "filepathrelative" : "Code",
+      "filesize" : 0,
+      "nodetype" : 0,
+      "metadata" : {},
+      "children" : [
+        {
+          "id" : 6,
+          "name" : "StarterPlatformer.aru",
+          "filename" : "StarterPlatformer.aru",
+          "filepathrelative" : "Code\\StarterPlatformer.aru",
+          "filesize" : 3520,
+          "nodetype" : 1,
+          "metadata" : {
+            "IsASTDirty" : true
+          }
+        },
+        {
+          "id" : 12,
+          "name" : "Actors.gen.aru",
+          "filename" : "Actors.gen.aru",
+          "filepathrelative" : "Code\\Actors.gen.aru",
+          "filesize" : 1221,
+          "nodetype" : 1,
+          "metadata" : {
+            "IsASTDirty" : true
+          }
+        },
+        {
+          "id" : 20,
+          "name" : "SceneRuntime.gen.aru",
+          "filename" : "SceneRuntime.gen.aru",
+          "filepathrelative" : "Code\\SceneRuntime.gen.aru",
+          "filesize" : 6900,
+          "nodetype" : 1,
+          "metadata" : {
+            "IsASTDirty" : true
+          }
+        },
+        {
+          "id" : 21,
+          "name" : "Level1.gen.aru",
+          "filename" : "Level1.gen.aru",
+          "filepathrelative" : "Code\\Level1.gen.aru",
+          "filesize" : 11060,
+          "nodetype" : 1,
+          "metadata" : {
+            "IsASTDirty" : true
+          }
+        },
+        {
+          "id" : 25,
+          "name" : "Level2.gen.aru",
+          "filename" : "Level2.gen.aru",
+          "filepathrelative" : "Code\\Level2.gen.aru",
+          "filesize" : 6347,
+          "nodetype" : 1,
+          "metadata" : {
+            "IsASTDirty" : true
+          }
+        },
+        {
+          "id" : 28,
+          "name" : "Screen.aru",
+          "filename" : "Screen.aru",
+          "filepathrelative" : "Code\\Screen.aru",
+          "filesize" : 193,
+          "nodetype" : 1,
+          "metadata" : {
+            "IsASTDirty" : true
+          }
+        }
+      , { "id" : 29, "name" : "Drivers", "filename" : "", "filepathrelative" : "Code\\Drivers", "filesize" : 0, "nodetype" : 0, "metadata" : {}, "children" : [{ "id" : 30, "name" : "DRV_SEESAW_GAMEPAD.aru", "filename" : "DRV_SEESAW_GAMEPAD.aru", "filepathrelative" : "Code\\Drivers\\DRV_SEESAW_GAMEPAD.aru", "filesize" : 15619, "nodetype" : 1, "metadata" : { "IsASTDirty" : true } }] }]
+    },
+    {
+      "id" : 1,
+      "name" : "Images",
+      "filename" : "",
+      "filepathrelative" : "Images",
+      "filesize" : 0,
+      "nodetype" : 0,
+      "metadata" : {},
+      "children" : [
+        {
+          "id" : 7,
+          "name" : "Tiles.bmp",
+          "filename" : "Tiles.bmp",
+          "filepathrelative" : "Images\\Tiles.bmp",
+          "filesize" : 3126,
+          "nodetype" : 2,
+          "metadata" : {
+            "Width" : 64,
+            "Height" : 16,
+            "PaletteOption" : 1,
+            "SaveToData" : true
+          }
+        },
+        {
+          "id" : 8,
+          "name" : "Player.bmp",
+          "filename" : "Player.bmp",
+          "filepathrelative" : "Images\\Player.bmp",
+          "filesize" : 3126,
+          "nodetype" : 2,
+          "metadata" : {
+            "Width" : 64,
+            "Height" : 16,
+            "PaletteOption" : 1,
+            "SaveToData" : true
+          }
+        },
+        {
+          "id" : 9,
+          "name" : "Enemy.bmp",
+          "filename" : "Enemy.bmp",
+          "filepathrelative" : "Images\\Enemy.bmp",
+          "filesize" : 1590,
+          "nodetype" : 2,
+          "metadata" : {
+            "Width" : 32,
+            "Height" : 16,
+            "PaletteOption" : 1,
+            "SaveToData" : true
+          }
+        },
+        {
+          "id" : 10,
+          "name" : "Coin.bmp",
+          "filename" : "Coin.bmp",
+          "filepathrelative" : "Images\\Coin.bmp",
+          "filesize" : 1590,
+          "nodetype" : 2,
+          "metadata" : {
+            "Width" : 32,
+            "Height" : 16,
+            "PaletteOption" : 1,
+            "SaveToData" : true
+          }
+        }
+      ]
+    },
+    {
+      "id" : 2,
+      "name" : "Sprites",
+      "filename" : "",
+      "filepathrelative" : "Sprites",
+      "filesize" : 0,
+      "nodetype" : 0,
+      "metadata" : {},
+      "children" : [
+        {
+          "id" : 11,
+          "name" : "Player.spr",
+          "filename" : "Player.spr",
+          "filepathrelative" : "Sprites\\Player.spr",
+          "filesize" : 0,
+          "nodetype" : 3,
+          "metadata" : {
+            "SpriteAlignment" : 0,
+            "ZoomFactor" : 16.703125,
+            "BackgroundColor" : 0,
+            "GridWidth" : 16,
+            "GridHeight" : 16,
+            "PanX" : 0,
+            "PanY" : 0,
+            "IsTransparent" : true,
+            "FPS" : 15,
+            "CellSize" : 16,
+            "EditMode" : 0,
+            "AnimationStatic" : true,
+            "AnimationPosition" : 1,
+            "ImageNodeID" : 8
+          }
+        },
+        {
+          "id" : 13,
+          "name" : "PlayerWalk.spr",
+          "filename" : "PlayerWalk.spr",
+          "filepathrelative" : "Sprites\\PlayerWalk.spr",
+          "filesize" : 0,
+          "nodetype" : 3,
+          "metadata" : {
+            "SpriteAlignment" : 0,
+            "ZoomFactor" : 1.0,
+            "BackgroundColor" : 0,
+            "GridWidth" : 16,
+            "GridHeight" : 16,
+            "PanX" : 0,
+            "PanY" : 0,
+            "IsTransparent" : true,
+            "FPS" : 6,
+            "CellSize" : 16,
+            "EditMode" : 0,
+            "AnimationStatic" : true,
+            "AnimationPosition" : 1,
+            "ImageNodeID" : 8
+          }
+        },
+        {
+          "id" : 14,
+          "name" : "PlayerJump.spr",
+          "filename" : "PlayerJump.spr",
+          "filepathrelative" : "Sprites\\PlayerJump.spr",
+          "filesize" : 0,
+          "nodetype" : 3,
+          "metadata" : {
+            "SpriteAlignment" : 0,
+            "ZoomFactor" : 1.0,
+            "BackgroundColor" : 0,
+            "GridWidth" : 16,
+            "GridHeight" : 16,
+            "PanX" : 0,
+            "PanY" : 0,
+            "IsTransparent" : true,
+            "FPS" : 15,
+            "CellSize" : 16,
+            "EditMode" : 0,
+            "AnimationStatic" : true,
+            "AnimationPosition" : 1,
+            "ImageNodeID" : 8
+          }
+        },
+        {
+          "id" : 15,
+          "name" : "Enemy.spr",
+          "filename" : "Enemy.spr",
+          "filepathrelative" : "Sprites\\Enemy.spr",
+          "filesize" : 0,
+          "nodetype" : 3,
+          "metadata" : {
+            "SpriteAlignment" : 0,
+            "ZoomFactor" : 1.0,
+            "BackgroundColor" : 0,
+            "GridWidth" : 16,
+            "GridHeight" : 16,
+            "PanX" : 0,
+            "PanY" : 0,
+            "IsTransparent" : true,
+            "FPS" : 4,
+            "CellSize" : 16,
+            "EditMode" : 0,
+            "AnimationStatic" : true,
+            "AnimationPosition" : 1,
+            "ImageNodeID" : 9
+          }
+        },
+        {
+          "id" : 16,
+          "name" : "Coin.spr",
+          "filename" : "Coin.spr",
+          "filepathrelative" : "Sprites\\Coin.spr",
+          "filesize" : 0,
+          "nodetype" : 3,
+          "metadata" : {
+            "SpriteAlignment" : 0,
+            "ZoomFactor" : 1.0,
+            "BackgroundColor" : 0,
+            "GridWidth" : 16,
+            "GridHeight" : 16,
+            "PanX" : 0,
+            "PanY" : 0,
+            "IsTransparent" : false,
+            "FPS" : 15,
+            "CellSize" : 16,
+            "EditMode" : 0,
+            "AnimationStatic" : true,
+            "AnimationPosition" : 1,
+            "ImageNodeID" : -1
+          }
+        }
+      ]
+    },
+    {
+      "id" : 3,
+      "name" : "Maps",
+      "filename" : "",
+      "filepathrelative" : "Maps",
+      "filesize" : 0,
+      "nodetype" : 0,
+      "metadata" : {},
+      "children" : [
+        {
+          "id" : 18,
+          "name" : "Level1.map",
+          "filename" : "Level1.map",
+          "filepathrelative" : "Maps\\Level1.map",
+          "filesize" : 0,
+          "nodetype" : 4,
+          "metadata" : {
+            "TilemapMode" : 0,
+            "TilesetNodeID" : -1,
+            "MapWidth" : 20,
+            "MapHeight" : 15,
+            "TileWidth" : 16,
+            "TileHeight" : 16,
+            "BackgroundColor" : 0,
+            "ZoomFactor" : 1.0,
+            "ShowGrid" : true
+          }
+        },
+        {
+          "id" : 23,
+          "name" : "Level2.map",
+          "filename" : "Level2.map",
+          "filepathrelative" : "Maps\\Level2.map",
+          "filesize" : 0,
+          "nodetype" : 4,
+          "metadata" : {
+            "TilemapMode" : 0,
+            "TilesetNodeID" : -1,
+            "MapWidth" : 20,
+            "MapHeight" : 15,
+            "TileWidth" : 16,
+            "TileHeight" : 16,
+            "BackgroundColor" : 0,
+            "ZoomFactor" : 1.0,
+            "ShowGrid" : true
+          }
+        }
+      ]
+    },
+    {
+      "id" : 4,
+      "name" : "Music",
+      "filename" : "",
+      "filepathrelative" : "Music",
+      "filesize" : 0,
+      "nodetype" : 0,
+      "metadata" : {},
+      "children" : [
+        {
+          "id" : 22,
+          "name" : "GameMusic.jms",
+          "filename" : "GameMusic.jms",
+          "filepathrelative" : "Music\\GameMusic.jms",
+          "filesize" : 1332,
+          "nodetype" : 5,
+          "metadata" : {
+            "TickMs" : 72,
+            "Volume" : 185,
+            "LoopEnabled" : true,
+            "LoopStartEvent" : 0,
+            "ZoomFactor" : 1.0
+          }
+        }
+      ]
+    },
+    {
+      "id" : 5,
+      "name" : "Scenes",
+      "filename" : "",
+      "filepathrelative" : "Scenes",
+      "filesize" : 0,
+      "nodetype" : 0,
+      "metadata" : {},
+      "children" : [
+        {
+          "id" : 19,
+          "name" : "Level1.scn",
+          "filename" : "Level1.scn",
+          "filepathrelative" : "Scenes\\Level1.scn",
+          "filesize" : 0,
+          "nodetype" : 7,
+          "metadata" : {}
+        },
+        {
+          "id" : 24,
+          "name" : "Level2.scn",
+          "filename" : "Level2.scn",
+          "filepathrelative" : "Scenes\\Level2.scn",
+          "filesize" : 0,
+          "nodetype" : 7,
+          "metadata" : {}
+        }
+      ]
+    }
+  ]
+}

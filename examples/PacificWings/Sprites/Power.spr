@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 109,
+  "imageRelativePath": "Images\\Power.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 20,
+    "gridHeight": 16,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 1,
+    "colliderY": 1,
+    "colliderW": 18,
+    "colliderH": 14
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 20,
+      "height": 16
+    }
+  ]
+}

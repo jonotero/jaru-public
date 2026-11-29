@@ -1,0 +1,476 @@
+{
+  "version" : 2,
+  "name" : "Room1",
+  "worldWidth" : 320,
+  "worldHeight" : 240,
+  "tileWidth" : 16,
+  "tileHeight" : 16,
+  "snapX" : 16,
+  "snapY" : 16,
+  "backgroundColor" : 0,
+  "backgroundImageNodeID" : -1,
+  "musicNodeID" : 22,
+  "collisionMapNodeID" : 18,
+  "solidValues" : "2",
+  "platformValues" : "",
+  "collisionFromTiles" : true,
+  "viewWidth" : 320,
+  "viewHeight" : 240,
+  "generate" : true,
+  "creationCode" : "",
+  "camera" : {
+    "useBounds" : true,
+    "minX" : 0,
+    "minY" : 0,
+    "maxX" : 320,
+    "maxY" : 240,
+    "modeX" : 0,
+    "modeY" : 0,
+    "followId" : -1,
+    "smooth" : 0.1
+  },
+  "physics" : {
+    "enabled" : false,
+    "gravity" : 500,
+    "iters" : 3,
+    "stepRate" : 60
+  },
+  "layers" : [
+    {
+      "name" : "Tiles",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : 18,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : true,
+      "elements" : []
+    },
+    {
+      "name" : "Objects",
+      "kind" : "entities",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "elements" : [
+        {
+          "id" : 1,
+          "kind" : "sprite",
+          "name" : "player",
+          "tag" : "player",
+          "resourceNodeID" : 11,
+          "x" : 40,
+          "y" : 208,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {},
+          "components" : [
+            {
+              "kind" : "topdown",
+              "enabled" : true,
+              "values" : {
+                "speed" : "80"
+              }
+            }
+          ],
+          "keepInRoom" : true
+        },
+        {
+          "id" : 2,
+          "kind" : "sprite",
+          "name" : "coin",
+          "tag" : "coin",
+          "resourceNodeID" : 16,
+          "x" : 120,
+          "y" : 40,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {}
+        },
+        {
+          "id" : 3,
+          "kind" : "sprite",
+          "name" : "coin2",
+          "tag" : "coin",
+          "resourceNodeID" : 16,
+          "x" : 136,
+          "y" : 40,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {}
+        },
+        {
+          "id" : 4,
+          "kind" : "sprite",
+          "name" : "coin3",
+          "tag" : "coin",
+          "resourceNodeID" : 16,
+          "x" : 120,
+          "y" : 104,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {}
+        },
+        {
+          "id" : 5,
+          "kind" : "sprite",
+          "name" : "coin4",
+          "tag" : "coin",
+          "resourceNodeID" : 16,
+          "x" : 272,
+          "y" : 80,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {}
+        },
+        {
+          "id" : 6,
+          "kind" : "sprite",
+          "name" : "coin5",
+          "tag" : "coin",
+          "resourceNodeID" : 16,
+          "x" : 64,
+          "y" : 184,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {}
+        },
+        {
+          "id" : 7,
+          "kind" : "sprite",
+          "name" : "coin6",
+          "tag" : "coin",
+          "resourceNodeID" : 16,
+          "x" : 240,
+          "y" : 200,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {}
+        },
+        {
+          "id" : 8,
+          "kind" : "sprite",
+          "name" : "enemy",
+          "tag" : "enemy",
+          "resourceNodeID" : 15,
+          "x" : 200,
+          "y" : 192,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {},
+          "components" : [
+            {
+              "kind" : "patrol",
+              "enabled" : true,
+              "values" : {
+                "axis" : "x",
+                "range" : "48",
+                "speed" : "40"
+              }
+            }
+          ]
+        },
+        {
+          "id" : 9,
+          "kind" : "sprite",
+          "name" : "enemy2",
+          "tag" : "enemy",
+          "resourceNodeID" : 15,
+          "x" : 216,
+          "y" : 104,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {},
+          "components" : [
+            {
+              "kind" : "patrol",
+              "enabled" : true,
+              "values" : {
+                "axis" : "y",
+                "range" : "32",
+                "speed" : "30"
+              }
+            }
+          ]
+        },
+        {
+          "id" : 10,
+          "kind" : "marker",
+          "name" : "exit",
+          "tag" : "",
+          "resourceNodeID" : -1,
+          "x" : 272,
+          "y" : 16,
+          "w" : 32,
+          "h" : 32,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 65280,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 32,
+          "colliderH" : 32,
+          "props" : {},
+          "showInGame" : true
+        }
+      ]
+    }
+  ],
+  "events" : [
+    {
+      "kind" : "start",
+      "enabled" : true,
+      "values" : {},
+      "actions" : [
+        {
+          "kind" : "music",
+          "values" : {
+            "music" : "GameMusic"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "collide",
+      "enabled" : true,
+      "values" : {
+        "taga" : "player",
+        "tagb" : "coin"
+      },
+      "actions" : [
+        {
+          "kind" : "destroy",
+          "values" : {
+            "target" : "other"
+          }
+        },
+        {
+          "kind" : "sfx",
+          "values" : {
+            "effect" : "coin",
+            "channel" : "3"
+          }
+        },
+        {
+          "kind" : "setvar",
+          "values" : {
+            "variable" : "game.score",
+            "value" : "10"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "collide",
+      "enabled" : true,
+      "values" : {
+        "taga" : "player",
+        "tagb" : "enemy",
+        "cooldown" : "1"
+      },
+      "actions" : [
+        {
+          "kind" : "sfx",
+          "values" : {
+            "effect" : "hit",
+            "channel" : "3"
+          }
+        },
+        {
+          "kind" : "loselife",
+          "values" : {}
+        },
+        {
+          "kind" : "goto",
+          "values" : {
+            "scene" : "(this room)"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "zone",
+      "enabled" : true,
+      "values" : {
+        "tag" : "player",
+        "zone" : "exit"
+      },
+      "actions" : [
+        {
+          "kind" : "setvar",
+          "values" : {
+            "variable" : "game.won",
+            "value" : "1"
+          }
+        }
+      ]
+    }
+  ]
+}

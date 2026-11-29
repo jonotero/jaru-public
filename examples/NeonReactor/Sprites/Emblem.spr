@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "imageNodeID": 114,
+  "imageRelativePath": "Images\\Emblem.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 40,
+    "gridHeight": 35,
+    "loop": true,
+    "colliderType": 1,
+    "colliderX": 0,
+    "colliderY": 0,
+    "colliderW": 40,
+    "colliderH": 35
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 40,
+      "height": 35
+    }
+  ]
+}

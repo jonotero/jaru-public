@@ -21,7 +21,7 @@ func cls(strip)
 end
 
 func drawDrop(strip, x, headY, len1)
-    // cabeza: verde claro, no blanco puro
+    // head: light green, not pure white
     pixel(strip, x, headY, 180, 255, 180)
 
     if (len1 >= 1) then
@@ -56,17 +56,17 @@ end
 var strip = LED.new(17, 64)
 strip.setBrightness(255)
 
-// Inicializar RNG bueno
+// Seed the RNG properly
 randomize(clock())
 
-// Arrays de estado
+// State arrays
 var xs     = [0, 0, 0, 0]
 var heads  = [0, 0, 0, 0]
 var lens   = [0, 0, 0, 0]
 var speeds = [0, 0, 0, 0]
 var timers = [0, 0, 0, 0]
 
-// Spawn inicial
+// Initial spawn
 for (var i = 0; i < DROPS; i++)
     respawnColumn(i, xs, heads, lens, speeds, timers)
 end
@@ -75,7 +75,7 @@ while (true)
 
     cls(strip)
 
-    // Dibujar columnas
+    // Draw columns
     for (var i = 0; i < DROPS; i++)
         drawDrop(strip, xs[i], heads[i], lens[i])
     end
@@ -83,7 +83,7 @@ while (true)
     strip.show()
     pause(90)
 
-    // Actualizar movimiento
+    // Update movement
     for (var i = 0; i < DROPS; i++)
         timers[i] = timers[i] + 1
 
@@ -92,7 +92,7 @@ while (true)
             timers[i] = 0
         end
 
-        // Si salió completamente por abajo, reaparece
+        // If it has gone completely off the bottom, it reappears
         if (heads[i] - lens[i] > HEIGHT + random(0, 2)) then
             respawnColumn(i, xs, heads, lens, speeds, timers)
         end

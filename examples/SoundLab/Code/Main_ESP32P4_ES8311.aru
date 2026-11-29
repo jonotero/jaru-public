@@ -1,0 +1,41 @@
+use Sound
+use I2C
+import "Drivers/DRV_ES8311.aru"
+import "AudioTests.aru"
+
+println("SoundLab ESP32-P4 ES8311")
+
+func InitSoundLabESP32P4()
+    var codecOk = true
+    if (platform() == HW_ESP32P4) then
+        var i2cOk = I2C.init(0, 7, 8, 400000)
+        println("ES8311 I2C init: ", i2cOk)
+        if (not i2cOk) then
+            return false
+        end
+
+        var codec = ES8311(0)
+        codec.configurePA(53, true)
+        codecOk = codec.begin(70)
+        println("ES8311 codec init: ", codecOk)
+        if (not codecOk) then
+            println("ES8311 error: ", codec.getLastError())
+            return false
+        end
+    end
+
+    var soundOk = Sound.init()
+    println("Sound init: ", soundOk)
+    if (not soundOk) then
+        return false
+    end
+
+    println("master volume: ", Sound.setMasterVolume(8))
+    return true
+end
+
+if (InitSoundLabESP32P4()) then
+    RunSoundLab()
+end
+
+println("SoundLab ESP32-P4 done")

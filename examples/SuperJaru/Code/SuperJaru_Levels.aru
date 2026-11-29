@@ -1,0 +1,303 @@
+// =================================================================
+// SuperJaru - Level construction
+// Builds each level procedurally into a GridMap.
+// Tile codes:
+//   0 empty, 1 ground, 2 brick, 3 ? block, 4 used block,
+//   5 pipe body, 6 pipe top, 7 coin, 8 solid block (stairs)
+// =================================================================
+
+const TILE = 16
+const MAP_ROWS = 15
+
+const T_EMPTY = 0
+const T_GROUND = 1
+const T_BRICK = 2
+const T_QBLOCK = 3
+const T_USED = 4
+const T_PIPE = 5
+const T_PIPETOP = 6
+const T_COIN = 7
+const T_BLOCK = 8
+
+const TOTAL_LEVELS = 2
+
+// Current level data (filled by BuildLevel)
+var level = nil
+var levelCols = 0
+var flagCol = 0
+var castleCol = 0
+var enemySpawns = [] // list of [col, row]
+var playerStartCol = 3
+
+func SetTile(c, r, v)
+    if (c >= 0 and c < levelCols and r >= 0 and r < MAP_ROWS) then
+        level.set(c, r, v)
+    end
+end
+
+func GetTile(c, r)
+    if (r < 0 or r >= MAP_ROWS) then return T_EMPTY end
+    if (c < 0 or c >= levelCols) then return T_BLOCK end
+    return level.get(c, r)
+end
+
+func IsSolidTile(t)
+    return (t == T_GROUND or t == T_BRICK or t == T_QBLOCK or
+        t == T_USED or t == T_PIPE or t == T_PIPETOP or t == T_BLOCK)
+end
+
+// ----------------------------------------------------------------
+// Construction helpers
+// ----------------------------------------------------------------
+
+func ClearLevel(cols)
+    levelCols = cols
+    level = GridMap.new(cols, MAP_ROWS)
+    for (var r = 0;r < MAP_ROWS;r++)
+        for (var c = 0;c < cols;c++)
+            level.set(c, r, T_EMPTY)
+        end
+    end
+    enemySpawns = []
+end
+
+// Ground occupies the two bottom rows (13 and 14)
+func Ground(c0, c1)
+    for (var c = c0;c <= c1;c++)
+        SetTile(c, 13, T_GROUND)
+        SetTile(c, 14, T_GROUND)
+    end
+end
+
+func Row(c0, c1, r, t)
+    for (var c = c0;c <= c1;c++)
+        SetTile(c, r, t)
+    end
+end
+
+// Pipe of height h sitting on the ground (rows 13-h .. 12), 2 cols wide
+func Pipe(c, h)
+    var topRow = 13 - h
+    SetTile(c, topRow, T_PIPETOP)
+    SetTile(c + 1, topRow, T_PIPETOP)
+    for (var r = topRow + 1;r <= 12;r++)
+        SetTile(c, r, T_PIPE)
+        SetTile(c + 1, r, T_PIPE)
+    end
+end
+
+// Ascending staircase: columns c..c+h-1 with heights 1..h
+func StairsUp(c, h)
+    for (var i = 0;i < h;i++)
+        for (var j = 0;j <= i;j++)
+            SetTile(c + i, 12 - j, T_BLOCK)
+        end
+    end
+end
+
+// Descending staircase: columns c..c+h-1 with heights h..1
+func StairsDown(c, h)
+    for (var i = 0;i < h;i++)
+        for (var j = 0;j < h - i;j++)
+            SetTile(c + i, 12 - j, T_BLOCK)
+        end
+    end
+end
+
+func Goomba(c)
+    enemySpawns.append([c, 12])
+end
+
+func GoombaAt(c, r)
+    enemySpawns.append([c, r])
+end
+
+// ----------------------------------------------------------------
+// Level 1 - green hills
+// ----------------------------------------------------------------
+func BuildLevel1()
+    ClearLevel(212)
+    playerStartCol = 3
+    flagCol = 198
+    castleCol = 204
+
+    Ground(0, 68)
+    Ground(72, 85)
+    Ground(89, 152)
+    Ground(156, 211)
+
+    // First blocks group
+    SetTile(16, 9, T_QBLOCK)
+    SetTile(20, 9, T_BRICK)
+    SetTile(21, 9, T_QBLOCK)
+    SetTile(22, 9, T_BRICK)
+    SetTile(23, 9, T_QBLOCK)
+    SetTile(24, 9, T_BRICK)
+    SetTile(22, 5, T_QBLOCK)
+
+    // Pipes
+    Pipe(28, 1)
+    Pipe(38, 2)
+    Pipe(46, 3)
+    Pipe(57, 3)
+
+    // Coins on the way
+    Row(33, 35, 9, T_COIN)
+    Row(43, 44, 8, T_COIN)
+    Row(51, 53, 9, T_COIN)
+    Row(62, 64, 8, T_COIN)
+
+    // After first pit
+    Row(77, 79, 9, T_BRICK)
+    SetTile(78, 9, T_QBLOCK)
+    SetTile(80, 5, T_QBLOCK)
+    Row(80, 82, 5, T_BRICK)
+
+    // Long section with brick rows and coins
+    Row(91, 94, 5, T_BRICK)
+    Row(91, 94, 4, T_COIN)
+    SetTile(97, 9, T_BRICK)
+    SetTile(98, 9, T_QBLOCK)
+    SetTile(99, 9, T_BRICK)
+    Row(106, 109, 9, T_BRICK)
+    Row(106, 109, 8, T_COIN)
+    SetTile(115, 9, T_QBLOCK)
+    SetTile(118, 9, T_QBLOCK)
+    SetTile(118, 5, T_QBLOCK)
+    SetTile(121, 9, T_QBLOCK)
+
+    // Small block formations
+    StairsUp(126, 4)
+    StairsDown(132, 4)
+    Row(140, 143, 9, T_COIN)
+    StairsUp(144, 4)
+    StairsDown(149, 3)
+
+    // After last pit
+    Pipe(160, 2)
+    Row(165, 167, 9, T_BRICK)
+    SetTile(166, 9, T_QBLOCK)
+    Pipe(172, 2)
+    Row(176, 178, 9, T_COIN)
+
+    // Final staircase to the flag
+    StairsUp(182, 7)
+
+    // Enemies
+    Goomba(22)
+    Goomba(31)
+    Goomba(42)
+    Goomba(43)
+    Goomba(53)
+    Goomba(62)
+    Goomba(78)
+    Goomba(95)
+    Goomba(96)
+    Goomba(108)
+    Goomba(120)
+    Goomba(140)
+    Goomba(166)
+    Goomba(176)
+end
+
+// ----------------------------------------------------------------
+// Level 2 - harder: more pits, pipes and enemies
+// ----------------------------------------------------------------
+func BuildLevel2()
+    ClearLevel(212)
+    playerStartCol = 3
+    flagCol = 198
+    castleCol = 204
+
+    Ground(0, 24)
+    Ground(28, 44)
+    Ground(48, 60)
+    Ground(64, 92)
+    Ground(96, 120)
+    Ground(125, 138)
+    Ground(142, 165)
+    Ground(169, 211)
+
+    // Opening blocks
+    SetTile(10, 9, T_QBLOCK)
+    Row(13, 16, 9, T_BRICK)
+    SetTile(14, 9, T_QBLOCK)
+    Pipe(20, 2)
+
+    // Bridges of bricks over the pits
+    Row(25, 27, 8, T_BRICK)
+    Row(25, 27, 7, T_COIN)
+    Row(45, 47, 8, T_BRICK)
+    Row(45, 47, 7, T_COIN)
+    Row(61, 63, 8, T_BRICK)
+    Row(61, 63, 7, T_COIN)
+
+    // Middle section
+    Pipe(32, 3)
+    Pipe(40, 4)
+    Row(52, 55, 9, T_BRICK)
+    SetTile(53, 9, T_QBLOCK)
+    SetTile(54, 5, T_QBLOCK)
+
+    Pipe(70, 2)
+    Pipe(76, 4)
+    Row(82, 85, 9, T_COIN)
+    SetTile(88, 9, T_QBLOCK)
+    SetTile(88, 5, T_QBLOCK)
+
+    // Elevated path with coins
+    Row(100, 104, 8, T_BRICK)
+    Row(100, 104, 7, T_COIN)
+    Row(108, 112, 5, T_BRICK)
+    Row(108, 112, 4, T_COIN)
+    SetTile(116, 9, T_QBLOCK)
+
+    // Block maze
+    StairsUp(126, 5)
+    StairsDown(133, 5)
+    Row(130, 131, 6, T_COIN)
+
+    Pipe(145, 3)
+    Row(150, 153, 9, T_BRICK)
+    SetTile(151, 9, T_QBLOCK)
+    SetTile(152, 9, T_QBLOCK)
+    Pipe(158, 5)
+    Row(162, 164, 8, T_COIN)
+
+    Pipe(172, 2)
+    Row(176, 178, 9, T_COIN)
+
+    // Final staircase to the flag
+    StairsUp(182, 7)
+
+    // Enemies
+    Goomba(12)
+    Goomba(17)
+    Goomba(30)
+    Goomba(36)
+    Goomba(37)
+    Goomba(50)
+    Goomba(56)
+    Goomba(67)
+    Goomba(73)
+    Goomba(74)
+    Goomba(86)
+    Goomba(87)
+    Goomba(100)
+    Goomba(110)
+    Goomba(118)
+    Goomba(130)
+    Goomba(148)
+    Goomba(155)
+    Goomba(163)
+    Goomba(176)
+    Goomba(177)
+end
+
+func BuildLevel(n)
+    if (n == 1) then
+        BuildLevel1()
+    else
+        BuildLevel2()
+    end
+end

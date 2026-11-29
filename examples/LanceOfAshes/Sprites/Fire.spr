@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "imageNodeID": 18,
+  "imageRelativePath": "Images\\Fire.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 10,
+    "gridHeight": 10
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 10,
+      "height": 10
+    }
+  ],
+  "pivotX": 5,
+  "pivotY": 5,
+  "colliderType": 1,
+  "colliderX": 0,
+  "colliderY": 0,
+  "colliderW": 10,
+  "colliderH": 10
+}

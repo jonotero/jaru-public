@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "imageNodeID": 105,
+  "imageRelativePath": "Images\\Invisible.bmp",
+  "animation": {
+    "fps": 0,
+    "alignment": 0,
+    "isTransparent": true,
+    "backgroundColor": 16711935,
+    "gridWidth": 2,
+    "gridHeight": 2,
+    "loop": true
+  },
+  "regions": [
+    {
+      "x": 0,
+      "y": 0,
+      "width": 2,
+      "height": 2
+    }
+  ]
+}
