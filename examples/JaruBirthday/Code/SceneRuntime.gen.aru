@@ -79,6 +79,20 @@ func SceneTick(room)
     room.elapsed = room.elapsed + d
 end
 
+// --- Kinematic movement ------------------------------------------------------
+// Without physics scene.update() does NOT integrate velocities, and with
+// physics writing the position fights the solver. One place decides.
+func SceneMove(room, s, vx, vy)
+    if (s == nil) then return end
+    if (room.phys) then
+        s.vx = vx
+        s.vy = vy
+    else
+        s.x = s.x + vx * room.dt
+        s.y = s.y + vy * room.dt
+    end
+end
+
 // --- Facing ------------------------------------------------------------------
 // Flips s towards where it goes. face: 0 = leave it alone, 1 = the art
 // faces right, 2 = the art faces left (the flip goes the other way). With
@@ -134,6 +148,19 @@ func SceneTag(room, s, tag)
     room.tagged[tag].append(s)
 end
 
+// True si s NO estaba en la lista del frame anterior (nil = no habia
+// nadie). Es lo que separa "entra en la zona" de "sigue dentro" sin
+// guardar estado en el sprite.
+func SceneIsNew(prev, s)
+    if (prev == nil) then return true end
+    var i = 0
+    while (i < len(prev))
+        if (prev[i] == s) then return false end
+        i++
+    end
+    return true
+end
+
 func SceneCompactSprites(room)
     var i = len(room.sprites) - 1
     while (i >= 0)
@@ -146,14 +173,236 @@ func SceneCompactSprites(room)
     end
 end
 
+// --- Moving against the collision map without physics ------------------------
+// Without physics nothing stops a sprite at the collision map by itself: the
+// map only pushes Dynamic bodies, and a room without physics has none. What
+// the behaviours move (Top-down, Patrol, Follow) goes with SceneGridMove: one
+// axis at a time, up to the face of the first solid cell, by the box of its
+// collider. The box is worked out once, as in Keep in room: l/r/t/b are its
+// edges with the sprite unflipped, kx and ky turn them over when it is. hit
+// says if the last axis moved was stopped.
+struct SceneGridBox
+    var spr = nil
+    var l = 0
+    var r = 0
+    var kx = 0
+    var t = 0
+    var b = 0
+    var ky = 0
+    var tw = 16
+    var th = 16
+    var hit = false
+end
+
+// The SceneGridBox of s against the collision map of room.
+func SceneGridBoxOf(room, s)
+    var k = SceneGridBox(s)
+    var c = s.collider
+    var p = s.pivot
+    if (len(c) == 3) then
+        k.l = c[0] - c[2] - p[0]
+        k.r = c[0] + c[2] - p[0]
+        k.t = c[1] - c[2] - p[1]
+        k.b = c[1] + c[2] - p[1]
+    else
+        k.l = c[0] - p[0]
+        k.r = c[0] + c[2] - p[0]
+        k.t = c[1] - p[1]
+        k.b = c[1] + c[3] - p[1]
+    end
+    k.kx = s.width - 2 * p[0]
+    k.ky = s.height - 2 * p[1]
+    var ts = room.collision.tSize()
+    k.tw = ts[0]
+    k.th = ts[1]
+    return k
+end
+
+// Moves s by dx, dy against room.collision, k being its SceneGridBoxOf.
+// Returns 0 if it got there, 1 if a solid cell stopped it across x, 2 across
+// y and 3 both.
+func SceneGridMove(room, s, k, dx, dy)
+    var g = room.collision
+    var sol = g.solids
+    var l = k.l
+    var r = k.r
+    if (s.flipX) then
+        l = k.kx - k.r
+        r = k.kx - k.l
+    end
+    var t = k.t
+    var bt = k.b
+    if (s.flipY) then
+        t = k.ky - k.b
+        bt = k.ky - k.t
+    end
+    var res = 0
+    if (dx != 0) then
+        var r0 = Math.floor((s.y + t - g.y) / k.th)
+        var r1 = Math.floor((s.y + bt - 0.001 - g.y) / k.th)
+        s.x = SceneGridAxis(g, sol, k, s.x, dx, l, r, g.x, k.tw, r0, r1, true)
+        if (k.hit) then res = 1 end
+    end
+    if (dy != 0) then
+        var c0 = Math.floor((s.x + l - g.x) / k.tw)
+        var c1 = Math.floor((s.x + r - 0.001 - g.x) / k.tw)
+        s.y = SceneGridAxis(g, sol, k, s.y, dy, t, bt, g.y, k.th, c0, c1, false)
+        if (k.hit) then res = res + 2 end
+    end
+    return res
+end
+
+// Where pos gets to along one axis going d, its box lo..hi around pos. It
+// goes a tile at most at a time, so a fast sprite does not jump a wall. a0..a1
+// are the cells it spans across the other axis; o and size are the map origin
+// and the tile size along this one. Sets k.hit.
+func SceneGridAxis(g, sol, k, pos, d, lo, hi, o, size, a0, a1, horiz)
+    k.hit = false
+    var rest = d
+    while (rest != 0)
+        var step = rest
+        if (step > size) then step = size end
+        if (step < 0 - size) then step = 0 - size end
+        rest = rest - step
+        var np = pos + step
+        var cell = 0
+        if (step > 0) then
+            cell = Math.floor((np + hi - 0.001 - o) / size)
+        else
+            cell = Math.floor((np + lo - o) / size)
+        end
+        if (SceneGridSolid(g, sol, cell, a0, a1, horiz)) then
+            // Up against the face of that cell, and never backwards: a
+            // sprite placed inside a wall stays put on that axis.
+            if (step > 0) then
+                np = o + cell * size - hi
+                if (np < pos) then np = pos end
+            else
+                np = o + (cell + 1) * size - lo
+                if (np > pos) then np = pos end
+            end
+            k.hit = true
+            rest = 0
+        end
+        pos = np
+    end
+    return pos
+end
+
+// True if a cell of column a (horiz) or of row a, between a0 and a1 the other
+// way, holds one of the solid values. Outside the map nothing is solid: the
+// edges of the room are a job for Keep in room.
+func SceneGridSolid(g, sol, a, a0, a1, horiz)
+    if (sol == nil) then return false end
+    var w = g.width()
+    var h = g.height()
+    var hit = false
+    var i = a0
+    while (i <= a1 and hit == false)
+        var cx = a
+        var cy = i
+        if (horiz == false) then
+            cx = i
+            cy = a
+        end
+        if (cx >= 0 and cx < w and cy >= 0 and cy < h) then
+            var v = g.get(cx, cy)
+            foreach (var q in sol)
+                if (v == q) then hit = true end
+            end
+        end
+        i = i + 1
+    end
+    return hit
+end
+
+// --- Zones -------------------------------------------------------------------
+// Who touches a zone of the room, by the COLLIDER: nil, or the sprites of
+// list that overlap it. The zone is an invisible sprite with the zone as
+// its collider, and hits() checks the whole list in one native call. It is
+// made the first time somebody carries the tag, borrowing the frames of
+// that sprite (no pixels are copied), and it never joins the scene: it is
+// not drawn and nothing else collides with it. slot is the rule number.
+func SceneZoneHits(room, slot, list, x, y, w, h)
+    if (len(list) == 0) then return nil end
+    var q = room.evtZone[slot]
+    if (q == nil) then
+        q = Sprite.new(x, y, list[0])
+        q.flipX = false
+        q.flipY = false
+        q.pivot = [0, 0]
+        q.collider = [0, 0, w, h]
+        room.evtZone[slot] = q
+    end
+    return q.hits(list)
+end
+
 // --- Helpers left out -------------------------------------------------------
 // Nothing in the project names these, so they are not written: on a board
 // every function takes RAM, used or not. Name one in your code (or use what
 // needs it in a room) and the next build writes it.
-//     SceneMove SceneBehSet SceneBehSwitch SceneIsNew SceneIsAfter
-//     SceneKeepBox SceneKeep SceneKeepStep SceneGridBox SceneGridBoxOf
-//     SceneGridMove SceneGridAxis SceneGridSolid SceneZoneHits SceneInZone
-//     SceneTemplate SceneEntity SceneLoadEntities
+//     SceneBehSet SceneBehSwitch SceneIsAfter SceneKeepBox SceneKeep
+//     SceneKeepStep SceneInZone SceneTemplate SceneEntity SceneLoadEntities
+
+// --- Patrol ------------------------------------------------
+struct SceneBehPatrol
+    var spr = nil
+    var axis = 0
+    var range = 0
+    var speed = 0
+    var back = 0
+    var enabled = true
+    var face = 0
+    var ready = false
+    var a = 0
+    var b = 0
+    var dir = 1
+    // Without physics a solid cell of the collision map turns it round
+    // (SceneGridMove); its box is worked out on the first step.
+    var box = nil
+end
+
+func SceneBehPatrol_Step(b, room)
+    var s = b.spr
+    if (b.ready == false) then
+        if (b.axis == 0) then
+            b.a = s.x - b.range
+            b.b = s.x + b.range
+        else
+            b.a = s.y - b.range
+            b.b = s.y + b.range
+        end
+        if (b.back == 1) then b.dir = -1 end
+        b.ready = true
+    end
+    var p = s.x
+    if (b.axis == 1) then p = s.y end
+    // El rebote mira la posicion REAL, no una cuenta propia: asi un
+    // muro o un empujon no descolocan la patrulla para siempre.
+    if (b.dir > 0 and p >= b.b) then b.dir = -1 end
+    if (b.dir < 0 and p <= b.a) then b.dir = 1 end
+    if (room.phys or room.collision == nil) then
+        if (b.axis == 0) then
+            SceneFace(s, b.face, b.dir)
+            SceneMove(room, s, b.speed * b.dir, 0)
+        else
+            SceneMove(room, s, 0, b.speed * b.dir)
+        end
+        return
+    end
+    // Sin fisica, la celda solida le da la vuelta como el final del
+    // recorrido: si solo lo parase, se quedaria empujando el muro.
+    if (b.box == nil) then b.box = SceneGridBoxOf(room, s) end
+    var d = b.speed * b.dir * room.dt
+    var hit = 0
+    if (b.axis == 0) then
+        SceneFace(s, b.face, b.dir)
+        hit = SceneGridMove(room, s, b.box, d, 0)
+    else
+        hit = SceneGridMove(room, s, b.box, 0, d)
+    end
+    if (hit != 0) then b.dir = 0 - b.dir end
+end
 
 // --- Sine wave ------------------------------------------------
 struct SceneBehSine

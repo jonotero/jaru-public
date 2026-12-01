@@ -1,13 +1,14 @@
 // JaruBirthday: a birthday platformer to give as a present.
-// The rooms (Title, Level1 and Ending) are made in the Scene Editor. This file
-// has the game loop, the animation of the fox, the gift counter and the texts.
-// The name, the age and the message are in Greeting.aru.
+// The rooms (Title, Level1, Level2 and Ending) are made in the Scene Editor. This
+// file has the game loop, the animation of the fox, the gift counter and the texts.
+// The name, the age, the message and the notes of the gifts are in Greeting.aru.
 import "Board.gen.aru"    // the code of the board (Config > ESP32)
 import "Screen.aru"
 import "Greeting.aru"
 import "Text.aru"
 import "Title.gen.aru"
 import "Level1.gen.aru"
+import "Level2.gen.aru"
 import "Ending.gen.aru"
 
 use Display, Draw, Input, Sound, Sprite
@@ -19,11 +20,11 @@ const ACT_BLOW = 5            // the "blow" control of the game
 const ACT_QUIT = 9            // a number no control of the game uses
 const N_CONFETTI = 26
 
-var current = ""              // the room that is running: Title, Level1 or Ending
+var current = ""              // the room that is running: Title, Level1, Level2 or Ending
 var nextRoom = ""             // the room to switch to, or ""
 var room = nil
 var fox = nil
-var totalGifts = 10           // gifts there are in the level
+var totalGifts = 10           // gifts there are in the two levels
 var safeX = 40                // where the fox comes back to after a fall
 var safeY = 176
 var groundX = 40              // the last place it stood on
@@ -43,6 +44,119 @@ if (age == 1) then
 elsif (age > 1) then
     var ageText = age.toString() + " YEARS OLD"
     frAge = TxtFrames(ageText)
+end
+var frAllGifts = TxtFrames("YOU FOUND ALL THE GIFTS!")
+
+// --- the notes inside the gifts (GREET_NOTES in Greeting.aru). Each gift that
+// is picked up opens the next note; if several come together, they wait their
+// turn at the bottom of the screen.
+const NOTE_TIME = 4.0         // seconds a note stays on screen
+const NOTE_SLIDE = 0.2        // seconds it takes to come up and to go down
+var noteFrom = []             // "FROM ...", in game letters
+var noteText = []
+
+func NotesBuild()
+    foreach (var note in GREET_NOTES)
+        var who = note[0]
+        var what = note[1]
+        noteFrom.append(TxtFrames("FROM " + who))
+        noteText.append(TxtFrames(what))
+    end
+end
+NotesBuild()
+
+var giftsSeen = 0             // gifts picked up that have already asked for their note
+var notesDue = 0              // notes asked for
+var noteNow = 0               // the note on screen, or the next one
+var noteT = 0.0               // seconds the note on screen has been there
+
+// The gifts picked up since the last frame ask for their notes
+func NotesStep()
+    while (giftsSeen < sceneGame.gifts)
+        giftsSeen = giftsSeen + 1
+        if (notesDue < len(noteText)) then notesDue = notesDue + 1 end
+    end
+    if (noteNow >= notesDue) then return nil end
+    noteT = noteT + room.dt
+    if (noteT >= NOTE_TIME) then
+        noteNow = noteNow + 1
+        noteT = 0
+    end
+    return nil
+end
+
+// The note on screen: a card at the bottom, where the fox never is
+func NoteDraw()
+    if (noteNow >= notesDue) then return nil end
+    var y = 190
+    if (noteT < NOTE_SLIDE) then
+        y = 240 - int((240 - 190) * noteT / NOTE_SLIDE)
+    elsif (noteT > NOTE_TIME - NOTE_SLIDE) then
+        y = 190 + int((240 - 190) * (noteT - (NOTE_TIME - NOTE_SLIDE)) / NOTE_SLIDE)
+    end
+    Draw.color = 0x2A1A3A
+    Draw.rect(4, y, 312, 46, true)
+    Draw.color = 0xFFFAF0
+    Draw.rect(5, y + 1, 310, 44, false)
+    Draw.color = 0x4A2F66
+    Draw.rect(6, y + 2, 308, 42, true)
+    var frm = noteFrom[noteNow]
+    if (len(frm) * TXT_STEP_BIG <= 300) then
+        TxtCentered(txtYellow, TXT_STEP_BIG, frm, y + 5)
+    else
+        TxtCentered(txtSmall, TXT_STEP_SMALL, frm, y + 9)
+    end
+    TxtCentered(txtSmall, TXT_STEP_SMALL, noteText[noteNow], y + 28)
+    return nil
+end
+
+// --- the candles of the cake: the age, one number candle per digit. The cake
+// is then drawn without its own candles (frame 4) and the candles on top.
+const CAKE_F_PLAIN = 4        // the frame of the cake without candles
+const CANDLE_F_DIGIT = 5      // the frame of the number candle 0; 6 is 1, and so on
+const CANDLE_F_FLAME = 15     // 15 and 16: the flame; 17 and 18: the smoke
+var ageCandle = Sprite.load("Sprites/Candle.spr")
+var ageDigits = []
+
+func AgeDigitsBuild()
+    var digits = "0123456789"
+    var s = age.toString()
+    for (var i = 0; i < s.size(); i++)
+        ageDigits.append(digits.find(s[i]))
+    end
+end
+if (age > 0) then AgeDigitsBuild() end
+
+// The frame of the cake: lit (0 and 1) or with smoke (2 and 3), or the cake
+// without candles when the age puts its own
+func CakeFrame(lit, t)
+    if (len(ageDigits) > 0) then
+        cake.frame = CAKE_F_PLAIN
+    elsif (lit) then
+        cake.frame = t mod 2
+    else
+        cake.frame = 2 + (t mod 2)
+    end
+end
+
+// Draws the number candles on the cake. state: 0 lit, 1 with smoke, 2 out.
+func CakeCandlesDraw(state, t)
+    var n = len(ageDigits)
+    if (n == 0 or cake == nil) then return nil end
+    var cam = room.scene.getCamera()
+    var x0 = int(cake.x - cam[0]) - (n - 1) * 5
+    var y = int(cake.y - cam[1]) - 43
+    for (var i = 0; i < n; i++)
+        ageCandle.x = x0 + i * 10
+        ageCandle.y = y
+        ageCandle.frame = CANDLE_F_DIGIT + ageDigits[i]
+        Draw.sprite(ageCandle)
+        if (state < 2) then
+            ageCandle.frame = CANDLE_F_FLAME + state * 2 + ((t + i) mod 2)
+            Draw.sprite(ageCandle)
+        end
+    end
+    return nil
 end
 
 // --- confetti of the ending screen
@@ -83,11 +197,21 @@ var popX = 0
 var popY = 0
 var popT = 0.0                // seconds the burst still stays on screen
 
+// Landing on top of a balloon pops it and throws the fox up, higher than a jump.
+// No gift needs it: a balloon popped by mistake never leaves a gift out of reach.
+const BOUNCE_V = 350          // upwards speed of the bounce (a jump is 290)
+
 func BalloonPop(spr, other, room)
     popX = spr.x
     popY = spr.y
     popT = 0.2
     Sound.noise(170, 5, Sound.NOISE_WHITE, 60)
+    if (other == fox and fox.vy > 0 and fox.y <= spr.y + 6) then
+        fox.vy = -BOUNCE_V
+        fromJump = false
+        Sound.tone(3, 330, 160, Sound.TRIANGLE, 180)
+        Sound.slideFreq(3, 990, 180)
+    end
 end
 
 func PopDraw()
@@ -121,6 +245,16 @@ var smokeT = []               // ...and the seconds of smoke each one has left
 var hasBlown = false          // it has already put out a candle: no more hints
 var cake = nil
 var cakeT = -1.0              // >= 0: seconds since the candles of the cake went out
+// Every candle blown out on the way is a wish: they are counted next to the
+// gifts and, if all of them are made, the ending says so.
+const WISH_TIME = 0.9         // seconds "WISH!" floats up over the candle
+var wishes = 0
+var totalWishes = 0           // candles there are in the level
+var wishX = 0.0
+var wishY = 0.0
+var wishT = 0.0
+var frWish = TxtFrames("WISH!")
+var frAllWishes = []
 var frBlow = TxtFrames("BLOW!")
 var frBlowCandles = TxtFrames("BLOW OUT THE CANDLES!")
 if (platform() == HW_WIN32) then frBlow = TxtFrames("PRESS X TO BLOW!") end
@@ -173,25 +307,32 @@ func PuffStep()
                     smokeV.append(cb)
                     smokeT.append(1.6)
                     hasBlown = true
+                    wishes = wishes + 1
+                    wishX = cb.x
+                    wishY = cb.y - 30
+                    wishT = WISH_TIME
                     Sound.tone(3, 660, 130, Sound.TRIANGLE, 140)
                     Sound.slideFreq(3, 220, 140)
                 end
             end
         end
         // The cake only counts when the fox blows towards it, not with its back to it
-        if (cakeT < 0 and (cake.x - puffFromX) * puffDir >= 0 and abs(cake.x - puffX) <= 32 and puffY >= cake.y - 70 and puffY <= cake.y + 2) then
+        if (cake != nil and cakeT < 0 and (cake.x - puffFromX) * puffDir >= 0 and abs(cake.x - puffX) <= 32 and puffY >= cake.y - 70 and puffY <= cake.y + 2) then
             cakeT = 0
             Sound.tone(3, 523, 170, Sound.SQUARE, 500)
             Sound.slideFreq(3, 1047, 400)
         end
     end
+    // A level without the cake ends at its exit
+    if (cake == nil) then return nil end
     if (cakeT < 0) then
-        cake.frame = n mod 2
+        CakeFrame(true, n)
     else
         cakeT = cakeT + room.dt
-        cake.frame = 2 + (m mod 2)
+        CakeFrame(false, m)
         if (cakeT > 1.3) then nextRoom = "Ending" end
     end
+    return nil
 end
 
 // Draws the puff and, when it is the moment, the hint to blow
@@ -215,15 +356,27 @@ func PuffDraw()
         end
         Draw.sprite(puffSpr)
     end
+    if (wishT > 0) then
+        wishT = wishT - room.dt
+        var rise = int((WISH_TIME - wishT) * 24)
+        TxtDraw(txtSmall, TXT_STEP_SMALL, frWish, int(wishX - cam[0]) - len(frWish) * 3, int(wishY - cam[1]) - rise)
+    end
     if (n mod 2 == 1) then return nil end
-    if (cakeT < 0 and abs(cake.x - fox.x) < 110) then
+    if (cake != nil and cakeT < 0 and abs(cake.x - fox.x) < 110) then
         TxtDraw(txtSmall, TXT_STEP_SMALL, frBlowCandles, int(cake.x - cam[0] - len(frBlowCandles) * 3), int(cake.y - cam[1] - 84))
     elsif (not hasBlown and room.tagged.contains("candle")) then
+        // Only over the nearest lit candle, so that two hints never overlap
         var candles = room.tagged["candle"]
+        var near = nil
+        var best = 56
         foreach (var cc in candles)
-            if (cc.frame < 2 and abs(cc.x - fox.x) < 56 and abs(cc.y - fox.y) < 24) then
-                TxtDraw(txtSmall, TXT_STEP_SMALL, frBlow, int(cc.x - cam[0] - len(frBlow) * 3), int(cc.y - cam[1] - 40))
+            if (cc.frame < 2 and abs(cc.x - fox.x) < best and abs(cc.y - fox.y) < 24) then
+                near = cc
+                best = abs(cc.x - fox.x)
             end
+        end
+        if (near != nil) then
+            TxtDraw(txtSmall, TXT_STEP_SMALL, frBlow, int(near.x - cam[0] - len(frBlow) * 3), int(near.y - cam[1] - 40))
         end
     end
     return nil
@@ -243,17 +396,131 @@ func FoxOnTop()
     Draw.sprite(foxCopy)
 end
 
+// --- the platforms that move (tag "mover"): the room moves them, but it does not
+// carry the fox along; this does. Their place before the physics of the frame is
+// kept, and if the fox stands on one it moves as much as the platform moved.
+var moverX = []
+var onMover = false           // the fox stands on a moving platform
+
+func MoversBefore()
+    moverX = []
+    if (not room.tagged.contains("mover")) then return nil end
+    foreach (var m in room.tagged["mover"])
+        moverX.append(m.x)
+    end
+    return nil
+end
+
+func MoversAfter()
+    onMover = false
+    if (not room.tagged.contains("mover")) then return nil end
+    if (not fox.onGround()) then return nil end
+    var movers = room.tagged["mover"]
+    for (var i = 0; i < len(movers); i++)
+        var m = movers[i]
+        if (abs(fox.y - m.y) < 4 and abs(fox.x - m.x) < 32) then
+            var d = m.x - moverX[i]
+            fox.x = fox.x + d
+            fox.prevX = fox.prevX + d       // or the physics takes it for speed
+            onMover = true
+            return nil
+        end
+    end
+    return nil
+end
+
+// --- the gumdrops (tag "gumdrop"): touching one pushes the fox back a little,
+// with a hop. Nothing is lost. The rule of the room calls GumdropBump.
+const KNOCK_TIME = 0.3        // seconds the push lasts
+const KNOCK_V = 120           // pixels per second it pushes
+var knockT = 0.0
+var knockDir = 1
+
+func GumdropBump(spr, other, room)
+    if (other != fox or knockT > 0) then return nil end
+    knockDir = 1
+    if (fox.x < spr.x) then knockDir = -1 end
+    knockT = KNOCK_TIME
+    fox.vy = -160
+    fromJump = false
+    Sound.tone(3, 300, 150, Sound.SQUARE, 120)
+    Sound.slideFreq(3, 150, 120)
+    return nil
+end
+
+func KnockStep()
+    if (knockT <= 0) then return nil end
+    knockT = knockT - room.dt
+    var d = knockDir * KNOCK_V * room.dt
+    fox.x = fox.x + d
+    fox.prevX = fox.prevX + d
+    return nil
+end
+
+// --- the two levels: Level1 ends at its exit, Level2 at the cake. The gifts, the
+// notes and the wishes run across both, so they start again only in Level1.
+func CountTag(list, tag)
+    var n = 0
+    foreach (var e in list)
+        if (e.tag == tag) then n = n + 1 end
+    end
+    return n
+end
+
+func PlayUpdate()
+    if (current == "Level1") then
+        Level1Update(room)
+    else
+        Level2Update(room)
+    end
+end
+
+func PlayResolve()
+    if (current == "Level1") then
+        Level1Resolve(room)
+    else
+        Level2Resolve(room)
+    end
+end
+
+func PlayDraw()
+    if (current == "Level1") then
+        Level1Draw(room)
+    else
+        Level2Draw(room)
+    end
+end
+
 // --- entering a room
 func Enter(which)
     current = which
     nextRoom = ""
     if (which == "Title") then
         room = TitleLoad(nil)
-    elsif (which == "Level1") then
-        sceneGame.gifts = 0
-        room = Level1Load(nil)
-        Level1FollowCamera(room)
-        totalGifts = len(room.tagged["gift"])
+    elsif (which == "Level1" or which == "Level2") then
+        if (which == "Level1") then
+            sceneGame.gifts = 0
+            giftsSeen = 0
+            notesDue = 0
+            noteNow = 0
+            noteT = 0
+            wishes = 0
+            wishT = 0
+            totalGifts = CountTag(LEVEL1_ENTITIES, "gift") + CountTag(LEVEL2_ENTITIES, "gift")
+            totalWishes = CountTag(LEVEL1_ENTITIES, "candle") + CountTag(LEVEL2_ENTITIES, "candle")
+            frAllWishes = TxtFrames("YOU MADE ALL " + totalWishes.toString() + " WISHES!")
+            room = Level1Load(nil)
+            Level1FollowCamera(room)
+        else
+            room = Level2Load(nil)
+            Level2FollowCamera(room)
+        end
+        if (len(room.behPlatformer) > 0) then jumpV = room.behPlatformer[0].jump end
+        fromJump = false
+        airT = 0
+        bufferT = 0
+        knockT = 0
+        onMover = false
     else
         room = EndingLoad(nil)
         ConfettiReset()
@@ -311,10 +578,11 @@ func KeepSafe()
         fox.vx = 0
     end
     // The safe place is where it stood a quarter of a second ago or more, so
-    // that it does not come back to the very edge it fell from.
+    // that it does not come back to the very edge it fell from. Never on a
+    // platform that moves: by the time it comes back the platform is elsewhere.
     safeTimer = safeTimer + room.dt
     if (fox.onGround()) then
-        if (safeTimer >= 0.25) then
+        if (safeTimer >= 0.25 and not onMover) then
             safeX = groundX
             safeY = groundY
             groundX = fox.x
@@ -331,22 +599,65 @@ func KeepSafe()
         fox.vy = 0
         fox.prevX = fox.x
         fox.prevY = fox.y
+        bufferT = 0           // a press made while falling does not jump on coming back
+        fromJump = false
         Sound.tone(3, 440, 150, Sound.TRIANGLE, 260)
         Sound.slideFreq(3, 110, 260)
     end
 end
 
-// The gift and "03/10", at the top left or wherever it is asked for
+// "03/10" starting at x, y
+func DrawCount(n, total, x, y)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (n div 10), x, y)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (n mod 10), x + 6, y)
+    TxtGlyph(txtSmall, TXT_F_SLASH, x + 12, y)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (total div 10), x + 18, y)
+    TxtGlyph(txtSmall, TXT_F_ZERO + (total mod 10), x + 24, y)
+end
+
+// The counters at the top left: the gift and "03/10", and the candle (already
+// out) and the wishes made, "05/12"
+var wishIcon = Sprite.load("Sprites/Candle.spr")
+
 func DrawCounter(x, y)
-    var n = sceneGame.gifts
     giftIcon.x = x + 8
     giftIcon.y = y + 15
     Draw.sprite(giftIcon)
-    TxtGlyph(txtSmall, TXT_F_ZERO + (n div 10), x + 19, y + 3)
-    TxtGlyph(txtSmall, TXT_F_ZERO + (n mod 10), x + 25, y + 3)
-    TxtGlyph(txtSmall, TXT_F_SLASH, x + 31, y + 3)
-    TxtGlyph(txtSmall, TXT_F_ZERO + (totalGifts div 10), x + 37, y + 3)
-    TxtGlyph(txtSmall, TXT_F_ZERO + (totalGifts mod 10), x + 43, y + 3)
+    DrawCount(sceneGame.gifts, totalGifts, x + 19, y + 3)
+    if (totalWishes == 0) then return nil end
+    wishIcon.frame = 4
+    wishIcon.x = x + 62
+    wishIcon.y = y + 16
+    Draw.sprite(wishIcon)
+    DrawCount(wishes, totalWishes, x + 70, y + 3)
+    return nil
+end
+
+// On the ending screen, only when every gift was found: the text between two
+// gifts. With some missing nothing is shown, so the greeting never looks short.
+func DrawAllGifts(y)
+    var w = len(frAllGifts) * TXT_STEP_SMALL
+    var x = int((320 - w) / 2)
+    TxtDraw(txtSmall, TXT_STEP_SMALL, frAllGifts, x, y)
+    giftIcon.y = y + 9
+    giftIcon.x = x - 13
+    Draw.sprite(giftIcon)
+    giftIcon.x = x + w + 11
+    Draw.sprite(giftIcon)
+end
+
+// The same for the wishes, only when every candle was blown out, between two
+// candles that are already out
+func DrawAllWishes(y)
+    var w = len(frAllWishes) * TXT_STEP_SMALL
+    var x = int((320 - w) / 2)
+    TxtDraw(txtSmall, TXT_STEP_SMALL, frAllWishes, x, y)
+    wishIcon.frame = 4
+    wishIcon.y = y + 10
+    wishIcon.x = x - 11
+    Draw.sprite(wishIcon)
+    wishIcon.x = x + w + 9
+    Draw.sprite(wishIcon)
 end
 
 // The name, in big letters if it fits
@@ -377,9 +688,60 @@ func ReadButtons()
     wasBlow = b
 end
 
+// --- the jump, kinder than the one of the room. The platformer behaviour of the
+// fox jumps when the button goes down on the ground; this adds, before it runs:
+//  - a shorter jump when the button is let go early (a tap is a hop);
+//  - a moment after walking off an edge in which the jump still works;
+//  - a press made just before landing, which jumps on landing.
+const JUMP_CUT = 0.6          // what is left of the upwards speed when it is let go
+const COYOTE_TIME = 0.1       // seconds after leaving an edge that a jump still works
+const BUFFER_TIME = 0.15      // seconds a press waits for the ground
+var jumpV = 290               // the jump of the behaviour, read from the room
+var fromJump = false          // rising because of the button (not of a balloon)
+var airT = 0.0                // seconds since the fox stood on something
+var bufferT = 0.0
+
+func JumpSound()
+    Sound.tone(3, 392, 150, Sound.SQUARE, 110)
+    Sound.slideFreq(3, 784, 110)
+end
+
+func JumpStep()
+    var g = fox.onGround()
+    if (g) then airT = 0 else airT = airT + room.dt end
+    bufferT = bufferT - room.dt
+    if (jumpPressed) then bufferT = BUFFER_TIME end
+    if (g and jumpPressed) then
+        // the behaviour jumps this frame: its speed is not there yet
+        fromJump = true
+        bufferT = 0
+        JumpSound()
+        return nil
+    elsif (not g and jumpPressed and fox.vy >= 0 and airT <= COYOTE_TIME) then
+        // it has just walked off an edge: it is falling, not rising from a jump
+        fox.vy = -jumpV
+        fromJump = true
+        bufferT = 0
+        JumpSound()
+    elsif (g and bufferT > 0) then
+        // pressed a moment before landing: the behaviour saw no press now
+        fox.vy = -jumpV
+        fromJump = true
+        bufferT = 0
+        JumpSound()
+    end
+    if (fromJump and not wasJump and fox.vy < 0) then
+        fox.vy = fox.vy * JUMP_CUT
+        fromJump = false
+    end
+    if (fox.vy >= 0) then fromJump = false end
+    return nil
+end
+
 // --- one frame of the room that is running
 func Step()
     var n = 0
+    var line = 0
     ReadButtons()
     if (current == "Title") then
         TitleUpdate(room)
@@ -392,23 +754,30 @@ func Step()
         n = int(room.elapsed * 2)
         if (n mod 2 == 0) then TxtCentered(txtSmall, TXT_STEP_SMALL, frPress, 150) end
         if (room.elapsed > 0.5 and jumpPressed) then nextRoom = "Level1" end
-    elsif (current == "Level1") then
-        if (jumpPressed and fox.onGround()) then
-            Sound.tone(3, 392, 150, Sound.SQUARE, 110)
-            Sound.slideFreq(3, 784, 110)
-        end
+    elsif (current == "Level1" or current == "Level2") then
+        JumpStep()
         if (blowPressed) then Blow() end
-        Level1Update(room)
+        MoversBefore()
+        PlayUpdate()
         room.scene.update()
-        Level1Resolve(room)
+        KnockStep()
+        PlayResolve()
+        MoversAfter()
         KeepSafe()
         PuffStep()
+        NotesStep()
         Animate()
-        Level1Draw(room)
+        PlayDraw()
+        if (cakeT < 0) then
+            CakeCandlesDraw(0, int(room.elapsed * 6))
+        else
+            CakeCandlesDraw(1, int(room.elapsed * 5))
+        end
         FoxOnTop()
         PuffDraw()
         PopDraw()
         DrawCounter(4, 3)
+        NoteDraw()
         if (room.nextScene != "") then nextRoom = room.nextScene end
     else
         EndingUpdate(room)
@@ -417,12 +786,18 @@ func Step()
         EndingResolve(room)
         Animate()
         n = int(room.elapsed * 4)
-        cake.frame = 2 + (n mod 2)
+        CakeFrame(false, n)
         EndingDraw(room)
+        CakeCandlesDraw(1, n)
         ConfettiDraw(room.dt)
         DrawName(txtBig, 62)
         TxtCentered(txtYellow, TXT_STEP_BIG, frAge, 82)
-        DrawCounter(136, 100)
+        line = 104
+        if (sceneGame.gifts >= totalGifts) then
+            DrawAllGifts(line)
+            line = line + 14
+        end
+        if (totalWishes > 0 and wishes >= totalWishes) then DrawAllWishes(line) end
         TxtCentered(txtSmall, TXT_STEP_SMALL, frMessage, 227)
         if (room.elapsed > 3 and jumpPressed) then nextRoom = "Title" end
     end

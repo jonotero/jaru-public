@@ -76,7 +76,6 @@ const LEVEL1_COLLMAP = "Maps/Level1_cells.gmap"
 // const LEVEL1_TAG_BALLOON = "balloon"
 // const LEVEL1_TAG_CANDLE = "candle"
 // const LEVEL1_TAG_GIFT = "gift"
-// const LEVEL1_TAG_GOAL = "goal"
 // const LEVEL1_TAG_PLAYER = "player"
 
 // --- One entity placed in the editor -----------------------------------------
@@ -125,6 +124,8 @@ struct Level1Room
     var nextScene = ""
     var spawnFn = nil     // Level1Spawn, for the shared runtime
     var evt = nil         // timer or flag per event
+    var evtIn = nil       // who was inside each zone last frame
+    var evtZone = nil     // the invisible sprite of each zone rule
     var behSine = nil
     var behPlatformer = nil
 end
@@ -164,22 +165,22 @@ var LEVEL1_ENTITIES = [
     Level1Entity("candle4", "candle", "sprite", "Sprites/Candle.spr", 1736, 97, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("candle5", "candle", "sprite", "Sprites/Candle.spr", 2104, 113, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("candle6", "candle", "sprite", "Sprites/Candle.spr", 2680, 129, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("candle7", "candle", "sprite", "Sprites/Candle.spr", 3064, 129, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("candle7", "candle", "sprite", "Sprites/Candle.spr", 3112, 129, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("candle8", "candle", "sprite", "Sprites/Candle.spr", 152, 176, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("candle9", "candle", "sprite", "Sprites/Candle.spr", 760, 176, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("candle10", "candle", "sprite", "Sprites/Candle.spr", 1368, 176, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("candle11", "candle", "sprite", "Sprites/Candle.spr", 2200, 176, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("candle12", "candle", "sprite", "Sprites/Candle.spr", 3208, 176, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("candle12", "candle", "sprite", "Sprites/Candle.spr", 3256, 129, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon1", "balloon", "sprite", "Sprites/Balloon.spr", 88, 116, 16, 30, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon2", "balloon", "sprite", "Sprites/Balloon.spr", 200, 68, 16, 30, 0, false, false, 1, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon3", "balloon", "sprite", "Sprites/Balloon.spr", 408, 116, 16, 30, 0, false, false, 2, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("balloon4", "balloon", "sprite", "Sprites/Balloon.spr", 472, 116, 16, 30, 0, false, false, 3, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("balloon4", "balloon", "sprite", "Sprites/Balloon.spr", 470, 150, 16, 30, 0, false, false, 3, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon5", "balloon", "sprite", "Sprites/Balloon.spr", 552, 84, 16, 30, 0, false, false, 4, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon6", "balloon", "sprite", "Sprites/Balloon.spr", 792, 116, 16, 30, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon7", "balloon", "sprite", "Sprites/Balloon.spr", 888, 116, 16, 30, 0, false, false, 1, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon8", "balloon", "sprite", "Sprites/Balloon.spr", 952, 116, 16, 30, 0, false, false, 2, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon9", "balloon", "sprite", "Sprites/Balloon.spr", 1048, 100, 16, 30, 0, false, false, 3, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("balloon10", "balloon", "sprite", "Sprites/Balloon.spr", 1208, 100, 16, 30, 0, false, false, 4, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("balloon10", "balloon", "sprite", "Sprites/Balloon.spr", 1248, 150, 16, 30, 0, false, false, 4, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon11", "balloon", "sprite", "Sprites/Balloon.spr", 1320, 116, 16, 30, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon12", "balloon", "sprite", "Sprites/Balloon.spr", 1448, 84, 16, 30, 0, false, false, 1, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon13", "balloon", "sprite", "Sprites/Balloon.spr", 1592, 116, 16, 30, 0, false, false, 2, 2, Sprite.VISUAL, nil, nil, 0.5),
@@ -192,21 +193,20 @@ var LEVEL1_ENTITIES = [
     Level1Entity("balloon20", "balloon", "sprite", "Sprites/Balloon.spr", 2680, 68, 16, 30, 0, false, false, 4, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon21", "balloon", "sprite", "Sprites/Balloon.spr", 2760, 116, 16, 30, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon22", "balloon", "sprite", "Sprites/Balloon.spr", 2936, 116, 16, 30, 0, false, false, 1, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("balloon23", "balloon", "sprite", "Sprites/Balloon.spr", 3064, 68, 16, 30, 0, false, false, 2, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("balloon24", "balloon", "sprite", "Sprites/Balloon.spr", 3272, 116, 16, 30, 0, false, false, 3, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("balloon25", "balloon", "sprite", "Sprites/Balloon.spr", 3400, 116, 16, 30, 0, false, false, 4, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("balloon23", "balloon", "sprite", "Sprites/Balloon.spr", 3064, 50, 16, 30, 0, false, false, 2, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("balloon24", "balloon", "sprite", "Sprites/Balloon.spr", 3304, 150, 16, 30, 0, false, false, 3, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("balloon25", "balloon", "sprite", "Sprites/Balloon.spr", 3344, 150, 16, 30, 0, false, false, 4, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("balloon26", "balloon", "sprite", "Sprites/Balloon.spr", 3528, 116, 16, 30, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("cake", "goal", "sprite", "Sprites/Cake.spr", 3656, 176, 60, 66, 0, false, false, 0, 3, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("candle13", "candle", "sprite", "Sprites/Candle.spr", 3192, 145, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("candle14", "candle", "sprite", "Sprites/Candle.spr", 3416, 145, 10, 22, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("sign", "", "sprite", "Sprites/Sign.spr", 3720, 176, 24, 32, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("gift1", "gift", "sprite", "Sprites/Gift.spr", 120, 176, 16, 16, 0, false, false, 0, 3, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("gift2", "gift", "sprite", "Sprites/Gift.spr", 312, 129, 16, 16, 0, false, false, 1, 3, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("gift3", "gift", "sprite", "Sprites/Gift.spr", 616, 112, 16, 16, 0, false, false, 2, 3, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("gift4", "gift", "sprite", "Sprites/Gift.spr", 712, 65, 16, 16, 0, false, false, 3, 3, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("gift5", "gift", "sprite", "Sprites/Gift.spr", 1128, 145, 16, 16, 0, false, false, 4, 3, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("gift6", "gift", "sprite", "Sprites/Gift.spr", 1128, 97, 16, 16, 0, false, false, 0, 3, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("gift7", "gift", "sprite", "Sprites/Gift.spr", 1528, 176, 16, 16, 0, false, false, 1, 3, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("gift7", "gift", "sprite", "Sprites/Gift.spr", 3480, 97, 16, 16, 0, false, false, 1, 3, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("gift8", "gift", "sprite", "Sprites/Gift.spr", 1960, 65, 16, 16, 0, false, false, 2, 3, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("gift9", "gift", "sprite", "Sprites/Gift.spr", 2520, 113, 16, 16, 0, false, false, 3, 3, Sprite.VISUAL, nil, nil, 0.5),
-    Level1Entity("gift10", "gift", "sprite", "Sprites/Gift.spr", 3160, 97, 16, 16, 0, false, false, 4, 3, Sprite.VISUAL, nil, nil, 0.5),
+    Level1Entity("gift10", "gift", "sprite", "Sprites/Gift.spr", 3080, 81, 16, 16, 0, false, false, 4, 3, Sprite.VISUAL, nil, nil, 0.5),
     Level1Entity("fox", "player", "sprite", "Sprites/Fox.spr", 40, 176, 32, 32, 0, false, false, 0, 3, Sprite.DYNAMIC, nil, nil, 0)
 ]
 
@@ -270,18 +270,17 @@ var LEVEL1_ENTITIES = [
 // const LEVEL1_I_BALLOON24 = 53
 // const LEVEL1_I_BALLOON25 = 54
 // const LEVEL1_I_BALLOON26 = 55
-// const LEVEL1_I_CAKE = 56
-// const LEVEL1_I_GIFT1 = 57
-// const LEVEL1_I_GIFT2 = 58
-// const LEVEL1_I_GIFT3 = 59
-// const LEVEL1_I_GIFT4 = 60
-// const LEVEL1_I_GIFT5 = 61
+// const LEVEL1_I_CANDLE13 = 56
+// const LEVEL1_I_CANDLE14 = 57
+// const LEVEL1_I_SIGN = 58
+// const LEVEL1_I_GIFT1 = 59
+// const LEVEL1_I_GIFT2 = 60
+// const LEVEL1_I_GIFT4 = 61
 // const LEVEL1_I_GIFT6 = 62
 // const LEVEL1_I_GIFT7 = 63
 // const LEVEL1_I_GIFT8 = 64
-// const LEVEL1_I_GIFT9 = 65
-// const LEVEL1_I_GIFT10 = 66
-// const LEVEL1_I_FOX = 67
+// const LEVEL1_I_GIFT10 = 65
+// const LEVEL1_I_FOX = 66
 
 // =============================================================================
 //  Builds the scene: loads the tilemaps, creates the Scene, sets the camera
@@ -314,7 +313,9 @@ func Level1Load(spawn)
     room.dtNext = 0
     room.behSine = []
     room.behPlatformer = []
-    room.evt = [0, 0, 0, 0]
+    room.evt = [0, 0, 0, 0, 0, 0]
+    room.evtIn = [nil, nil, nil]
+    room.evtZone = [nil, nil, nil]
 
     var g = nil
     var ts = nil
@@ -467,15 +468,15 @@ func Level1Load(spawn)
     if (room.made[55] != nil) then
         room.behSine.append(SceneBehSine(room.made[55], 1, 3, 2.6, 0.25))
     end
-    if (room.made[67] != nil) then
-        room.behPlatformer.append(SceneBehPlatformer(room.made[67], 90, 290, 0, 1, 4, true, 1))
+    if (room.made[66] != nil) then
+        room.behPlatformer.append(SceneBehPlatformer(room.made[66], 90, 290, 0, 1, 4, true, 1))
     end
-    if (room.made[67] != nil) then
-        room.made[67].rotates = false
+    if (room.made[66] != nil) then
+        room.made[66].rotates = false
     end
 
     // --- Object code ---
-    if (room.made[67] != nil) then Level1Code0(room.made[67], room, LEVEL1_ENTITIES[67].props) end
+    if (room.made[66] != nil) then Level1Code0(room.made[66], room, LEVEL1_ENTITIES[66].props) end
 
     // --- Room > Music: it plays from the start, looping. A rule that
     // --- plays or stops music would take over instead.
@@ -551,6 +552,23 @@ func Level1Events(room)
         end
     end
 
+    // player in zone exit
+    var cur2 = nil
+    if (room.tagged.contains("player")) then
+        cur2 = SceneZoneHits(room, 2, room.tagged["player"], 3792, 0, 48, 240)
+    end
+    if (cur2 != nil) then
+        var iz2 = 0
+        while (iz2 < len(cur2))
+            var a2 = cur2[iz2]
+            if (a2.active and SceneIsNew(room.evtIn[2], a2)) then
+                room.nextScene = "Level2"
+            end
+            iz2++
+        end
+    end
+    room.evtIn[2] = cur2
+
 end
 
 // --- One frame ---------------------------------------------------------------
@@ -620,4 +638,10 @@ func Level1FollowCamera(room)
         room.scene.follow(room.named["fox"], 0.1)
     end
 end
+
+// --- Zones and shapes --------------------------------------------------------
+// Not written, because nothing in the project names them: LEVEL1_ZONES,
+// the table of the shapes and markers placed in the editor, and
+// Level1Zone(name), which finds one by name. Name either in the game code
+// and the next build writes them.
 
