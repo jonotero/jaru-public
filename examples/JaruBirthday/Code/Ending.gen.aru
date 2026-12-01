@@ -326,6 +326,7 @@ end
 //      room.scene.update()
 //      EndingDraw(room)
 func EndingUpdate(room)
+    if (sceneGamepad != nil) then sceneGamepad.update() end
     SceneTick(room)
     foreach (var b in room.behSine) SceneBehSine_Step(b, room) end
     // Lo destruido se quita al final del frame, nunca mientras se

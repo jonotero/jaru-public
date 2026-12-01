@@ -27,6 +27,13 @@
       "value" : "0"
     }
   ],
+  "gamepad" : {
+    "enable" : true,
+    "type" : "seesaw",
+    "address" : 80,
+    "deadZone" : 200,
+    "openBus" : false
+  },
   "fps" : 30,
   "controls" : [
     {

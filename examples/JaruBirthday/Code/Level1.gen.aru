@@ -579,6 +579,7 @@ end
 //      room.scene.update()
 //      Level1Draw(room)
 func Level1Update(room)
+    if (sceneGamepad != nil) then sceneGamepad.update() end
     SceneTick(room)
     foreach (var b in room.behSine) SceneBehSine_Step(b, room) end
     foreach (var b in room.behPlatformer) SceneBehPlatformer_Step(b, room) end

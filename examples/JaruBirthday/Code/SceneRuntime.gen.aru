@@ -10,6 +10,8 @@
 // =============================================================================
 
 use Sprite, Scene, Math, Input
+use I2C
+import "Drivers/DRV_SEESAW_GAMEPAD.aru"    // I2C gamepad (Game > Controls)
 use Display
 
 // --- Frame rate (Game > Frame rate) ------------------------------------------
@@ -41,15 +43,57 @@ var sceneGame = SceneGameVars()
 //     SCENE_GAME_HEALTH0    health at the start of each life: 3
 //     SceneInputRead()      reads the I2C gamepad once per frame where no room does (a title, a game over)
 
+// --- I2C gamepad (Game > Controls > I2C GAMEPAD) -----------------------------
+// The Adafruit Mini I2C Gamepad (seesaw) of the game; its driver is in
+// Code\Drivers. SceneInputMap starts it once per program, AFTER the keys and
+// GPIO: Input.map clears what the gamepad pushed into an action. The update
+// of each room reads it first thing. A room without behaviours (or, loaded
+// by name, without rules) has no update: call sceneGamepad.update() once per
+// frame there yourself. The pins come from the board profiles (Config >
+// ESP32, I2C Bus); on Windows there is no I2C, and the keys answer.
+var sceneGamepad = nil
+var sceneGamepadTried = false
+
+// True if the gamepad answers. Only the first call does the work.
+func SceneGamepadSetup()
+    if (sceneGamepadTried) then return sceneGamepad != nil end
+    sceneGamepadTried = true
+    if (platform() == HW_WIN32 or platform() == HW_WEB) then return false end
+    var bus = 0
+    if (platform() == HW_ESP32S3) then
+        I2C.init(0, 11, 10, 400000)    // profile "JARU JaruGear"
+    else
+        println("Gamepad: no I2C pins for this board in Config > ESP32, so no gamepad")
+        return false
+    end
+    var gp = SeesawGamepad(bus)
+    gp.configureAddress(80)    // 0x50
+    if (not gp.beginChecked()) then
+        println("Gamepad: not found at 0x50 (error ", gp.getLastError(), "), keys and GPIO only")
+        return false
+    end
+    gp.bind(4, gp.BTN_A)    // jump
+    gp.bind(5, gp.BTN_B)    // blow
+    gp.bindAxes(0, 1, -1, -1, 200)    // left, right, up, down: left, right, -, -
+    sceneGamepad = gp
+    return true
+end
+
+
 // --- Game controls (Game > Controls) -----------------------------------------
 // Maps the controls of the game to their keys, the same action ids in every
 // room. Nothing calls it for you: your game may have its own mapping, so
 // call it where you want these.
+// The I2C gamepad starts after the GPIO of each board; a board without
+// GPIO buttons uses the gamepad alone, and the keys are for Windows.
 func SceneInputMap()
-    if (platform() != HW_WIN32 and platform() != HW_WEB and platform() != HW_ESP32S31) then
-        // No GPIO buttons for this board in Game > Controls: no input,
-        // because Input.map with a key name would stop the VM here.
-        println("Controls: no GPIO buttons for this board in Game > Controls, so no input")
+    if (SceneGamepadSetup()) then
+        // The gamepad is the only input on this board: Input.map with a
+        // key name would stop the VM here.
+    elsif (platform() != HW_WIN32 and platform() != HW_WEB) then
+        // No gamepad and no GPIO buttons on this board: no input, because
+        // Input.map with a key name would stop the VM here too.
+        println("Controls: no gamepad and no GPIO buttons for this board in Game > Controls, so no input")
     else
         Input.map(0, "LEFT")    // left
         Input.map(1, "RIGHT")    // right
