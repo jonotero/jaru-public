@@ -1,0 +1,2113 @@
+{
+  "version" : 2,
+  "name" : "Level3B",
+  "worldWidth" : 320,
+  "worldHeight" : 240,
+  "tileWidth" : 16,
+  "tileHeight" : 16,
+  "snapX" : 16,
+  "snapY" : 16,
+  "backgroundColor" : 656387,
+  "backgroundImageNodeID" : -1,
+  "musicNodeID" : 91,
+  "collisionMapNodeID" : -1,
+  "solidValues" : "1",
+  "platformValues" : "2",
+  "viewWidth" : 320,
+  "viewHeight" : 240,
+  "generate" : true,
+  "creationCode" : "LevelSetup(room)",
+  "camera" : {
+    "useBounds" : true,
+    "minX" : 0,
+    "minY" : 0,
+    "maxX" : 320,
+    "maxY" : 240,
+    "modeX" : 0,
+    "modeY" : 0,
+    "followId" : -1,
+    "smooth" : 0.1
+  },
+  "physics" : {
+    "enabled" : false,
+    "gravity" : 500,
+    "iters" : 3,
+    "stepRate" : 60
+  },
+  "layers" : [
+    {
+      "name" : "Far",
+      "kind" : "image",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : true,
+      "isSceneMap" : false,
+      "imageNodeID" : 100,
+      "scrollSpeedY" : 18,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Walls",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : 101,
+      "wrapX" : false,
+      "wrapY" : true,
+      "isSceneMap" : false,
+      "scrollSpeedY" : 45,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Tiles",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : true,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Objects",
+      "kind" : "entities",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "elements" : [
+        {
+          "id" : 1,
+          "kind" : "sprite",
+          "name" : "ship",
+          "tag" : "player",
+          "resourceNodeID" : 14,
+          "x" : 160,
+          "y" : 205,
+          "w" : 32,
+          "h" : 40,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "keepInRoom" : true,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 32,
+          "colliderH" : 40,
+          "props" : {},
+          "components" : [
+            {
+              "kind" : "topdown",
+              "enabled" : true,
+              "values" : {
+                "speed" : "130",
+                "diag" : "8"
+              }
+            },
+            {
+              "kind" : "health",
+              "enabled" : true,
+              "values" : {
+                "pool" : "the game health",
+                "ondeath" : "nothing"
+              }
+            }
+          ],
+          "states" : [
+            {
+              "name" : "fly",
+              "behaviours" : [
+                "topdown",
+                "health"
+              ],
+              "transitions" : [
+                {
+                  "kind" : "var",
+                  "target" : "hurt",
+                  "values" : {
+                    "variable" : "game.health",
+                    "op" : "<=",
+                    "value" : "0"
+                  }
+                }
+              ],
+              "actions" : [
+                {
+                  "kind" : "anim",
+                  "values" : {
+                    "target" : "subject",
+                    "first" : "0",
+                    "last" : "1",
+                    "fps" : "12",
+                    "mode" : "loop"
+                  }
+                }
+              ]
+            },
+            {
+              "name" : "hurt",
+              "behaviours" : [
+                "topdown"
+              ],
+              "transitions" : [
+                {
+                  "kind" : "timer",
+                  "target" : "fly",
+                  "values" : {
+                    "seconds" : "2.5"
+                  }
+                }
+              ],
+              "actions" : [
+                {
+                  "kind" : "loselife",
+                  "values" : {}
+                },
+                {
+                  "kind" : "spawn",
+                  "values" : {
+                    "prefab" : "Explosion",
+                    "at" : "at the subject"
+                  }
+                },
+                {
+                  "kind" : "sfx",
+                  "values" : {
+                    "effect" : "explosion",
+                    "channel" : "3",
+                    "volume" : "220",
+                    "pitch" : "70"
+                  }
+                },
+                {
+                  "kind" : "anim",
+                  "values" : {
+                    "target" : "subject",
+                    "first" : "2",
+                    "last" : "3",
+                    "fps" : "10",
+                    "mode" : "loop"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id" : 2,
+          "kind" : "path",
+          "name" : "route_swoopL",
+          "tag" : "swoopL",
+          "resourceNodeID" : -1,
+          "x" : 30,
+          "y" : -40,
+          "w" : 310,
+          "h" : 170,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {},
+          "points" : [
+            [
+              0,
+              20
+            ],
+            [
+              30,
+              100
+            ],
+            [
+              100,
+              170
+            ],
+            [
+              190,
+              160
+            ],
+            [
+              260,
+              90
+            ],
+            [
+              310,
+              0
+            ]
+          ]
+        },
+        {
+          "id" : 3,
+          "kind" : "path",
+          "name" : "route_swoopR",
+          "tag" : "swoopR",
+          "resourceNodeID" : -1,
+          "x" : -20,
+          "y" : -40,
+          "w" : 310,
+          "h" : 170,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {},
+          "points" : [
+            [
+              310,
+              20
+            ],
+            [
+              280,
+              100
+            ],
+            [
+              210,
+              170
+            ],
+            [
+              120,
+              160
+            ],
+            [
+              50,
+              90
+            ],
+            [
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "id" : 4,
+          "kind" : "path",
+          "name" : "route_zig",
+          "tag" : "zig",
+          "resourceNodeID" : -1,
+          "x" : 90,
+          "y" : -20,
+          "w" : 150,
+          "h" : 300,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {},
+          "points" : [
+            [
+              0,
+              0
+            ],
+            [
+              150,
+              70
+            ],
+            [
+              0,
+              130
+            ],
+            [
+              150,
+              190
+            ],
+            [
+              70,
+              300
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "events" : [
+    {
+      "kind" : "key",
+      "enabled" : true,
+      "values" : {
+        "control" : "fire",
+        "mode" : "while held",
+        "tag" : "player"
+      },
+      "actions" : [
+        {
+          "kind" : "call",
+          "values" : {
+            "fn" : "PlayerFire"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "collide",
+      "enabled" : true,
+      "values" : {
+        "taga" : "shot",
+        "tagb" : "enemy"
+      },
+      "actions" : [
+        {
+          "kind" : "destroy",
+          "values" : {
+            "target" : "subject"
+          }
+        },
+        {
+          "kind" : "damage",
+          "values" : {
+            "target" : "other",
+            "amount" : "1"
+          }
+        },
+        {
+          "kind" : "call",
+          "values" : {
+            "fn" : "EnemyHit"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "collide",
+      "enabled" : true,
+      "values" : {
+        "taga" : "player",
+        "tagb" : "orb"
+      },
+      "actions" : [
+        {
+          "kind" : "destroy",
+          "values" : {
+            "target" : "other"
+          }
+        },
+        {
+          "kind" : "damage",
+          "values" : {
+            "target" : "subject",
+            "amount" : "1"
+          }
+        },
+        {
+          "kind" : "sfx",
+          "values" : {
+            "effect" : "hit",
+            "channel" : "2",
+            "volume" : "170"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "collide",
+      "enabled" : true,
+      "values" : {
+        "taga" : "player",
+        "tagb" : "enemy",
+        "cooldown" : "0.8"
+      },
+      "actions" : [
+        {
+          "kind" : "damage",
+          "values" : {
+            "target" : "subject",
+            "amount" : "1"
+          }
+        },
+        {
+          "kind" : "sfx",
+          "values" : {
+            "effect" : "hit",
+            "channel" : "2",
+            "volume" : "170"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "collide",
+      "enabled" : true,
+      "values" : {
+        "taga" : "player",
+        "tagb" : "credit"
+      },
+      "actions" : [
+        {
+          "kind" : "destroy",
+          "values" : {
+            "target" : "other"
+          }
+        },
+        {
+          "kind" : "setvar",
+          "values" : {
+            "variable" : "game.credits",
+            "op" : "add",
+            "value" : "25"
+          }
+        },
+        {
+          "kind" : "setvar",
+          "values" : {
+            "variable" : "game.score",
+            "op" : "add",
+            "value" : "50"
+          }
+        },
+        {
+          "kind" : "sfx",
+          "values" : {
+            "effect" : "coin",
+            "channel" : "2",
+            "volume" : "150"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "0.9"
+      },
+      "actions" : [
+        {
+          "kind" : "call",
+          "values" : {
+            "fn" : "EnemiesShoot"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "collide",
+      "enabled" : true,
+      "values" : {
+        "taga" : "shot",
+        "tagb" : "capsule"
+      },
+      "actions" : [
+        {
+          "kind" : "destroy",
+          "values" : {
+            "target" : "subject"
+          }
+        },
+        {
+          "kind" : "damage",
+          "values" : {
+            "target" : "other",
+            "amount" : "1"
+          }
+        },
+        {
+          "kind" : "call",
+          "values" : {
+            "fn" : "CapsuleHit"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "collide",
+      "enabled" : true,
+      "values" : {
+        "taga" : "player",
+        "tagb" : "pickup"
+      },
+      "actions" : [
+        {
+          "kind" : "call",
+          "values" : {
+            "fn" : "PickupTaken"
+          }
+        },
+        {
+          "kind" : "destroy",
+          "values" : {
+            "target" : "other"
+          }
+        },
+        {
+          "kind" : "sfx",
+          "values" : {
+            "effect" : "powerup",
+            "channel" : "2",
+            "volume" : "190"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "2",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-42"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-64"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-86"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-108"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "6",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Splitter",
+            "x" : "90",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Splitter",
+            "x" : "230",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Turret",
+            "x" : "30",
+            "y" : "-30"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "10",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartL",
+            "x" : "30",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartL",
+            "x" : "30",
+            "y" : "-40"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartL",
+            "x" : "30",
+            "y" : "-60"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartR",
+            "x" : "290",
+            "y" : "-30"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartR",
+            "x" : "290",
+            "y" : "-50"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartR",
+            "x" : "290",
+            "y" : "-70"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "12",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Capsule",
+            "x" : "200",
+            "y" : "-20"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "15",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Warden",
+            "x" : "200",
+            "y" : "-30"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Turret",
+            "x" : "290",
+            "y" : "-20"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "21",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Splitter",
+            "x" : "100",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Splitter",
+            "x" : "160",
+            "y" : "-45"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Splitter",
+            "x" : "220",
+            "y" : "-20"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "25",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-42"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-64"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-86"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Turret",
+            "x" : "30",
+            "y" : "-20"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "30",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Splitter",
+            "x" : "90",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Splitter",
+            "x" : "230",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartL",
+            "x" : "30",
+            "y" : "-40"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartL",
+            "x" : "30",
+            "y" : "-60"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartL",
+            "x" : "30",
+            "y" : "-80"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "33",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Capsule",
+            "x" : "120",
+            "y" : "-20"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "36",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Warden",
+            "x" : "120",
+            "y" : "-30"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartR",
+            "x" : "290",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartR",
+            "x" : "290",
+            "y" : "-40"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartR",
+            "x" : "290",
+            "y" : "-60"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "42",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Turret",
+            "x" : "30",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Turret",
+            "x" : "290",
+            "y" : "-40"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Splitter",
+            "x" : "160",
+            "y" : "-30"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-60"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-82"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartZig",
+            "x" : "90",
+            "y" : "-104"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "48",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Capsule",
+            "x" : "160",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartL",
+            "x" : "30",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartL",
+            "x" : "30",
+            "y" : "-40"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartR",
+            "x" : "290",
+            "y" : "-20"
+          }
+        },
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "DartR",
+            "x" : "290",
+            "y" : "-40"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "55",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "spawn",
+          "values" : {
+            "prefab" : "Boss",
+            "x" : "160",
+            "y" : "-25"
+          }
+        },
+        {
+          "kind" : "sfx",
+          "values" : {
+            "effect" : "powerup",
+            "channel" : "3",
+            "volume" : "200",
+            "pitch" : "30"
+          }
+        }
+      ]
+    }
+  ],
+  "prefabs" : [
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "shot",
+      "resourceNodeID" : 16,
+      "x" : 0,
+      "y" : 0,
+      "w" : 6,
+      "h" : 10,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 6,
+      "colliderH" : 10,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "-360"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "16"
+          }
+        }
+      ],
+      "prefabName" : "Shot"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "shot",
+      "resourceNodeID" : 42,
+      "x" : 0,
+      "y" : 0,
+      "w" : 8,
+      "h" : 11,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 8,
+      "colliderH" : 11,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "-300"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "16"
+          }
+        }
+      ],
+      "prefabName" : "ShotHeavy"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "shot",
+      "resourceNodeID" : 43,
+      "x" : 0,
+      "y" : 0,
+      "w" : 8,
+      "h" : 8,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 8,
+      "colliderH" : 8,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vx" : "170",
+            "vy" : "-290"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "16"
+          }
+        }
+      ],
+      "prefabName" : "ShotSide"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "shot",
+      "resourceNodeID" : 44,
+      "x" : 0,
+      "y" : 0,
+      "w" : 6,
+      "h" : 10,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 6,
+      "colliderH" : 10,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "330"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "16"
+          }
+        }
+      ],
+      "prefabName" : "ShotRear"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "orb",
+      "resourceNodeID" : 17,
+      "x" : 0,
+      "y" : 0,
+      "w" : 8,
+      "h" : 8,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 8,
+      "colliderH" : 8,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "110"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "16"
+          }
+        }
+      ],
+      "prefabName" : "Orb"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "credit",
+      "resourceNodeID" : 18,
+      "x" : 0,
+      "y" : 0,
+      "w" : 10,
+      "h" : 10,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 10,
+      "colliderH" : 10,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "50"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "16"
+          }
+        }
+      ],
+      "prefabName" : "Gem"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "fx",
+      "resourceNodeID" : 41,
+      "x" : 0,
+      "y" : 0,
+      "w" : 32,
+      "h" : 32,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 32,
+      "colliderH" : 32,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "animator",
+          "enabled" : true,
+          "values" : {
+            "rate" : "16",
+            "loop" : "false"
+          }
+        }
+      ],
+      "prefabName" : "Explosion"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "enemy",
+      "resourceNodeID" : 102,
+      "x" : 0,
+      "y" : 0,
+      "w" : 22,
+      "h" : 16,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 22,
+      "colliderH" : 16,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "path",
+          "enabled" : true,
+          "values" : {
+            "route" : "swoopL",
+            "speed" : "140",
+            "mode" : "stop"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "110"
+          }
+        },
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "1"
+          }
+        }
+      ],
+      "prefabName" : "DartL"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "enemy",
+      "resourceNodeID" : 102,
+      "x" : 0,
+      "y" : 0,
+      "w" : 22,
+      "h" : 16,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 22,
+      "colliderH" : 16,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "path",
+          "enabled" : true,
+          "values" : {
+            "route" : "swoopR",
+            "speed" : "140",
+            "mode" : "stop"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "110"
+          }
+        },
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "1"
+          }
+        }
+      ],
+      "prefabName" : "DartR"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "enemy",
+      "resourceNodeID" : 103,
+      "x" : 0,
+      "y" : 0,
+      "w" : 28,
+      "h" : 28,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 28,
+      "colliderH" : 28,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "48"
+          }
+        },
+        {
+          "kind" : "sine",
+          "enabled" : true,
+          "values" : {
+            "axis" : "x",
+            "amp" : "30",
+            "period" : "3"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "40"
+          }
+        },
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "4"
+          }
+        }
+      ],
+      "prefabName" : "Splitter"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "enemy",
+      "resourceNodeID" : 106,
+      "x" : 0,
+      "y" : 0,
+      "w" : 24,
+      "h" : 20,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 24,
+      "colliderH" : 20,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "45"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "40"
+          }
+        },
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "6"
+          }
+        }
+      ],
+      "prefabName" : "Turret"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "enemy",
+      "resourceNodeID" : 102,
+      "x" : 0,
+      "y" : 0,
+      "w" : 22,
+      "h" : 16,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 22,
+      "colliderH" : 16,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "path",
+          "enabled" : true,
+          "values" : {
+            "route" : "zig",
+            "speed" : "125",
+            "mode" : "stop"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "110"
+          }
+        },
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "1"
+          }
+        }
+      ],
+      "prefabName" : "DartZig"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "enemy",
+      "resourceNodeID" : 107,
+      "x" : 0,
+      "y" : 0,
+      "w" : 56,
+      "h" : 48,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 56,
+      "colliderH" : 48,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "45"
+          }
+        },
+        {
+          "kind" : "patrol",
+          "enabled" : true,
+          "values" : {
+            "axis" : "x",
+            "range" : "70",
+            "speed" : "45"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "60"
+          }
+        },
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "34"
+          }
+        }
+      ],
+      "states" : [
+        {
+          "name" : "enter",
+          "behaviours" : [
+            "linear",
+            "offscreen",
+            "health"
+          ],
+          "transitions" : [
+            {
+              "kind" : "timer",
+              "target" : "hold",
+              "values" : {
+                "seconds" : "2.4"
+              }
+            }
+          ],
+          "actions" : [
+          ]
+        },
+        {
+          "name" : "hold",
+          "behaviours" : [
+            "patrol",
+            "offscreen",
+            "health"
+          ],
+          "transitions" : [
+            {
+              "kind" : "timer",
+              "target" : "leave",
+              "values" : {
+                "seconds" : "12"
+              }
+            }
+          ],
+          "actions" : [
+          ]
+        },
+        {
+          "name" : "leave",
+          "behaviours" : [
+            "linear",
+            "offscreen",
+            "health"
+          ],
+          "values" : {
+            "linear.vy" : "60"
+          },
+          "transitions" : [
+          ],
+          "actions" : [
+          ]
+        }
+      ],
+      "prefabName" : "Warden"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "enemy",
+      "resourceNodeID" : 108,
+      "x" : 0,
+      "y" : 0,
+      "w" : 120,
+      "h" : 96,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 120,
+      "colliderH" : 96,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "24"
+          }
+        },
+        {
+          "kind" : "patrol",
+          "enabled" : true,
+          "values" : {
+            "axis" : "x",
+            "range" : "50",
+            "speed" : "30"
+          }
+        },
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "200",
+            "ondeath" : "nothing"
+          }
+        }
+      ],
+      "states" : [
+        {
+          "name" : "enter",
+          "behaviours" : [
+            "linear",
+            "health"
+          ],
+          "transitions" : [
+            {
+              "kind" : "timer",
+              "target" : "fight",
+              "values" : {
+                "seconds" : "4.4"
+              }
+            }
+          ],
+          "actions" : [
+          ]
+        },
+        {
+          "name" : "fight",
+          "behaviours" : [
+            "patrol",
+            "health"
+          ],
+          "transitions" : [
+          ],
+          "actions" : [
+          ]
+        }
+      ],
+      "prefabName" : "Boss"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "capsule",
+      "resourceNodeID" : 68,
+      "x" : 0,
+      "y" : 0,
+      "w" : 22,
+      "h" : 22,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 22,
+      "colliderH" : 22,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "42"
+          }
+        },
+        {
+          "kind" : "sine",
+          "enabled" : true,
+          "values" : {
+            "axis" : "x",
+            "amp" : "18",
+            "period" : "3.2"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "40"
+          }
+        },
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "5"
+          }
+        }
+      ],
+      "prefabName" : "Capsule"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "pickup",
+      "resourceNodeID" : 69,
+      "x" : 0,
+      "y" : 0,
+      "w" : 16,
+      "h" : 16,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 16,
+      "colliderH" : 16,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "40"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "20"
+          }
+        }
+      ],
+      "prefabName" : "Pickup"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "enemy",
+      "resourceNodeID" : 104,
+      "x" : 0,
+      "y" : 0,
+      "w" : 14,
+      "h" : 14,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 14,
+      "colliderH" : 14,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "linear",
+          "enabled" : true,
+          "values" : {
+            "vy" : "90"
+          }
+        },
+        {
+          "kind" : "offscreen",
+          "enabled" : true,
+          "values" : {
+            "margin" : "20"
+          }
+        },
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "1"
+          }
+        }
+      ],
+      "prefabName" : "Shard"
+    },
+    {
+      "id" : 0,
+      "kind" : "sprite",
+      "name" : "",
+      "tag" : "enemy",
+      "resourceNodeID" : 105,
+      "x" : 0,
+      "y" : 0,
+      "w" : 16,
+      "h" : 16,
+      "angle" : 0,
+      "flipX" : false,
+      "flipY" : false,
+      "frame" : 0,
+      "frameRate" : -1,
+      "visible" : true,
+      "locked" : false,
+      "shapeKind" : "rect",
+      "shapeColor" : 16777215,
+      "shapeFilled" : false,
+      "bodyType" : 0,
+      "useCollider" : false,
+      "colliderX" : 0,
+      "colliderY" : 0,
+      "colliderW" : 16,
+      "colliderH" : 16,
+      "props" : {},
+      "components" : [
+        {
+          "kind" : "health",
+          "enabled" : true,
+          "values" : {
+            "hp" : "3"
+          }
+        }
+      ],
+      "prefabName" : "Plate"
+    }
+  ]
+}

@@ -1,0 +1,103 @@
+{
+  "version" : 2,
+  "name" : "Title",
+  "worldWidth" : 320,
+  "worldHeight" : 240,
+  "tileWidth" : 16,
+  "tileHeight" : 16,
+  "snapX" : 16,
+  "snapY" : 16,
+  "backgroundColor" : 1181194,
+  "backgroundImageNodeID" : -1,
+  "musicNodeID" : 65,
+  "collisionMapNodeID" : -1,
+  "solidValues" : "1",
+  "platformValues" : "",
+  "viewWidth" : 320,
+  "viewHeight" : 240,
+  "generate" : true,
+  "creationCode" : "",
+  "camera" : {
+    "useBounds" : true,
+    "minX" : 0,
+    "minY" : 0,
+    "maxX" : 320,
+    "maxY" : 240,
+    "modeX" : 0,
+    "modeY" : 0,
+    "followId" : -1,
+    "smooth" : 0.1
+  },
+  "physics" : {
+    "enabled" : false,
+    "gravity" : 500,
+    "iters" : 3,
+    "stepRate" : 60
+  },
+  "layers" : [
+    {
+      "name" : "Tiles",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : true,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Objects",
+      "kind" : "entities",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "elements" : [
+      ]
+    }
+  ],
+  "events" : [
+    {
+      "kind" : "key",
+      "enabled" : true,
+      "values" : {
+        "control" : "fire",
+        "mode" : "when pressed"
+      },
+      "actions" : [
+        {
+          "kind" : "newgame",
+          "values" : {}
+        },
+        {
+          "kind" : "sfx",
+          "values" : {
+            "effect" : "powerup",
+            "channel" : "3",
+            "volume" : "180"
+          }
+        },
+        {
+          "kind" : "goto",
+          "values" : {
+            "scene" : "Level1A"
+          }
+        }
+      ]
+    }
+  ]
+}

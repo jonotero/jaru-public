@@ -1,0 +1,138 @@
+// Xenaris
+// Created: 2026-11-30
+// Author: jonot
+// Version: 1.0.0
+// Description:
+// Vertical scrolling shooter in the style of the 16-bit Amiga era: a biomechanical
+// spine and a steel foundry, cash drops, a shop and big bosses.
+//
+// The rooms are scenes of the Scene Editor. This file only runs them, one
+// after another: Title -> Level1A -> Shop -> Level1B (boss) -> Clear -> Shop
+// -> Level2A -> Shop -> Level2B (boss) -> Clear -> Shop -> Level3A -> Shop
+// -> Level3B (boss) -> Ending -> Title, and GameOver when the last ship is lost.
+//
+// Memory, for a board: the rooms are loaded by name, as data, so only the room
+// being played is in memory, its code included. Before a room is loaded, the
+// one before is let go (its pictures, tiles, sprites and music). The title is
+// one picture painted straight on the screen with Display.loadTFT: it is never
+// kept in memory.
+
+import "Board.gen.aru"           // the code of the board, if it needs any
+import "Screen.aru"              // first: it opens the screen
+import "Play.aru"
+
+use Display, Draw, Input, Sound, GC
+
+Sound.init()
+
+const ACT_QUIT = 9               // a number no control of the game uses
+var onWindows = platform() == HW_WIN32
+var name = ""
+var room = nil
+var playing = false              // true in the rooms where a ship can be lost
+var overAt = -1                  // clock() when the last ship was lost
+
+// Lets go of the room being played before the next one is loaded: its sprites,
+// its pictures and tiles, the sprites Play.aru keeps and its music.
+func Release()
+    if (room != nil) then room.scene.clearSprites() end
+    room = nil
+    LevelRelease()
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    GC.collect()
+end
+
+func Enter(which)
+    if (which == "Shop") then
+        // the shop leads on from where the ship comes
+        if (name == "Level1A") then
+            TradeOpen("Level1B")
+        elsif (name == "Level2A") then
+            TradeOpen("Level2B")
+        elsif (name == "Level3A") then
+            TradeOpen("Level3B")
+        elsif (levelNo == 2) then
+            TradeOpen("Level3A")       // after the boss of level 2
+        else
+            TradeOpen("Level2A")       // after the boss of level 1
+        end
+    end
+    Release()
+    name = which
+    overAt = -1
+    Display.autoClear = true
+    playing = false
+    if (which == "Level1A" or which == "Level1B") then
+        levelNo = 1
+        playing = true
+    elsif (which == "Level2A" or which == "Level2B") then
+        levelNo = 2
+        playing = true
+    elsif (which == "Level3A" or which == "Level3B") then
+        levelNo = 3
+        playing = true
+    end
+    room = SceneLoad(which, nil)
+    // The music set in the room (Room > Music) plays looping; a rule that plays
+    // music (the fanfare) takes over in its own room.
+    if (room.music != "") then
+        if (Sound.loadMusic(room.music)) then Sound.playMusic(true) end
+    end
+    if (which == "Title") then
+        // The picture goes straight on the screen. On a board no Display.update
+        // may run while it shows (it would paint the empty frame over it); on
+        // Windows update is what shows it, so nothing may clear it.
+        Display.loadTFT("Images/Title.bmp")
+        if (onWindows) then Display.autoClear = false end
+    elsif (which == "Level2A") then
+        Say(room, "SECTOR 2 - THE FOUNDRY")
+    elsif (which == "Level3A") then
+        Say(room, "SECTOR 3 - THE CORE")
+    end
+end
+
+func Step()
+    SceneUpdate(room)
+    if (name == "Title") then return end      // only its rule: fire starts the game
+    if (name == "Shop") then TradeStep(room) end
+    room.scene.update()
+    SceneResolve(room)
+    if (playing) then LevelStep(room) end
+    SceneDraw(room)
+    if (name == "Level3A" or name == "Level3B") then DrawGates(room) end
+    if (playing) then
+        DrawHud(room)
+    elsif (name == "Shop") then
+        TradeDraw(room)
+    elsif (name == "Ending") then
+        Draw.text(112, 160, "SCORE " + Pad(sceneGame.score, 7), 0xF2F6FF)
+        Draw.text(92, 184, "THANKS FOR PLAYING", 0xFFE060)
+    elsif (name == "GameOver") then
+        Draw.text(112, 170, "SCORE " + Pad(sceneGame.score, 7), 0xF2F6FF)
+    else
+        Draw.text(112, 170, "SCORE " + Pad(sceneGame.score, 7), 0xF2F6FF)
+        Draw.text(84, 190, "THE NEXT SECTOR AWAITS...", 0x9A7CB4)
+    end
+end
+
+SceneInputMap()
+if (platform() == HW_WIN32) then Input.map(ACT_QUIT, "ESC") end
+
+Enter("Title")
+while (not Input.pressed(ACT_QUIT))
+    KeysRead()
+    Step()
+    if (playing and sceneGame.lives <= 0) then
+        if (overAt < 0) then overAt = clock() end
+        if (clock() - overAt > 2000) then Enter("GameOver") end
+    elsif (room.nextScene != "") then
+        Enter(room.nextScene)
+    end
+    if (name == "Title" and not onWindows) then
+        pause(20)                      // the picture of the title stays on the screen
+    else
+        Display.update()
+    end
+end
+Display.close()

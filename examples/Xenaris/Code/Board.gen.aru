@@ -1,0 +1,4 @@
+import "Boards/JARU_JaruGear.aru"
+
+// Board.gen.aru: written by JARU IDE on every build. Do not edit it:
+// The build target is the board "JARU JaruGear": its code is Boards\JARU_JaruGear.aru.

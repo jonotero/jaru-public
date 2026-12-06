@@ -81,6 +81,7 @@ When a project has its own README, it says which board and buttons it uses.
 | Portside | A city to drive and walk around, one night in 1996 |
 | SpaceIntruders | Fixed-screen shooter against rows of aliens |
 | SuperJaru | Side-scrolling platformer drawn only with shapes |
+| Xenaris | Vertical shoot 'em up in the Amiga style, with a shop and big bosses |
 | xnom | Space shooter with enemies and meteors |
 
 ## Inside a project

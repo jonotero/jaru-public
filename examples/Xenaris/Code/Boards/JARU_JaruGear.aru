@@ -1,0 +1,63 @@
+// Board code: JARU JaruGear (a Waveshare ESP32-S3-LCD-2.8 inside)
+//
+// Battery power. The PWR key only feeds the board while it is held down:
+// GPIO 7 HIGH keeps the board on after the key is released, and GPIO 7 LOW
+// lets it go off. This file keeps the board on, and powers it off when PWR
+// is held for 2 seconds: the board goes off when the key is released.
+// On USB power the board cannot go off: GPIO 7 goes back to HIGH.
+//
+// Nothing to call: importing the file is enough. It uses one GPIO interrupt
+// and one timer, so the loop of the program needs no changes. Both run
+// between two instructions of the program, and never inside pause().
+//
+// Pins from the Waveshare demo (PWR_Key.h):
+// github.com/waveshareteam/ESP32-S3-LCD-2.8
+
+use GPIO
+use Timer
+
+const BOARD_PIN_POWER_HOLD = 7      // HIGH keeps the battery connected
+const BOARD_PIN_PWR_KEY = 6         // PWR key: reads LOW while pressed
+const BOARD_POWER_OFF_MS = 2000     // how long PWR is held to power off
+const BOARD_POWER_BACK_MS = 1000    // still running this long after: USB power
+
+var boardPowerTimer = 0             // the timer that is counting (0: none)
+var boardPowerOff = false           // true: GPIO 7 is LOW, waiting for the release
+
+// PWR was held long enough: the board goes off when the key is released.
+func BoardPowerHeld(id, periodic, data)
+    boardPowerTimer = 0
+    if (GPIO.read(BOARD_PIN_PWR_KEY) == LOW) then
+        boardPowerOff = true
+        GPIO.write(BOARD_PIN_POWER_HOLD, LOW)
+    end
+end
+
+// Still running a while after the release: the board is on USB power.
+func BoardPowerBack(id, periodic, data)
+    boardPowerTimer = 0
+    boardPowerOff = false
+    GPIO.write(BOARD_PIN_POWER_HOLD, HIGH)
+end
+
+// The PWR key went down or up. The pin is read here, and not taken from
+// "level": a key bounces, and what counts is where it ends.
+func BoardPowerKey(pin, level)
+    if (boardPowerTimer > 0) then
+        Timer.clear(boardPowerTimer)
+        boardPowerTimer = 0
+    end
+    if (GPIO.read(BOARD_PIN_PWR_KEY) == LOW) then
+        if (not(boardPowerOff)) then
+            boardPowerTimer = Timer.after(BOARD_POWER_OFF_MS, BoardPowerHeld, 0)
+        end
+    elsif (boardPowerOff) then
+        boardPowerTimer = Timer.after(BOARD_POWER_BACK_MS, BoardPowerBack, 0)
+    end
+end
+
+// First of all, keep the board on: PWR is still held down at this point.
+GPIO.pinmode(BOARD_PIN_POWER_HOLD, GPIO.OUTPUT)
+GPIO.write(BOARD_PIN_POWER_HOLD, HIGH)
+GPIO.pinmode(BOARD_PIN_PWR_KEY, GPIO.PULLUP)
+GPIO.onInterrupt(BOARD_PIN_PWR_KEY, GPIO.CHANGE, BoardPowerKey)

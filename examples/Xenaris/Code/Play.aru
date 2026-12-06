@@ -1,0 +1,1103 @@
+// =============================================================================
+//  Xenaris - the code the rooms call: the guns of the ship, the hits,
+//  what the enemies shoot, the end of the boss, the HUD and the shop.
+//
+//  The rooms are made in the Scene Editor; their rules call PlayerFire,
+//  EnemyHit and EnemiesShoot, and their creation code calls LevelSetup.
+//  The main file calls LevelStep, DrawHud, TradeStep and TradeDraw.
+// =============================================================================
+
+import "SceneRuntime.gen.aru"
+
+use Display, Draw, Sprite, Input, Sound, Math
+
+// The templates of every level room, by number: they MUST be made in this
+// order in each level room (room.spawnFn takes the number).
+const T_SHOT = 0
+const T_HEAVY = 1
+const T_SIDE = 2
+const T_REAR = 3
+const T_ORB = 4
+const T_GEM = 5
+const T_BOOM = 6
+// 7 to 12 are the enemies; 13 the boss (in Level1A too, only to keep the numbers)
+const T_CAPSULE = 14
+const T_PICKUP = 15
+// only in the rooms of level 3, after the others:
+const T_SHARD = 16       // what a splitter breaks into
+const T_PLATE = 17       // a plate of the shield of the reactor core
+
+// What a capsule lets out: the frame of the Pickup sprite.
+const PK_POWER = 0       // P: the main gun one step up
+const PK_SHIELD = 1      // S: the shield full again
+const PK_OVER = 2        // O: overdrive, every gun for a while
+const OVER_SECS = 10
+
+// The enemies are told apart by the size of their frame (Kind).
+const K_RIB = 1          // Ribwing, 24 x 16          (level 1)
+const K_MINE = 2         // SporeMine, 32 x 32        (level 1)
+const K_POLYP = 3        // Polyp, 24 x 24            (level 1)
+const K_WATCHER = 4      // Watcher, 48 x 40          (level 1)
+const K_BOSS = 5         // MarrowHive 96 x 72, FurnaceHeart 112 x 80, ReactorCore 120 x 96
+const K_SAW = 6          // Sawdisc, 22 x 22          (level 2)
+const K_CLAMP = 7        // Clamp, 32 x 26            (level 2)
+const K_FLAK = 8         // FlakPod, 18 x 18          (level 2)
+const K_GANTRY = 9       // Gantry, 64 x 36           (level 2)
+const K_DART = 10        // ArcDart, 22 x 16          (level 3)
+const K_SPLITTER = 11    // Splitter, 28 x 28         (level 3)
+const K_SHARD = 12       // Shard, 14 x 14            (level 3)
+const K_TURRET = 13      // WallTurret, 24 x 20       (level 3)
+const K_WARDEN = 14      // Warden, 56 x 48           (level 3)
+const K_PLATE = 15       // ShieldPlate, 16 x 16      (level 3)
+
+func Kind(e)
+    var w = e.width
+    var h = e.height
+    if (w == 96 or w == 112 or w == 120) then return K_BOSS end
+    if (w == 48) then return K_WATCHER end
+    if (w == 64) then return K_GANTRY end
+    if (w == 56) then return K_WARDEN end
+    if (w == 32) then
+        if (h == 32) then return K_MINE end
+        return K_CLAMP
+    end
+    if (w == 28) then return K_SPLITTER end
+    if (w == 24) then
+        if (h == 24) then return K_POLYP end
+        if (h == 20) then return K_TURRET end
+        return K_RIB
+    end
+    if (w == 22) then
+        if (h == 16) then return K_DART end
+        return K_SAW
+    end
+    if (w == 18) then return K_FLAK end
+    if (w == 16) then return K_PLATE end
+    if (w == 14) then return K_SHARD end
+    return K_RIB
+end
+
+// The level being played: 1 (the spine), 2 (the foundry) or 3 (the core). The main file sets it.
+var levelNo = 1
+const FLAK_BURST_Y = 150 // a flak pod that gets this low bursts into a ring of shots
+
+// The walls: the "Walls" layer of the level rooms draws CaveWalls.map, 384
+// pixels high, scrolling down by itself at 45 pixels a second and repeating.
+// Its rock edge is the curve fondo.py drew it with (WallEdge), and its bone
+// ribs are the ones fondo.py drew (RIBS), so the ship is stopped at the rock
+// and the bones it sees. The green pods are only decoration.
+const WALL_H = 384
+const WALL_SPEED = 45
+const TWO_PI = 6.283185307
+// The box of the ship against walls and bones, around its x, y (the centre
+// of its 32 x 40 frame: the nose is 20 pixels up, the wings end 7 down).
+const SHIP_HALF_W = 13
+const SHIP_TOP = 18
+const SHIP_BOTTOM = 7
+const SHIP_LOWEST = 236  // the lowest y the ship can have ("Keep in room")
+
+// The bone ribs of CaveWalls.map, as fondo.py drew them: x where the bone
+// leaves the wall, y in the map, length, rise of its tip, and 1 if it grows
+// to the right (left wall) or -1 to the left (right wall).
+var RIBS = [[44, 54, 46, 14, 1], [40, 180, 54, 18, 1], [46, 300, 40, 10, 1], [274, 118, 50, 16, -1], [276, 246, 44, 12, -1]]
+var ribPts = nil         // circles along each bone: [x, y in the map, radius, x of its tip, direction]
+
+// Level 2: FoundryWalls.map, drawn by arte5.py. The steel edge of each wall as
+// [y in the map, how far it reaches], straight between them; and the girders
+// that stick out of the walls as [x0, x1, y0, y1] in the map (x1 and y1 outside).
+var EDGE2_L = [[0, 40], [40, 40], [56, 64], [110, 64], [126, 44], [170, 44], [186, 72], [236, 72], [252, 48], [300, 48], [316, 36], [360, 36], [384, 40]]
+var EDGE2_R = [[0, 48], [30, 48], [46, 30], [96, 30], [112, 60], [160, 60], [176, 40], [220, 40], [236, 66], [284, 66], [300, 44], [350, 44], [366, 48], [384, 48]]
+var GIRDERS = [[0, 110, 85, 96], [209, 320, 135, 146], [0, 100, 275, 286], [231, 320, 325, 336]]
+
+// Level 3: CoreWalls.map, drawn by arte7.py: the crystal edge of each wall, and
+// the energy barriers that cross from wall to wall at these rows of the map,
+// where arte7.py drew their emitters. A barrier warns (it flickers), then burns,
+// then rests: [row in the map, its delay in the cycle, seconds].
+var EDGE3_L = [[0, 44], [24, 60], [40, 40], [72, 70], [96, 52], [124, 52], [140, 80], [160, 58], [200, 58], [216, 40], [250, 66], [270, 46], [316, 46], [330, 70], [350, 50], [384, 44]]
+var EDGE3_R = [[0, 50], [30, 50], [50, 74], [70, 48], [96, 62], [124, 40], [160, 40], [176, 68], [200, 50], [230, 76], [250, 52], [290, 52], [310, 36], [340, 60], [362, 44], [384, 50]]
+var GATES = [[110, 0.0], [300, 1.7]]
+const GATE_CYCLE = 3.4   // seconds of a whole cycle
+const GATE_WARN = 0.6    // it flickers this long first
+const GATE_ON = 1.4      // and then burns this long
+var gateHitUntil = -1.0  // room.elapsed until a barrier cannot hurt the ship again
+
+// The reactor core (the boss of level 3) is hidden behind a ring of shield
+// plates: it takes no damage until they are all broken, and the ring grows
+// again once, when the core is down to half.
+const CORE_HP = 200
+const PLATE_RING = 8
+var coreSpr = nil
+var plates = []
+var plateTurn = 0.0
+var coreRegrown = false
+
+var fireNext = 0.0      // room.elapsed when the ship may fire again
+var shotCount = 0
+var bossTurn = 0
+var bossSpr = nil
+var bossDying = -1.0    // room.elapsed when the boss lost its last hit point
+var bossGone = -1.0     // room.elapsed when it blew up
+var lastBoom = 0.0
+var hudLife = nil
+var hudGem = nil
+var overUntil = -1.0    // room.elapsed when the overdrive ends
+var msgText = ""        // what the HUD says for a moment ("SHIELD REPAIRED")
+var msgUntil = -1.0
+
+// --- Presses ------------------------------------------------------------------
+// The main loop calls KeysRead() once per frame; Tapped(a) is true on the
+// frame action a goes down. (The rooms read Input many times a frame.)
+const KEYS = 5           // the controls of the game: left, right, up, down, fire
+var keyNow = [false, false, false, false, false]
+var keyPrev = [false, false, false, false, false]
+
+func KeysRead()
+    var i = 0
+    while (i < KEYS)
+        keyPrev[i] = keyNow[i]
+        keyNow[i] = Input.pressed(i)
+        i++
+    end
+end
+
+func Tapped(a)
+    return keyNow[a] and keyPrev[a] == false
+end
+
+// --- Creation code of every level room ---------------------------------------
+func LevelSetup(room)
+    fireNext = 0.0
+    shotCount = 0
+    bossTurn = 0
+    bossSpr = nil
+    bossDying = -1.0
+    bossGone = -1.0
+    overUntil = -1.0
+    msgUntil = -1.0
+    gateHitUntil = -1.0
+    coreSpr = nil
+    plates = []
+    plateTurn = 0.0
+    coreRegrown = false
+    var ship = room.named["ship"]
+    var t = SceneBehOf(room.behTopdown, ship)
+    if (t != nil) then t.speed = 125 + 30 * room.game.engine end
+end
+
+// Lets go of the sprites of the room this file keeps (the boss, the core and
+// its plates), so that nothing of a level stays alive once the main loop
+// drops the room.
+func LevelRelease()
+    bossSpr = nil
+    coreSpr = nil
+    plates = []
+end
+
+// --- Rule "fire": what the ship shoots, by what was bought in the shop -------
+func PlayerFire(spr, other, room)
+    if (room.elapsed < fireNext) then return end
+    var g = room.game
+    var gun = g.gun
+    var side = g.side
+    var rear = g.rear
+    fireNext = room.elapsed + 0.15
+    if (room.elapsed < overUntil) then
+        // Overdrive: every gun, and faster.
+        gun = 2
+        side = 1
+        rear = 1
+        fireNext = room.elapsed + 0.11
+    end
+    if (gun == 0) then
+        room.spawnFn(room, T_SHOT, spr.x, spr.y - 20)
+    else
+        room.spawnFn(room, T_SHOT, spr.x - 7, spr.y - 14)
+        room.spawnFn(room, T_SHOT, spr.x + 7, spr.y - 14)
+        if (gun >= 2) then room.spawnFn(room, T_HEAVY, spr.x, spr.y - 22) end
+    end
+    if (side > 0 and shotCount % 2 == 0) then
+        room.spawnFn(room, T_SIDE, spr.x + 12, spr.y - 4)
+        var s = room.spawnFn(room, T_SIDE, spr.x - 12, spr.y - 4)
+        if (s != nil) then
+            s.flipX = true
+            var b = SceneBehOf(room.behLinear, s)
+            if (b != nil) then b.vx = 0 - b.vx end
+        end
+    end
+    if (rear > 0 and shotCount % 2 == 1) then
+        room.spawnFn(room, T_REAR, spr.x, spr.y + 20)
+    end
+    shotCount++
+    Sound.tone(3, 1500, 70, Sound.SAW, 60)
+    Sound.slideFreq(3, 400, 60)
+end
+
+func Boom(room, x, y)
+    room.spawnFn(room, T_BOOM, x, y)
+end
+
+func Say(room, text)
+    msgText = text
+    msgUntil = room.elapsed + 1.8
+end
+
+// --- Rule "a shot touches a capsule": after the damage ------------------------
+// A capsule that runs out of hit points bursts and lets out one power-up,
+// picked by what the ship needs.
+func CapsuleHit(spr, other, room)
+    if (other == nil or other.active == false) then return end
+    var h = SceneBehOf(room.behHealth, other)
+    if (h == nil or h.hp > 0) then
+        Sound.tone(2, 520, 90, Sound.SQUARE, 25)
+        return
+    end
+    var g = room.game
+    SceneDestroy(other)
+    Boom(room, other.x, other.y)
+    Sound.noise(150, 14, Sound.NOISE_WHITE, 250)
+    g.score = g.score + 250
+    var kind = PK_OVER
+    var r = random(99)
+    if (g.health < g.maxHealth and r < 40) then
+        kind = PK_SHIELD
+    elsif (g.gun < 2 and r < 75) then
+        kind = PK_POWER
+    end
+    var p = room.spawnFn(room, T_PICKUP, other.x, other.y)
+    if (p != nil) then
+        p.frameRate = 0
+        p.frame = kind
+    end
+end
+
+// --- Rule "the ship touches a power-up": before it is destroyed ---------------
+func PickupTaken(spr, other, room)
+    if (other == nil or other.active == false) then return end
+    var g = room.game
+    var kind = other.frame
+    if (kind == PK_POWER) then
+        if (g.gun < 2) then
+            g.gun = g.gun + 1
+            Say(room, "GUN POWER UP")
+        else
+            g.score = g.score + 1000
+            Say(room, "1000 POINTS")
+        end
+    elsif (kind == PK_SHIELD) then
+        g.health = g.maxHealth
+        Say(room, "SHIELD REPAIRED")
+    else
+        overUntil = room.elapsed + OVER_SECS
+        Say(room, "OVERDRIVE!")
+    end
+end
+
+// --- Rule "a shot touches an enemy": after the damage --------------------------
+func EnemyHit(spr, other, room)
+    if (other == nil or other.active == false) then return end
+    var h = SceneBehOf(room.behHealth, other)
+    // A boss that is already blowing up takes no more hits; nor does the
+    // reactor core while its shield is up (it only rings).
+    if (h != nil and h.enabled == false) then
+        if (other == coreSpr and bossDying < 0) then Sound.tone(2, 1800, 60, Sound.TRIANGLE, 40) end
+        return
+    end
+    var g = room.game
+    g.score = g.score + 10
+    if (h == nil or h.hp > 0) then
+        Sound.tone(2, 260, 80, Sound.SQUARE, 25)
+        return
+    end
+    var k = Kind(other)
+    if (k == K_BOSS) then
+        // The boss stays while it blows up: LevelStep finishes it.
+        h.enabled = false
+        bossSpr = other
+        bossDying = room.elapsed
+        g.score = g.score + 5000 * levelNo
+        return
+    end
+    SceneDestroy(other)
+    Boom(room, other.x, other.y)
+    Sound.noise(170, 24, Sound.NOISE_WHITE, 350)
+    if (k == K_WATCHER or k == K_GANTRY or k == K_WARDEN) then
+        g.score = g.score + 1000
+        if (k == K_GANTRY) then g.score = g.score + 500 end
+        if (k == K_WARDEN) then g.score = g.score + 1000 end
+        Boom(room, other.x - 14, other.y + 6)
+        Boom(room, other.x + 14, other.y - 4)
+        room.spawnFn(room, T_GEM, other.x - 12, other.y)
+        room.spawnFn(room, T_GEM, other.x + 12, other.y)
+        room.spawnFn(room, T_GEM, other.x, other.y + 12)
+    elsif (k == K_POLYP or k == K_CLAMP or k == K_TURRET) then
+        g.score = g.score + 200
+        if (k != K_POLYP) then g.score = g.score + 50 end
+        room.spawnFn(room, T_GEM, other.x, other.y)
+    elsif (k == K_SPLITTER) then
+        // it breaks into two shards that fly apart
+        g.score = g.score + 200
+        var side = -1
+        while (side <= 1)
+            var s = room.spawnFn(room, T_SHARD, other.x + side * 8, other.y)
+            if (s != nil) then
+                var b = SceneBehOf(room.behLinear, s)
+                if (b != nil) then b.vx = side * 70 end
+            end
+            side = side + 2
+        end
+    elsif (k == K_PLATE) then
+        g.score = g.score + 100
+    elsif (k == K_MINE or k == K_FLAK) then
+        g.score = g.score + 100
+        if (random(1) == 0) then room.spawnFn(room, T_GEM, other.x, other.y) end
+    else
+        g.score = g.score + 50
+        if (random(3) == 0) then room.spawnFn(room, T_GEM, other.x, other.y) end
+    end
+end
+
+// An orb from x, y towards the ship, turned by turn radians.
+func AimShot(room, x, y, ship, turn, speed)
+    var dx = ship.x - x
+    var dy = ship.y - y
+    var d = Math.sqrt(dx * dx + dy * dy)
+    if (d < 1) then return end
+    dx = dx / d
+    dy = dy / d
+    var c = Math.cos(turn)
+    var s = Math.sin(turn)
+    var o = room.spawnFn(room, T_ORB, x, y)
+    if (o == nil) then return end
+    var b = SceneBehOf(room.behLinear, o)
+    if (b != nil) then
+        b.vx = (dx * c - dy * s) * speed
+        b.vy = (dx * s + dy * c) * speed
+    end
+end
+
+// An orb from x, y at angle a (radians; 0 is right, PI/2 down).
+func AngleShot(room, x, y, a, speed)
+    var o = room.spawnFn(room, T_ORB, x, y)
+    if (o == nil) then return end
+    var b = SceneBehOf(room.behLinear, o)
+    if (b != nil) then
+        b.vx = Math.cos(a) * speed
+        b.vy = Math.sin(a) * speed
+    end
+end
+
+func BossShoot(room, e, ship)
+    var k = bossTurn % 3
+    if (k == 0) then
+        var i = -2
+        while (i <= 2)
+            AimShot(room, e.x, e.y + 14, ship, i * 0.22, 120)
+            i++
+        end
+    elsif (k == 1) then
+        var j = 0
+        while (j < 10)
+            AngleShot(room, e.x, e.y, j * Math.PI / 5 + 0.3, 85)
+            j++
+        end
+    else
+        AimShot(room, e.x - 13, e.y - 8, ship, 0, 150)
+        AimShot(room, e.x + 13, e.y - 8, ship, 0, 150)
+    end
+    bossTurn++
+end
+
+// The Furnace Heart (level 2): a turning ring, its two cannons, a spray of
+// sparks from its mouth, and the cannons again with a smaller ring.
+func FurnaceShoot(room, e, ship)
+    var k = bossTurn % 4
+    if (k == 0) then
+        var j = 0
+        while (j < 12)
+            AngleShot(room, e.x, e.y + 6, j * Math.PI / 6 + bossTurn * 0.13, 80)
+            j++
+        end
+    elsif (k == 1) then
+        var i = -1
+        while (i <= 1)
+            AimShot(room, e.x - 45, e.y + 34, ship, i * 0.16, 140)
+            AimShot(room, e.x + 45, e.y + 34, ship, i * 0.16, 140)
+            i++
+        end
+    elsif (k == 2) then
+        var n = 0
+        while (n < 7)
+            AngleShot(room, e.x, e.y + 22, Math.PI / 2 - 0.9 + n * 0.3, 105)
+            n++
+        end
+    else
+        AimShot(room, e.x - 45, e.y + 34, ship, 0, 175)
+        AimShot(room, e.x + 45, e.y + 34, ship, 0, 175)
+        var m = 0
+        while (m < 8)
+            AngleShot(room, e.x, e.y + 6, m * Math.PI / 4 + 0.39, 75)
+            m++
+        end
+    end
+    bossTurn++
+end
+
+// The reactor core (level 3): a spiral of eight from the sphere, three shots
+// in a line at the ship, a slow ring of sixteen, and both side emitters aimed.
+func CoreShoot(room, e, ship)
+    var k = bossTurn % 4
+    if (k == 0) then
+        var j = 0
+        while (j < 8)
+            AngleShot(room, e.x, e.y, j * Math.PI / 4 + bossTurn * 0.2, 85)
+            j++
+        end
+    elsif (k == 1) then
+        AimShot(room, e.x, e.y + 20, ship, 0, 115)
+        AimShot(room, e.x, e.y + 20, ship, 0, 140)
+        AimShot(room, e.x, e.y + 20, ship, 0, 165)
+    elsif (k == 2) then
+        var n = 0
+        while (n < 16)
+            AngleShot(room, e.x, e.y, n * Math.PI / 8, 60)
+            n++
+        end
+    else
+        var i = -1
+        while (i <= 1)
+            AimShot(room, e.x - 54, e.y, ship, i * 0.2, 130)
+            AimShot(room, e.x + 54, e.y, ship, i * 0.2, 130)
+            i++
+        end
+    end
+    bossTurn++
+end
+
+// --- Rule "every 0.9 s": the enemies on screen shoot at the ship -------------
+func EnemiesShoot(spr, other, room)
+    if (bossDying >= 0) then return end
+    var ship = room.named["ship"]
+    if (ship == nil or not room.tagged.contains("enemy")) then return end
+    foreach (var e in room.tagged["enemy"])
+        if (e.active and e.y > 8 and e.y < 160) then
+            var k = Kind(e)
+            if (k == K_BOSS) then
+                if (e.width == 120) then
+                    CoreShoot(room, e, ship)
+                elsif (e.width == 112) then
+                    FurnaceShoot(room, e, ship)
+                else
+                    BossShoot(room, e, ship)
+                end
+            elsif (k == K_WARDEN) then
+                // a turning star of six from its eye, and one aimed shot
+                var j = 0
+                while (j < 6)
+                    AngleShot(room, e.x, e.y - 2, j * Math.PI / 3 + bossTurn * 0.29, 90)
+                    j++
+                end
+                AimShot(room, e.x, e.y - 2, ship, 0, 130)
+                bossTurn++
+            elsif (k == K_TURRET) then
+                // two shots in a row along its barrel, aimed
+                if (random(1) == 0) then
+                    var dir = 1
+                    if (e.flipX) then dir = -1 end
+                    AimShot(room, e.x + dir * 10, e.y + 6, ship, 0, 120)
+                    AimShot(room, e.x + dir * 10, e.y + 6, ship, 0, 95)
+                end
+            elsif (k == K_WATCHER) then
+                AimShot(room, e.x, e.y + 8, ship, -0.3, 110)
+                AimShot(room, e.x, e.y + 8, ship, 0, 110)
+                AimShot(room, e.x, e.y + 8, ship, 0.3, 110)
+            elsif (k == K_GANTRY) then
+                // its two turrets every time, and a fan down the middle every other time
+                AimShot(room, e.x - 23, e.y + 16, ship, 0, 130)
+                AimShot(room, e.x + 23, e.y + 16, ship, 0, 130)
+                if (random(1) == 0) then
+                    var n = 0
+                    while (n < 5)
+                        AngleShot(room, e.x, e.y + 14, Math.PI / 2 - 0.5 + n * 0.25, 95)
+                        n++
+                    end
+                end
+            elsif (k == K_CLAMP) then
+                if (random(1) == 0) then
+                    AimShot(room, e.x, e.y + 12, ship, -0.35, 95)
+                    AimShot(room, e.x, e.y + 12, ship, 0, 95)
+                    AimShot(room, e.x, e.y + 12, ship, 0.35, 95)
+                end
+            elsif (k == K_POLYP) then
+                if (random(1) == 0) then AimShot(room, e.x, e.y, ship, 0, 100) end
+            elsif (k == K_MINE) then
+                if (random(4) == 0) then AimShot(room, e.x, e.y + 4, ship, 0, 90) end
+            end
+        end
+    end
+end
+
+// --- Every frame of a level room, before it is drawn --------------------------
+// How far the rock reaches at row my of the map: the x of the edge of the
+// left wall, or the distance from the right side of the screen for the right
+// one (phase and base as in fondo.py: 0.13 and 58 left, 0.61 and 60 right).
+func WallEdge(my, phase, base)
+    var t = my / WALL_H
+    return base + 8 * Math.sin(TWO_PI * (t * 2 + phase)) + 4 * Math.sin(TWO_PI * (t * 5 + phase * 3)) + 2 * Math.sin(TWO_PI * (t * 13 + phase))
+end
+
+// How far a steel wall of level 2 reaches at row my of the map: straight
+// lines between the points of nodes.
+func EdgeAt(nodes, my)
+    var i = 0
+    var n = len(nodes) - 1
+    while (i < n)
+        var a = nodes[i]
+        var b = nodes[i + 1]
+        if (my <= b[0]) then
+            if (b[0] == a[0]) then return b[1] end
+            return a[1] + (b[1] - a[1]) * (my - a[0]) / (b[0] - a[0])
+        end
+        i++
+    end
+    return nodes[n][1]
+end
+
+// Keeps sprite s out of the girders of level 2. A girder that comes down on
+// the ship pushes it down; if it would press it against the bottom of the
+// screen, the ship slides out past the end of the girder.
+func GirdersHold(room, s)
+    var scroll = (clock() - room.clock0) / 1000.0 * WALL_SPEED
+    foreach (var g in GIRDERS)
+        var y0 = g[2] + scroll
+        y0 = y0 - Math.floor(y0 / WALL_H) * WALL_H
+        if (y0 > s.y + 60) then y0 = y0 - WALL_H end
+        var y1 = y0 + (g[3] - g[2])
+        var fromLeft = g[0] == 0
+        var left = s.x - SHIP_HALF_W
+        var right = s.x + SHIP_HALF_W
+        var top = s.y - SHIP_TOP
+        var bottom = s.y + SHIP_BOTTOM
+        if (right > g[0] and left < g[1] and bottom > y0 and top < y1) then
+            // the shortest way out: down, up, or sideways towards the open side
+            var down = y1 - top
+            var up = bottom - y0
+            var side = 0.0
+            if (fromLeft) then side = g[1] - left else side = right - g[0] end
+            if (side <= down and side <= up) then
+                if (fromLeft) then s.x = g[1] + SHIP_HALF_W else s.x = g[0] - SHIP_HALF_W end
+            elsif (up < down) then
+                s.y = y0 - SHIP_BOTTOM
+            else
+                s.y = y1 + SHIP_TOP
+            end
+            if (s.y > SHIP_LOWEST) then
+                s.y = SHIP_LOWEST
+                if (fromLeft) then s.x = g[1] + SHIP_HALF_W + 1 else s.x = g[0] - SHIP_HALF_W - 1 end
+            end
+        end
+    end
+end
+
+// A flak pod that gets low bursts into a ring of eight shots.
+func FlakStep(room)
+    if (not room.tagged.contains("enemy")) then return end
+    var burst = []
+    foreach (var e in room.tagged["enemy"])
+        if (e.active and e.y > FLAK_BURST_Y and Kind(e) == K_FLAK) then burst.append(e) end
+    end
+    foreach (var f in burst)
+        var j = 0
+        while (j < 8)
+            AngleShot(room, f.x, f.y, j * Math.PI / 4 + 0.2, 95)
+            j++
+        end
+        SceneDestroy(f)
+        Boom(room, f.x, f.y)
+        Sound.noise(160, 18, Sound.NOISE_WHITE, 260)
+    end
+end
+
+// Keeps sprite s out of the rock of both walls, over the height of the ship.
+func WallsHold(room, s)
+    var scroll = (clock() - room.clock0) / 1000.0 * WALL_SPEED
+    var lo = 0.0
+    var hi = 320.0
+    var dy = 0 - SHIP_TOP
+    while (dy <= SHIP_BOTTOM)
+        var my = s.y + dy - scroll
+        my = my - Math.floor(my / WALL_H) * WALL_H
+        var l = 0.0
+        var r = 0.0
+        if (levelNo == 2) then
+            l = EdgeAt(EDGE2_L, my)
+            r = 319 - EdgeAt(EDGE2_R, my)
+        elsif (levelNo == 3) then
+            l = EdgeAt(EDGE3_L, my)
+            r = 319 - EdgeAt(EDGE3_R, my)
+        else
+            l = WallEdge(my, 0.13, 58)
+            r = 319 - WallEdge(my, 0.61, 60)
+        end
+        if (l > lo) then lo = l end
+        if (r < hi) then hi = r end
+        dy = dy + 4
+    end
+    if (s.x < lo + SHIP_HALF_W) then s.x = lo + SHIP_HALF_W end
+    if (s.x > hi - SHIP_HALF_W) then s.x = hi - SHIP_HALF_W end
+end
+
+// The circles along each rib, worked out once: the bone is 4 pixels thick
+// where it leaves the wall and thinner to the tip, which has a round knob.
+func RibPoints()
+    ribPts = []
+    foreach (var r in RIBS)
+        var tip = r[0] + r[4] * r[2]
+        var n = 0
+        while (n <= 16)
+            var t = n / 16.0
+            ribPts.append([r[0] + r[4] * t * r[2], r[1] - r[3] * t * t, 4.0 * (1 - 0.25 * t), tip, r[4]])
+            n++
+        end
+        ribPts.append([tip, r[1] - r[3], 5.5, tip, r[4]])
+    end
+end
+
+// Moves sprite s out of the circle px, py, pr, the shortest way. If that
+// way is down past the bottom of the screen (a bone pressing the ship
+// against it), the ship slides off the tip of the bone instead.
+func PushOut(s, px, py, pr, tip, dir)
+    var cx = Math.max(s.x - SHIP_HALF_W, Math.min(px, s.x + SHIP_HALF_W))
+    var cy = Math.max(s.y - SHIP_TOP, Math.min(py, s.y + SHIP_BOTTOM))
+    var dx = cx - px
+    var dy = cy - py
+    var d = Math.sqrt(dx * dx + dy * dy)
+    if (d >= pr) then return end
+    if (d < 0.01) then
+        // The centre of the bone is inside the box: out by the nearest side, up or down.
+        if (py - (s.y - SHIP_TOP) < (s.y + SHIP_BOTTOM) - py) then
+            s.y = py + pr + SHIP_TOP
+        else
+            s.y = py - pr - SHIP_BOTTOM
+        end
+    else
+        s.x = s.x + dx / d * (pr - d)
+        s.y = s.y + dy / d * (pr - d)
+    end
+    if (s.y > SHIP_LOWEST) then
+        s.y = SHIP_LOWEST
+        s.x = tip + dir * (5.5 + SHIP_HALF_W + 1)
+    end
+end
+
+// Keeps sprite s out of the bones of both walls.
+func RibsHold(room, s)
+    if (ribPts == nil) then RibPoints() end
+    var scroll = (clock() - room.clock0) / 1000.0 * WALL_SPEED
+    foreach (var p in ribPts)
+        var sy = p[1] + scroll
+        sy = sy - Math.floor(sy / WALL_H) * WALL_H
+        // the map repeats: the same bone is also one map height higher
+        if (sy > s.y + 60) then sy = sy - WALL_H end
+        if (Math.abs(sy - s.y) < 32) then PushOut(s, p[0], sy, p[2], p[3], p[4]) end
+    end
+end
+
+// --- Level 3 --------------------------------------------------------------------
+// Where a barrier is in its cycle: 0 resting, 1 warning, 2 burning.
+func GateState(room, g)
+    var t = room.elapsed + g[1]
+    t = t - Math.floor(t / GATE_CYCLE) * GATE_CYCLE
+    if (t < GATE_WARN) then return 1 end
+    if (t < GATE_WARN + GATE_ON) then return 2 end
+    return 0
+end
+
+// The y on the screen of the barrier at row my of the map.
+func GateY(room, my)
+    var sy = my + (clock() - room.clock0) / 1000.0 * WALL_SPEED
+    return sy - Math.floor(sy / WALL_H) * WALL_H
+end
+
+// A burning barrier is solid: as it comes down it pushes the ship down, and
+// if it presses the ship against the bottom of the screen it costs one block
+// of shield and lets the ship through.
+func GatesHold(room, s)
+    foreach (var g in GATES)
+        if (GateState(room, g) == 2 and room.elapsed >= gateHitUntil) then
+            var sy = GateY(room, g[0])
+            if (s.y - SHIP_TOP < sy + 4 and s.y + SHIP_BOTTOM > sy - 3) then
+                s.y = sy + 4 + SHIP_TOP
+                if (s.y > SHIP_LOWEST) then
+                    s.y = SHIP_LOWEST
+                    gateHitUntil = room.elapsed + 1.5
+                    if (room.game.health > 0) then room.game.health = room.game.health - 1 end
+                    Sound.noise(200, 6, Sound.NOISE_WHITE, 220)
+                end
+            end
+        end
+    end
+end
+
+func DrawGates(room)
+    foreach (var g in GATES)
+        var st = GateState(room, g)
+        var sy = int(GateY(room, g[0]))
+        if (st > 0 and sy > -4 and sy < 244) then
+            var l = int(EdgeAt(EDGE3_L, g[0]))
+            var r = int(319 - EdgeAt(EDGE3_R, g[0]))
+            if (st == 1) then
+                // the warning: a thin line that flickers
+                if (int(room.elapsed * 12) % 2 == 0) then
+                    Draw.color = 0x2CC8D8
+                    Draw.rect(l, sy, r - l, 1, true)
+                end
+            else
+                // seven rows: a dark outer edge, cyan, a glow that flickers, a white core
+                Draw.color = 0x0A3A4A
+                Draw.rect(l, sy - 3, r - l, 7, true)
+                Draw.color = 0x14909E
+                Draw.rect(l, sy - 2, r - l, 5, true)
+                if (int(room.elapsed * 20) % 2 == 0) then Draw.color = 0x88F4FF else Draw.color = 0xB8FAFF end
+                Draw.rect(l, sy - 1, r - l, 3, true)
+                Draw.color = 0xFFFFFF
+                Draw.rect(l, sy, r - l, 1, true)
+            end
+        end
+    end
+end
+
+// The turrets go down with the wall and sit on its edge, facing in.
+func TurretsStep(room)
+    if (not room.tagged.contains("enemy")) then return end
+    var scroll = (clock() - room.clock0) / 1000.0 * WALL_SPEED
+    foreach (var e in room.tagged["enemy"])
+        if (e.active and Kind(e) == K_TURRET) then
+            var my = e.y - scroll
+            my = my - Math.floor(my / WALL_H) * WALL_H
+            if (e.x < 160) then
+                e.x = EdgeAt(EDGE3_L, my) + 10
+                e.flipX = false
+            else
+                e.x = 319 - EdgeAt(EDGE3_R, my) - 10
+                e.flipX = true
+            end
+        end
+    end
+end
+
+func SpawnPlates(room, n)
+    var i = 0
+    while (i < n)
+        var p = room.spawnFn(room, T_PLATE, coreSpr.x, coreSpr.y)
+        if (p != nil) then plates.append([p, i * TWO_PI / n]) end
+        i++
+    end
+end
+
+// The shield of the reactor core: plates turning round it. While one is left
+// the core takes no damage; at half its hit points the ring grows again, once.
+func CoreStep(room)
+    if (coreSpr == nil) then
+        if (not room.tagged.contains("enemy")) then return end
+        foreach (var e in room.tagged["enemy"])
+            if (e.active and e.width == 120) then coreSpr = e end
+        end
+        if (coreSpr == nil) then return end
+        SceneBehOf(room.behHealth, coreSpr).enabled = false
+        SpawnPlates(room, PLATE_RING)
+        Say(room, "BREAK THE SHIELD")
+    end
+    if (coreSpr.active == false or bossDying >= 0) then return end
+    var h = SceneBehOf(room.behHealth, coreSpr)
+    plateTurn = plateTurn + room.dt * 1.1
+    var alive = []
+    foreach (var pa in plates)
+        var p = pa[0]
+        if (p.active) then
+            p.x = coreSpr.x + 64 * Math.cos(pa[1] + plateTurn)
+            p.y = coreSpr.y + 52 * Math.sin(pa[1] + plateTurn)
+            alive.append(pa)
+        end
+    end
+    plates = alive
+    if (len(plates) == 0 and h.enabled == false) then
+        h.enabled = true
+        Say(room, "CORE EXPOSED")
+        Sound.tone(3, 440, 160, Sound.SQUARE, 300)
+        Sound.slideFreq(3, 880, 280)
+    elsif (coreRegrown == false and h.enabled and h.hp <= CORE_HP / 2) then
+        coreRegrown = true
+        h.enabled = false
+        SpawnPlates(room, 5)
+        Say(room, "SHIELD REFORMING")
+    end
+end
+
+func LevelStep(room)
+    var ship = room.named["ship"]
+    if (ship != nil) then
+        if (levelNo == 2) then
+            GirdersHold(room, ship)
+        elsif (levelNo == 3) then
+            GatesHold(room, ship)
+        else
+            RibsHold(room, ship)
+        end
+        WallsHold(room, ship)
+    end
+    if (levelNo == 2) then FlakStep(room) end
+    if (levelNo == 3) then
+        TurretsStep(room)
+        CoreStep(room)
+    end
+    if (bossDying < 0) then return end
+    if (bossGone < 0) then
+        if (room.elapsed - lastBoom > 0.12) then
+            lastBoom = room.elapsed
+            Boom(room, bossSpr.x - 40 + random(80), bossSpr.y - 30 + random(60))
+            Sound.noise(150, 20 + random(20), Sound.NOISE_WHITE, 200)
+        end
+        if (room.elapsed - bossDying > 2.8) then
+            bossGone = room.elapsed
+            SceneDestroy(bossSpr)
+            Boom(room, bossSpr.x, bossSpr.y)
+            Boom(room, bossSpr.x - 24, bossSpr.y - 16)
+            Boom(room, bossSpr.x + 24, bossSpr.y - 16)
+            Boom(room, bossSpr.x - 20, bossSpr.y + 18)
+            Boom(room, bossSpr.x + 20, bossSpr.y + 18)
+            Sound.noise(230, 40, Sound.NOISE_WHITE, 900)
+            var n = 0
+            while (n < 6)
+                room.spawnFn(room, T_GEM, bossSpr.x - 30 + n * 12, bossSpr.y)
+                n++
+            end
+        end
+    elsif (room.elapsed - bossGone > 3.0) then
+        if (levelNo == 3) then room.nextScene = "Ending" else room.nextScene = "Clear" end
+    end
+end
+
+// --- HUD ----------------------------------------------------------------------
+func Pad(n, w)
+    var s = n.toString()
+    while (len(s) < w)
+        s = "0" + s
+    end
+    return s
+end
+
+func DrawHud(room)
+    var g = room.game
+    if (hudLife == nil) then
+        hudLife = Sprite.load("Sprites/LifeIcon.spr")
+        hudGem = Sprite.load("Sprites/Credit.spr")
+        hudGem.frameRate = 0
+    end
+    Draw.text(6, 4, "SCORE " + Pad(g.score, 7), 0xF2F6FF)
+    hudGem.x = 246
+    hudGem.y = 8
+    Draw.sprite(hudGem)
+    Draw.text(256, 4, Pad(g.credits, 5), 0x8CE874)
+    var i = 0
+    while (i < g.lives and i < 6)
+        hudLife.x = 10 + i * 12
+        hudLife.y = 232
+        Draw.sprite(hudLife)
+        i++
+    end
+    // shield: one block per hit point
+    var j = 0
+    while (j < g.maxHealth)
+        var x = 312 - (g.maxHealth - j) * 11
+        Draw.color = 0x101018
+        Draw.rect(x, 228, 10, 7, true)
+        if (j < g.health) then
+            if (g.health <= 1) then Draw.color = 0xF04848 else Draw.color = 0x46B058 end
+            Draw.rect(x + 1, 229, 8, 5, true)
+        end
+        j++
+    end
+    // what was just picked up, for a moment
+    if (room.elapsed < msgUntil) then
+        Draw.text(160 - len(msgText) * 4, 104, msgText, 0xFFE060)
+    end
+    // overdrive: what is left of it
+    if (room.elapsed < overUntil) then
+        var left = overUntil - room.elapsed
+        Draw.text(124, 216, "OVERDRIVE", 0xD870F0)
+        Draw.color = 0xA030C0
+        Draw.rect(124, 227, int(left * 7.2), 3, true)
+    end
+end
+
+// --- Shop ---------------------------------------------------------------------
+const TRADE_N = 8
+var tradeSel = 0
+var tradeMsg = ""
+var tradeNext = "Level1B"
+const LAUGH_MS = 1300            // how long the trader laughs after a sale
+const LAUGH_BEAT = 130           // one open or shut of his mouth
+var laughUntil = 0               // clock() when the laugh ends; 0 = not laughing
+var laughBeat = -1
+var laughRate = -1               // the frameRate of his own animation, kept to put it back
+
+func TradeOpen(next)
+    tradeSel = 0
+    tradeNext = next
+    tradeMsg = "WELCOME, PILOT."
+    laughUntil = 0
+end
+
+// The trader laughs when something is bought: the machine eye flashes, then the
+// mouth opens and shuts with a low "heh" each time. Frames of Trader.spr:
+// 16 eye flash, 25 mouth half open, 26 mouth open.
+func TraderLaugh()
+    laughUntil = clock() + LAUGH_MS
+    laughBeat = -1
+end
+
+func TraderStep(room)
+    var t = room.named["trader"]
+    if (t == nil) then return end
+    if (laughRate < 0) then laughRate = t.frameRate end
+    if (laughUntil == 0) then return end
+    var gone = LAUGH_MS - (laughUntil - clock())
+    if (gone >= LAUGH_MS) then
+        laughUntil = 0
+        t.frame = 0
+        t.frameRate = laughRate
+        return
+    end
+    t.frameRate = 0
+    var beat = int(gone / LAUGH_BEAT)
+    if (beat < 2) then
+        t.frame = 16
+    elsif (beat % 2 == 0) then
+        t.frame = 26
+    else
+        t.frame = 25
+    end
+    if (beat != laughBeat) then
+        laughBeat = beat
+        if (beat >= 2 and beat % 2 == 0) then
+            Sound.tone(3, 210 - beat * 6, 120, Sound.SAW, 90)
+            Sound.slideFreq(3, 130 - beat * 4, 90)
+        end
+    end
+end
+
+func TradeName(i, g)
+    if (i == 0) then
+        if (g.gun == 0) then return "TWIN CANNON" end
+        return "PLASMA CORE"
+    elsif (i == 1) then return "SIDE SHOTS"
+    elsif (i == 2) then return "REAR GUN"
+    elsif (i == 3) then return "ENGINE BOOST"
+    elsif (i == 4) then return "REPAIR SHIELD"
+    elsif (i == 5) then return "ARMOUR PLATE"
+    elsif (i == 6) then return "EXTRA SHIP"
+    end
+    return "LEAVE"
+end
+
+// What item i costs now, or -1 if there is nothing more of it to buy.
+func TradePrice(i, g)
+    if (i == 0) then
+        if (g.gun == 0) then return 300 end
+        if (g.gun == 1) then return 700 end
+        return -1
+    elsif (i == 1) then
+        if (g.side == 0) then return 400 end
+        return -1
+    elsif (i == 2) then
+        if (g.rear == 0) then return 300 end
+        return -1
+    elsif (i == 3) then
+        if (g.engine < 2) then return 250 * (g.engine + 1) end
+        return -1
+    elsif (i == 4) then
+        if (g.health < g.maxHealth) then return 100 end
+        return -1
+    elsif (i == 5) then
+        if (g.maxHealth < 7) then return 350 end
+        return -1
+    elsif (i == 6) then
+        if (g.lives < 5) then return 900 end
+        return -1
+    end
+    return 0
+end
+
+func TradeBuy(i, g)
+    if (i == 0) then g.gun = g.gun + 1
+    elsif (i == 1) then g.side = 1
+    elsif (i == 2) then g.rear = 1
+    elsif (i == 3) then g.engine = g.engine + 1
+    elsif (i == 4) then g.health = g.maxHealth
+    elsif (i == 5) then
+        g.maxHealth = g.maxHealth + 1
+        g.health = g.health + 1
+    elsif (i == 6) then g.lives = g.lives + 1
+    end
+end
+
+// One frame of the shop: up and down choose, fire buys.
+func TradeStep(room)
+    var g = room.game
+    TraderStep(room)
+    if (Tapped(2)) then
+        tradeSel = (tradeSel + TRADE_N - 1) % TRADE_N
+        Sound.tone(2, 880, 90, Sound.SQUARE, 30)
+    end
+    if (Tapped(3)) then
+        tradeSel = (tradeSel + 1) % TRADE_N
+        Sound.tone(2, 880, 90, Sound.SQUARE, 30)
+    end
+    if (Tapped(4)) then
+        if (tradeSel == TRADE_N - 1) then
+            room.nextScene = tradeNext
+            return
+        end
+        var p = TradePrice(tradeSel, g)
+        if (p < 0) then
+            tradeMsg = "NOTHING MORE OF THAT."
+            Sound.tone(2, 160, 120, Sound.SAW, 160)
+        elsif (g.credits < p) then
+            tradeMsg = "COME BACK RICHER."
+            Sound.tone(2, 160, 120, Sound.SAW, 160)
+        else
+            g.credits = g.credits - p
+            TradeBuy(tradeSel, g)
+            tradeMsg = "A FINE CHOICE."
+            Sound.tone(2, 988, 140, Sound.SQUARE, 90)
+            Sound.slideFreq(2, 1976, 90)
+            TraderLaugh()
+        end
+    end
+end
+
+func TradeDraw(room)
+    var g = room.game
+    Draw.text(158, 36, "CREDITS", 0x9A7CB4)
+    Draw.text(246, 36, Pad(g.credits, 6), 0x8CE874)
+    var i = 0
+    while (i < TRADE_N)
+        var y = 58 + i * 15
+        var p = TradePrice(i, g)
+        var col = 0xD8D0E8
+        if (p < 0 or (p > 0 and g.credits < p)) then col = 0x5A4C70 end
+        if (i == tradeSel) then
+            col = 0xFFE060
+            Draw.text(156, y, ">", col)
+        end
+        Draw.text(166, y, TradeName(i, g), col)
+        if (p > 0) then
+            var t = p.toString()
+            Draw.text(304 - len(t) * 8, y, t, col)
+        elsif (p < 0) then
+            Draw.text(272, y, "---", col)
+        end
+        i++
+    end
+    Draw.text(158, 186, tradeMsg, 0x8CE874)
+end

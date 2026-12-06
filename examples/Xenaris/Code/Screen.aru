@@ -1,0 +1,4 @@
+// Opens the screen. The main file imports it FIRST, before the rooms.
+use Display
+
+Display.open(320, 240)

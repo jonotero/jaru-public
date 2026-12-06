@@ -1,0 +1,140 @@
+{
+  "version" : 2,
+  "name" : "Ending",
+  "worldWidth" : 320,
+  "worldHeight" : 240,
+  "tileWidth" : 16,
+  "tileHeight" : 16,
+  "snapX" : 16,
+  "snapY" : 16,
+  "backgroundColor" : 656904,
+  "backgroundImageNodeID" : -1,
+  "musicNodeID" : -1,
+  "collisionMapNodeID" : -1,
+  "solidValues" : "1",
+  "platformValues" : "",
+  "viewWidth" : 320,
+  "viewHeight" : 240,
+  "generate" : true,
+  "creationCode" : "",
+  "camera" : {
+    "useBounds" : true,
+    "minX" : 0,
+    "minY" : 0,
+    "maxX" : 320,
+    "maxY" : 240,
+    "modeX" : 0,
+    "modeY" : 0,
+    "followId" : -1,
+    "smooth" : 0.1
+  },
+  "physics" : {
+    "enabled" : false,
+    "gravity" : 500,
+    "iters" : 3,
+    "stepRate" : 60
+  },
+  "layers" : [
+    {
+      "name" : "Picture",
+      "kind" : "image",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "imageNodeID" : 77,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Tiles",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : true,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Objects",
+      "kind" : "entities",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "elements" : [
+      ]
+    }
+  ],
+  "events" : [
+    {
+      "kind" : "start",
+      "enabled" : true,
+      "values" : {},
+      "actions" : [
+        {
+          "kind" : "music",
+          "values" : {
+            "music" : "StageClear",
+            "mode" : "play once"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "5.2",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "music",
+          "values" : {
+            "music" : "TitleTheme",
+            "mode" : "play looping"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "every",
+      "enabled" : true,
+      "values" : {
+        "seconds" : "12",
+        "once" : "true"
+      },
+      "actions" : [
+        {
+          "kind" : "goto",
+          "values" : {
+            "scene" : "Title"
+          }
+        }
+      ]
+    }
+  ]
+}
