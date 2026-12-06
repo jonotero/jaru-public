@@ -80,6 +80,7 @@ const LEVEL2_COLLMAP = "Maps/Level2_cells.gmap"
 // const LEVEL2_TAG_GUMDROP = "gumdrop"
 // const LEVEL2_TAG_MOVER = "mover"
 // const LEVEL2_TAG_PLAYER = "player"
+// const LEVEL2_TAG_SECRET = "secret"
 
 // --- One entity placed in the editor -----------------------------------------
 // Field order is the argument order used to build them further down.
@@ -163,8 +164,8 @@ var LEVEL2_ENTITIES = [
     Level2Entity("balloon3", "balloon", "sprite", "Sprites/Balloon.spr", 312, 84, 16, 30, 0, false, false, 2, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level2Entity("balloon4", "balloon", "sprite", "Sprites/Balloon.spr", 680, 44, 16, 30, 0, false, false, 4, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level2Entity("balloon5", "balloon", "sprite", "Sprites/Balloon.spr", 1016, 100, 16, 30, 0, false, false, 0, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level2Entity("balloon6", "balloon", "sprite", "Sprites/Balloon.spr", 1680, 108, 16, 30, 0, false, false, 1, 2, Sprite.VISUAL, nil, nil, 0.5),
-    Level2Entity("balloon7", "balloon", "sprite", "Sprites/Balloon.spr", 1776, 92, 16, 30, 0, false, false, 2, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level2Entity("balloon6", "balloon", "sprite", "Sprites/Balloon.spr", 1672, 150, 16, 30, 0, false, false, 1, 2, Sprite.VISUAL, nil, nil, 0.5),
+    Level2Entity("balloon7", "balloon", "sprite", "Sprites/Balloon.spr", 1720, 150, 16, 30, 0, false, false, 2, 2, Sprite.VISUAL, nil, nil, 0.5),
     Level2Entity("cake", "goal", "sprite", "Sprites/Cake.spr", 1840, 176, 60, 66, 0, false, false, 0, 3, Sprite.VISUAL, nil, nil, 0.5),
     Level2Entity("gift1", "gift", "sprite", "Sprites/Gift.spr", 472, 145, 16, 16, 0, false, false, 2, 3, Sprite.VISUAL, nil, nil, 0.5),
     Level2Entity("gift2", "gift", "sprite", "Sprites/Gift.spr", 712, 97, 16, 16, 0, false, false, 3, 3, Sprite.VISUAL, nil, nil, 0.5),
@@ -177,7 +178,8 @@ var LEVEL2_ENTITIES = [
     Level2Entity("gumdrop2", "gumdrop", "sprite", "Sprites/Gumdrop.spr", 808, 176, 16, 16, 0, false, false, 0, 3, Sprite.VISUAL, nil, nil, 0.5),
     Level2Entity("gumdrop3", "gumdrop", "sprite", "Sprites/Gumdrop.spr", 1320, 176, 16, 16, 0, false, false, 0, 3, Sprite.VISUAL, nil, nil, 0.5),
     Level2Entity("gumdrop4", "gumdrop", "sprite", "Sprites/Gumdrop.spr", 1600, 176, 16, 16, 0, false, false, 0, 3, Sprite.VISUAL, nil, nil, 0.5),
-    Level2Entity("fox", "player", "sprite", "Sprites/Fox.spr", 40, 176, 32, 32, 0, false, false, 0, 3, Sprite.DYNAMIC, nil, nil, 0)
+    Level2Entity("fox", "player", "sprite", "Sprites/Fox.spr", 40, 176, 32, 32, 0, false, false, 0, 3, Sprite.DYNAMIC, nil, nil, 0),
+    Level2Entity("goldgift", "secret", "sprite", "Sprites/GoldGift.spr", 1672, 63, 16, 16, 0, false, false, 0, 3, Sprite.VISUAL, nil, nil, 0.5)
 ]
 
 // --- Index of every named entity inside the table ----------------------------
@@ -219,6 +221,7 @@ var LEVEL2_ENTITIES = [
 // const LEVEL2_I_GUMDROP3 = 32
 // const LEVEL2_I_GUMDROP4 = 33
 // const LEVEL2_I_FOX = 34
+// const LEVEL2_I_GOLDGIFT = 35
 
 // =============================================================================
 //  Builds the scene: loads the tilemaps, creates the Scene, sets the camera
@@ -252,7 +255,7 @@ func Level2Load(spawn)
     room.behSine = []
     room.behPatrol = []
     room.behPlatformer = []
-    room.evt = [0, 0, 0, 0, 0, 0]
+    room.evt = [0, 0, 0, 0, 0, 0, 0, 0]
 
     var g = nil
     var ts = nil
@@ -480,6 +483,32 @@ func Level2Events(room)
                 end
             end
             ia2++
+        end
+    end
+
+    // secret touches player
+    if (room.tagged.contains("secret") and room.tagged.contains("player")) then
+        var la3 = room.tagged["secret"]
+        var lb3 = room.tagged["player"]
+        var ia3 = 0
+        var na3 = len(la3)
+        while (ia3 < na3)
+            var a3 = la3[ia3]
+            if (a3.active) then
+                var h3 = a3.hits(lb3)
+                if (h3 != nil) then
+                    var ib3 = 0
+                    while (ib3 < len(h3))
+                        var b3 = h3[ib3]
+                        if (a3.active and b3.active) then
+                            SecretFound(a3, b3, room)
+                            SceneDestroy(a3)
+                        end
+                        ib3++
+                    end
+                end
+            end
+            ia3++
         end
     end
 

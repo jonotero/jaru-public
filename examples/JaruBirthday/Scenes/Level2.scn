@@ -711,8 +711,8 @@
           "name" : "balloon6",
           "tag" : "balloon",
           "resourceNodeID" : 25,
-          "x" : 1680,
-          "y" : 108,
+          "x" : 1672,
+          "y" : 150,
           "w" : 16,
           "h" : 30,
           "angle" : 0,
@@ -751,8 +751,8 @@
           "name" : "balloon7",
           "tag" : "balloon",
           "resourceNodeID" : 25,
-          "x" : 1776,
-          "y" : 92,
+          "x" : 1720,
+          "y" : 150,
           "w" : 16,
           "h" : 30,
           "angle" : 0,
@@ -1271,6 +1271,34 @@
             }
           ],
           "code" : "spr.rotates = false"
+        },
+        {
+          "id" : 36,
+          "kind" : "sprite",
+          "name" : "goldgift",
+          "tag" : "secret",
+          "resourceNodeID" : 68,
+          "x" : 1672,
+          "y" : 63,
+          "w" : 16,
+          "h" : 16,
+          "angle" : 0,
+          "flipX" : false,
+          "flipY" : false,
+          "frame" : 0,
+          "frameRate" : -1,
+          "visible" : true,
+          "locked" : false,
+          "shapeKind" : "rect",
+          "shapeColor" : 16777215,
+          "shapeFilled" : false,
+          "bodyType" : 0,
+          "useCollider" : false,
+          "colliderX" : 0,
+          "colliderY" : 0,
+          "colliderW" : 16,
+          "colliderH" : 16,
+          "props" : {}
         }
       ]
     }
@@ -1342,6 +1370,28 @@
           "kind" : "call",
           "values" : {
             "fn" : "GumdropBump"
+          }
+        }
+      ]
+    },
+    {
+      "kind" : "collide",
+      "enabled" : true,
+      "values" : {
+        "taga" : "secret",
+        "tagb" : "player"
+      },
+      "actions" : [
+        {
+          "kind" : "call",
+          "values" : {
+            "fn" : "SecretFound"
+          }
+        },
+        {
+          "kind" : "destroy",
+          "values" : {
+            "target" : "subject"
           }
         }
       ]

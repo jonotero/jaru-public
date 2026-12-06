@@ -1,7 +1,8 @@
 // JaruBirthday: a birthday platformer to give as a present.
 // The rooms (Title, Level1, Level2 and Ending) are made in the Scene Editor. This
 // file has the game loop, the animation of the fox, the gift counter and the texts.
-// The name, the age, the message and the notes of the gifts are in Greeting.aru.
+// The name, the age, the message, the notes of the gifts, the secret note and
+// every text the player reads are in Greeting.aru.
 import "Board.gen.aru"    // the code of the board (Config > ESP32)
 import "Screen.aru"
 import "Greeting.aru"
@@ -32,20 +33,31 @@ var groundY = 176
 var safeTimer = 0.0
 var giftIcon = Sprite.load("Sprites/Gift.spr")
 
-// --- the texts, turned into game letters only once
-var frFor = TxtFrames("A GIFT FOR")
-var frPress = TxtFrames("PRESS JUMP TO START")
+// --- the texts (all of them in Greeting.aru), turned into game letters only once
+
+// A text of Greeting.aru with its # replaced by value
+func TxtFill(text, value)
+    var t = text
+    return t.replace("#", value)
+end
+
+var frFor = TxtFrames(GREET_TXT_GIFT_FOR)
+var frPress = TxtFrames(GREET_TXT_START)
 var frName = TxtFrames(GREET_NAME)
 var frMessage = TxtFrames(GREET_MESSAGE)
 var frAge = []
 var age = GREET_AGE
 if (age == 1) then
-    frAge = TxtFrames("1 YEAR OLD")
+    frAge = TxtFrames(GREET_TXT_ONE_YEAR)
 elsif (age > 1) then
-    var ageText = age.toString() + " YEARS OLD"
-    frAge = TxtFrames(ageText)
+    var ageText = age.toString()
+    frAge = TxtFrames(TxtFill(GREET_TXT_YEARS, ageText))
 end
-var frAllGifts = TxtFrames("YOU FOUND ALL THE GIFTS!")
+var frAllGifts = TxtFrames(GREET_TXT_ALL_GIFTS)
+var frBanner = []             // the two lines that replace the picture of the ending, if any
+foreach (var bannerLine in GREET_TXT_BANNER)
+    frBanner.append(TxtFrames(bannerLine))
+end
 
 // --- the notes inside the gifts (GREET_NOTES in Greeting.aru). Each gift that
 // is picked up opens the next note; if several come together, they wait their
@@ -59,11 +71,27 @@ func NotesBuild()
     foreach (var note in GREET_NOTES)
         var who = note[0]
         var what = note[1]
-        noteFrom.append(TxtFrames("FROM " + who))
+        noteFrom.append(TxtFrames(TxtFill(GREET_TXT_FROM, who)))
         noteText.append(TxtFrames(what))
     end
 end
 NotesBuild()
+var frFromNobody = TxtFrames(TxtFill(GREET_TXT_FROM, "?"))    // a note not found yet
+var frNotFound = TxtFrames(GREET_TXT_NOT_FOUND)
+
+// The secret note, inside the golden gift of Level2 (tag "secret"). The rule of
+// the room calls SecretFound. It goes before any note that is waiting.
+var frSecretTitle = TxtFrames(GREET_TXT_SECRET)
+var frSecret = TxtFrames(GREET_SECRET)
+var secretFound = false
+var secretT = -1.0            // >= 0: seconds the secret note has been on screen
+
+func SecretFound(spr, other, room)
+    secretFound = true
+    secretT = 0
+    Sound.tone(3, 523, 400, Sound.TRIANGLE, 120)
+    Sound.slideFreq(3, 1568, 400)
+end
 
 var giftsSeen = 0             // gifts picked up that have already asked for their note
 var notesDue = 0              // notes asked for
@@ -76,6 +104,11 @@ func NotesStep()
         giftsSeen = giftsSeen + 1
         if (notesDue < len(noteText)) then notesDue = notesDue + 1 end
     end
+    if (secretT >= 0) then
+        secretT = secretT + room.dt
+        if (secretT >= NOTE_TIME) then secretT = -1 end
+        return nil
+    end
     if (noteNow >= notesDue) then return nil end
     noteT = noteT + room.dt
     if (noteT >= NOTE_TIME) then
@@ -85,28 +118,88 @@ func NotesStep()
     return nil
 end
 
-// The note on screen: a card at the bottom, where the fox never is
-func NoteDraw()
-    if (noteNow >= notesDue) then return nil end
-    var y = 190
-    if (noteT < NOTE_SLIDE) then
-        y = 240 - int((240 - 190) * noteT / NOTE_SLIDE)
-    elsif (noteT > NOTE_TIME - NOTE_SLIDE) then
-        y = 190 + int((240 - 190) * (noteT - (NOTE_TIME - NOTE_SLIDE)) / NOTE_SLIDE)
+// Where the card of a note is, t seconds after it started to come up: it slides
+// up, stays at 190 and slides down again
+func CardY(t)
+    if (t < NOTE_SLIDE) then
+        return 240 - int((240 - 190) * t / NOTE_SLIDE)
+    elsif (t > NOTE_TIME - NOTE_SLIDE) then
+        return 190 + int((240 - 190) * (t - (NOTE_TIME - NOTE_SLIDE)) / NOTE_SLIDE)
     end
+    return 190
+end
+
+// A card at the bottom, where the fox never is, with who it is from and what
+// it says. fill: the color inside (purple for the notes, gold for the secret).
+func CardDraw(frm, what, y, fill)
     Draw.color = 0x2A1A3A
     Draw.rect(4, y, 312, 46, true)
     Draw.color = 0xFFFAF0
     Draw.rect(5, y + 1, 310, 44, false)
-    Draw.color = 0x4A2F66
+    Draw.color = fill
     Draw.rect(6, y + 2, 308, 42, true)
-    var frm = noteFrom[noteNow]
     if (len(frm) * TXT_STEP_BIG <= 300) then
         TxtCentered(txtYellow, TXT_STEP_BIG, frm, y + 5)
     else
         TxtCentered(txtSmall, TXT_STEP_SMALL, frm, y + 9)
     end
-    TxtCentered(txtSmall, TXT_STEP_SMALL, noteText[noteNow], y + 28)
+    TxtCentered(txtSmall, TXT_STEP_SMALL, what, y + 28)
+end
+
+const CARD_NOTE = 0x4A2F66
+const CARD_SECRET = 0x8A5A14
+
+// The note on screen, or the secret one
+func NoteDraw()
+    if (secretT >= 0) then
+        CardDraw(frSecretTitle, frSecret, CardY(secretT), CARD_SECRET)
+        return nil
+    end
+    if (noteNow >= notesDue) then return nil end
+    CardDraw(noteFrom[noteNow], noteText[noteNow], CardY(noteT), CARD_NOTE)
+    return nil
+end
+
+// --- the book of notes of the ending: after the greeting alone, every note
+// comes up in turn, in the order the gifts were picked up. The notes of the
+// gifts not found come up as "FROM ?", and the secret one, if found, last.
+const BOOK_WAIT = 5.0         // seconds of the greeting alone before the notes
+var bookPage = -1             // the note on screen; -1: the greeting alone
+var bookPages = 0
+var bookT = 0.0
+
+func BookStart()
+    bookPages = len(noteText)
+    if (bookPages > totalGifts) then bookPages = totalGifts end
+    if (secretFound) then bookPages = bookPages + 1 end
+    bookPage = -1
+    bookT = 0
+end
+
+func BookStep(dt)
+    bookT = bookT + dt
+    if (bookPage < 0) then
+        if (bookT >= BOOK_WAIT and bookPages > 0) then
+            bookPage = 0
+            bookT = 0
+        end
+    elsif (bookT >= NOTE_TIME) then
+        bookPage = bookPage + 1
+        bookT = 0
+        if (bookPage >= bookPages) then bookPage = -1 end
+    end
+end
+
+func BookDraw()
+    if (bookPage < 0) then return nil end
+    var y = CardY(bookT)
+    if (bookPage >= len(noteText) or bookPage >= totalGifts) then
+        CardDraw(frSecretTitle, frSecret, y, CARD_SECRET)
+    elsif (bookPage < notesDue) then
+        CardDraw(noteFrom[bookPage], noteText[bookPage], y, CARD_NOTE)
+    else
+        CardDraw(frFromNobody, frNotFound, y, CARD_NOTE)
+    end
     return nil
 end
 
@@ -253,11 +346,11 @@ var totalWishes = 0           // candles there are in the level
 var wishX = 0.0
 var wishY = 0.0
 var wishT = 0.0
-var frWish = TxtFrames("WISH!")
+var frWish = TxtFrames(GREET_TXT_WISH)
 var frAllWishes = []
-var frBlow = TxtFrames("BLOW!")
-var frBlowCandles = TxtFrames("BLOW OUT THE CANDLES!")
-if (platform() == HW_WIN32) then frBlow = TxtFrames("PRESS X TO BLOW!") end
+var frBlow = TxtFrames(GREET_TXT_BLOW)
+var frBlowCandles = TxtFrames(GREET_TXT_BLOW_CAKE)
+if (platform() == HW_WIN32) then frBlow = TxtFrames(GREET_TXT_BLOW_KEY) end
 
 func Blow()
     if (blowT > 0) then return nil end
@@ -508,12 +601,21 @@ func Enter(which)
             wishT = 0
             totalGifts = CountTag(LEVEL1_ENTITIES, "gift") + CountTag(LEVEL2_ENTITIES, "gift")
             totalWishes = CountTag(LEVEL1_ENTITIES, "candle") + CountTag(LEVEL2_ENTITIES, "candle")
-            frAllWishes = TxtFrames("YOU MADE ALL " + totalWishes.toString() + " WISHES!")
+            var wishesText = totalWishes.toString()
+            frAllWishes = TxtFrames(TxtFill(GREET_TXT_ALL_WISHES, wishesText))
+            secretFound = false
+            secretT = -1
             room = Level1Load(nil)
             Level1FollowCamera(room)
         else
             room = Level2Load(nil)
             Level2FollowCamera(room)
+            // Without a secret note there is no golden gift
+            if (GREET_SECRET == "" and room.named.contains("goldgift")) then
+                var gold = room.named["goldgift"]
+                gold.active = false
+                gold.y = -1000
+            end
         end
         if (len(room.behPlatformer) > 0) then jumpV = room.behPlatformer[0].jump end
         fromJump = false
@@ -524,6 +626,11 @@ func Enter(which)
     else
         room = EndingLoad(nil)
         ConfettiReset()
+        BookStart()
+        if (len(frBanner) > 0 and room.named.contains("banner")) then
+            var banner = room.named["banner"]
+            banner.active = false
+        end
     end
     fox = room.named["fox"]
     safeX = fox.x
@@ -616,10 +723,23 @@ func DrawCount(n, total, x, y)
 end
 
 // The counters at the top left: the gift and "03/10", and the candle (already
-// out) and the wishes made, "05/12"
+// out) and the wishes made, "05/12". They sit on a small card, like the notes,
+// so that the bunting behind them never gets in the way.
 var wishIcon = Sprite.load("Sprites/Candle.spr")
 
+func DrawCounterCard(x, y, w)
+    Draw.color = 0x2A1A3A
+    Draw.rect(x, y, w, 20, true)
+    Draw.color = 0xFFFAF0
+    Draw.rect(x + 1, y + 1, w - 2, 18, false)
+    Draw.color = 0x4A2F66
+    Draw.rect(x + 2, y + 2, w - 4, 16, true)
+end
+
 func DrawCounter(x, y)
+    var w = 59
+    if (totalWishes > 0) then w = 107 end
+    DrawCounterCard(x - 3, y - 2, w)
     giftIcon.x = x + 8
     giftIcon.y = y + 15
     Draw.sprite(giftIcon)
@@ -658,6 +778,26 @@ func DrawAllWishes(y)
     Draw.sprite(wishIcon)
     wishIcon.x = x + w + 9
     Draw.sprite(wishIcon)
+end
+
+// The lines that replace the picture "HAPPY BIRTHDAY!" of the ending
+// (GREET_TXT_BANNER), in big letters, white and yellow by turns
+func DrawBanner()
+    var y = 12
+    foreach (var fr in frBanner)
+        var n = len(fr)
+        var x = int((320 - n * TXT_STEP_BIG) / 2)
+        for (var i = 0; i < n; i++)
+            if (fr[i] >= 0) then
+                if (i mod 2 == 0) then
+                    TxtGlyph(txtBig, fr[i], x + i * TXT_STEP_BIG, y)
+                else
+                    TxtGlyph(txtYellow, fr[i], x + i * TXT_STEP_BIG, y)
+                end
+            end
+        end
+        y = y + 22
+    end
 end
 
 // The name, in big letters if it fits
@@ -790,6 +930,7 @@ func Step()
         EndingDraw(room)
         CakeCandlesDraw(1, n)
         ConfettiDraw(room.dt)
+        DrawBanner()
         DrawName(txtBig, 62)
         TxtCentered(txtYellow, TXT_STEP_BIG, frAge, 82)
         line = 104
@@ -799,6 +940,8 @@ func Step()
         end
         if (totalWishes > 0 and wishes >= totalWishes) then DrawAllWishes(line) end
         TxtCentered(txtSmall, TXT_STEP_SMALL, frMessage, 227)
+        BookStep(room.dt)
+        BookDraw()
         if (room.elapsed > 3 and jumpPressed) then nextRoom = "Title" end
     end
 end

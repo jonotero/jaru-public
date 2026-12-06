@@ -198,7 +198,7 @@ const PTS_SNAKKER = 120
 
 // --- audio --------------------------------------------------------
 const MASTER_VOLUME_WIN32 = 120
-const MASTER_VOLUME_ESP = 5              // boards (direct I2S, no codec gain): quiet
+const MASTER_VOLUME_ESP = 190            // boards (direct I2S, no codec gain)
 const MUSIC_VOLUME_WIN32 = 95
 const MUSIC_VOLUME_ESP = 110
 const SFX_CH = 2

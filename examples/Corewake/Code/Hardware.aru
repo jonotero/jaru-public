@@ -1,0 +1,30 @@
+// Display stays at 320 x 240 on all targets.
+// The keys and the gamepad buttons are the controls of the game (Scene Editor,
+// Game > Controls): SceneInputMap() maps them, and the generated code starts the
+// I2C gamepad on a board whose profile has the pins of the I2C bus (JaruCade,
+// JaruGear). The action numbers below are the ones the IDE gives those controls.
+import "SceneRuntime.gen.aru"
+
+enum KEY
+    LEFT, RIGHT, UP, DOWN, FIRE, PULSE, START, DEMO, PAUSE, QUIT
+end
+
+// A board with no gamepad has no input at all: it plays the demo by itself.
+var hardwareDemo = false
+var audioReady = false
+
+func SetupHardware()
+    SceneInputMap()
+    // ESC to leave is not a control of the game: it only exists on Windows.
+    if (platform() == HW_WIN32) then Input.map(KEY.QUIT, "ESC") end
+    hardwareDemo = platform() != HW_WIN32 and sceneGamepad == nil
+    // The selected hardware profile owns the audio backend and pin mapping.
+    // The TTGO profile has no attached sound device; Windows uses SDL audio.
+    if (platform() != HW_ESP32) then
+        audioReady = Sound.init()
+        if (audioReady) then
+            Sound.setMasterVolume(100)
+            Sound.setMusicVolume(95)
+        end
+    end
+end

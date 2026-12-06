@@ -29,3 +29,32 @@ var GREET_NOTES = [
     ["MISS GREEN", "NEVER STOP ASKING QUESTIONS."],
     ["EVERYONE", "WE ALL LOVE YOU!"]
 ]
+
+// A secret note, inside the golden gift. There is only one, high up where only
+// a bounce on a balloon reaches, in the second level. Up to 50 letters; with ""
+// the golden gift is not there.
+const GREET_SECRET = "YOU ARE BRAVER THAN YOU THINK!"
+
+// =============================================================================
+//  THE TEXTS OF THE GAME, to give it in another language. A # is replaced by
+//  a number (the age, how many wishes) or by a name (who a note is from).
+//  The same letters and signs as above. Each one, up to 50 letters.
+// =============================================================================
+const GREET_TXT_GIFT_FOR      = "A GIFT FOR"                 // the title, over the name
+const GREET_TXT_START         = "PRESS JUMP TO START"
+const GREET_TXT_ONE_YEAR      = "1 YEAR OLD"                 // on the ending, under the name
+const GREET_TXT_YEARS         = "# YEARS OLD"
+const GREET_TXT_FROM          = "FROM #"                     // over each note
+const GREET_TXT_SECRET        = "A SECRET NOTE!"             // over the secret note
+const GREET_TXT_WISH          = "WISH!"                      // over a candle blown out
+const GREET_TXT_BLOW          = "BLOW!"                      // the hint over a candle, on a board
+const GREET_TXT_BLOW_KEY      = "PRESS X TO BLOW!"           // the same on Windows
+const GREET_TXT_BLOW_CAKE     = "BLOW OUT THE CANDLES!"      // over the birthday cake
+const GREET_TXT_ALL_GIFTS     = "YOU FOUND ALL THE GIFTS!"
+const GREET_TXT_ALL_WISHES    = "YOU MADE ALL # WISHES!"
+const GREET_TXT_NOT_FOUND     = "THIS GIFT IS STILL WAITING!"  // a note of a gift not found, on the ending
+
+// The "HAPPY BIRTHDAY!" of the ending is a picture. To say it in other words,
+// give the two lines, such as ["FELIZ", "CUMPLEAÑOS!"] (up to 26 letters each):
+// they are drawn instead of the picture. With [] the picture stays.
+var GREET_TXT_BANNER = []

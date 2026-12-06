@@ -1,0 +1,74 @@
+{
+  "version" : 2,
+  "name" : "Orbit",
+  "worldWidth" : 4032,
+  "worldHeight" : 240,
+  "tileWidth" : 16,
+  "tileHeight" : 16,
+  "snapX" : 16,
+  "snapY" : 16,
+  "backgroundColor" : 1903623,
+  "backgroundImageNodeID" : -1,
+  "musicNodeID" : 52,
+  "collisionMapNodeID" : -1,
+  "solidValues" : "1",
+  "platformValues" : "",
+  "viewWidth" : 320,
+  "viewHeight" : 240,
+  "generate" : true,
+  "creationCode" : "",
+  "camera" : {
+    "useBounds" : true,
+    "minX" : 0,
+    "minY" : 0,
+    "maxX" : 4032,
+    "maxY" : 240,
+    "modeX" : 0,
+    "modeY" : 0,
+    "followId" : -1,
+    "smooth" : 1
+  },
+  "physics" : {
+    "enabled" : false,
+    "gravity" : 0,
+    "iters" : 1,
+    "stepRate" : 0
+  },
+  "layers" : [
+    {
+      "name" : "Nebula",
+      "kind" : "image",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 0.1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 72,
+      "opacity" : 255,
+      "tilemapNodeID" : -1,
+      "wrapX" : true,
+      "wrapY" : false,
+      "isSceneMap" : false,
+      "imageNodeID" : 100,
+      "elements" : [
+      ]
+    },
+    {
+      "name" : "Fortress",
+      "kind" : "tiles",
+      "visible" : true,
+      "locked" : false,
+      "parallaxX" : 1,
+      "parallaxY" : 1,
+      "offsetX" : 0,
+      "offsetY" : 0,
+      "opacity" : 255,
+      "tilemapNodeID" : 41,
+      "wrapX" : false,
+      "wrapY" : false,
+      "isSceneMap" : true,
+      "elements" : [
+      ]
+    }
+  ]
+}

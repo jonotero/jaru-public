@@ -56,9 +56,9 @@ When a project has its own README, it says which board and buttons it uses.
 | Project | Genre |
 |---|---|
 | ApexSprint | Perspective road racer: a qualifying lap, then three laps |
-| AuroraBreach | Horizontal shoot 'em up, four sectors with a boss each |
 | BunnyKeep | Catapult and physics: knock the bunnies out of their fort |
 | CaveHauler | Gravity and a tractor beam: haul crates out of six caves |
+| Corewake | Horizontal shoot 'em up, four sectors with a boss each |
 | FistOfAsphalt | Side-scrolling street brawler |
 | FuryCircuit | One-on-one fighting game, best of three rounds |
 | HighwayHunter | Top-down driving and shooting, with armoured trucks as bosses |

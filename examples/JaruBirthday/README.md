@@ -44,8 +44,14 @@ Made with the MCP server of JARU IDE.
   little if it bumps into them. Nothing is lost: jump over them.
 - **Falls**: nobody dies. If the fox falls into a pit, it comes back to where it
   was standing a moment before (on solid ground, never on a moving slice).
+- **A secret**: somewhere in the second level, too high for a jump, there is a
+  golden gift with a secret note. Only a bounce on a balloon reaches it. It is
+  not one of the 10 gifts, and nothing is missed without it.
 - **The end**: the cake is at the end of the second level. Reaching it is not
-  enough: you have to blow out its candles, facing it.
+  enough: you have to blow out its candles, facing it. After the greeting,
+  every note comes up again, one after another, in the order the gifts were
+  found, like a book of signatures. The notes of the gifts not found come up
+  as "FROM ?", an invitation to play again; the secret one, if found, is last.
 
 ## Giving it to someone else
 
@@ -76,6 +82,15 @@ var GREET_NOTES = [
   gifts are, so the first note is always the first one read. With fewer than 10
   notes the last gifts have none; with `[]` there are no notes at all. A good
   way to fill them is to ask family and friends for one line each.
+- **The secret note** (`GREET_SECRET`): the one inside the golden gift. With
+  `""` the golden gift is not there.
+- **The texts of the game** (`GREET_TXT_...`): every text the player reads,
+  from "A GIFT FOR" to "YOU MADE ALL # WISHES!", is in the same file, so the
+  game can be given in any language. A `#` is replaced by a number or a name:
+  `"# YEARS OLD"` can be `"# AÑOS"`, and `"FROM #"` can be `"DE #"`.
+- **The "HAPPY BIRTHDAY!" of the ending** is a picture. To say it in other
+  words, give its two lines in `GREET_TXT_BANNER`, such as
+  `["FELIZ", "CUMPLEAÑOS!"]`, and they are drawn in big letters instead.
 
 The level does not depend on the age: nothing else needs touching.
 
@@ -87,22 +102,27 @@ The level does not depend on the age: nothing else needs touching.
   background `BackgroundDusk.bmp`, and ends at the cake. `Title` and `Ending`
   share `Stage.map`.
 - **Room rules**: picking up a gift, popping a balloon, bumping into a gumdrop
-  (it calls `GumdropBump`) and, in `Level1`, going into `exit` (it asks for
-  `Level2`). Everything else is code.
+  (it calls `GumdropBump`), picking up the golden gift in `Level2` (tag
+  `secret`, it calls `SecretFound`) and, in `Level1`, going into `exit` (it
+  asks for `Level2`). Everything else is code.
 - **Objects that move**: the slices (`MovingCake.spr`, tag `mover`) are
   kinematic bodies with the Patrol behaviour; the gumdrops (`Gumdrop.spr`, tag
   `gumdrop`) have a Sine wave across. The room moves a slice but does not carry
   the fox on it: the code adds to the fox what the slice moved in that frame.
 - **Code**:
   - `Screen.aru` opens the display (320 × 240).
-  - `Greeting.aru` is the name, the age, the message and the notes.
+  - `Greeting.aru` is the name, the age, the message, the notes, the secret
+    note and every text of the game.
   - `Text.aru` draws text with the game's own letters (the `Font*` sprites), so
     that it looks the same on Windows and on a board, Ñ included.
   - `JaruBirthday.aru` is the loop: switching rooms, the animation of the fox,
     coming back after a fall, the jump (short hop, the moment after an edge,
     the press before landing), the bounce on balloons, riding the slices, the
     push of the gumdrops, the puff and the candles, the wishes, the counters,
-    the notes of the gifts, the age candles of the cake and the confetti.
+    the notes of the gifts and the secret one, the book of notes of the
+    ending, the age candles of the cake and the confetti.
+- **The golden gift** (`GoldGift.spr`): the yellow gift with a cream ribbon
+  and a twinkle, on a platform of `Level2.map` over two low balloons.
 - **Graphics made for the age**: `Candle.spr` has, after its five frames, the
   number candles 0 to 9 (frames 5–14) and their flame and smoke alone (15–18);
   `Cake.spr` has a fifth frame, the cake without candles, for the code to put

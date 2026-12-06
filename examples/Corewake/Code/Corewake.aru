@@ -1,0 +1,2060 @@
+// COREWAKE -- original horizontal scrolling arcade game.
+// Native resources: Images -> Sprites/Maps -> Scenes; Music/*.jms tracker.
+// ESP32 classic budget: fixed pools, shared sprite frames, one active scene,
+// no runtime image scaling, no per-frame entity allocation, no physics solver.
+// Controls (JaruCade gamepad): joystick move, A fire, B pulse, Start start/pause, Select demo.
+use Display, Draw, Sprite, Scene, Bitmap, GridMap, Input, Sound, Math, GC, File
+import "Board.gen.aru"    // the code of the board (Config > ESP32)
+import "Hardware.aru"
+import "Orbit.gen.aru"
+import "Foundry.gen.aru"
+import "Rift.gen.aru"
+import "Core.gen.aru"
+
+var draw = Display.draw
+const WIDTH = 320
+const HEIGHT = 240
+const TOTAL_STAGES = 4
+const ENEMY_CAP = 10
+const SHOT_CAP = 16
+const ORB_CAP = 18
+const FX_CAP = 10
+const PICKUP_CAP = 3
+const HULL_MAX = 3
+const ENEMY_SPEED = 1.4  // how fast the enemy ships cross the screen (1 = original)
+const SCROLL_SPEED = 60  // pixels per second the ground moves (37 in the original)
+const MAP_COLS = 252     // columns of every sector map
+const SCROLL_END = 3712  // MAP_COLS*16-WIDTH: here the boss arena fills the screen
+const WARNING_TIME = 3.0 // seconds of alarm before the boss comes in
+const MISSILE_CAP = 4
+const MID_TIME = 24.0    // seconds WARDEN stays before it pulls out
+// The ships of a wave follow the same path one after another, not as a block:
+// their weave goes with where they are, not with how long they have lived.
+const WEAVE_FROM = 360   // x where the weave of every ship is measured from
+const WASP_STOP_X = 210  // where each wasp stops before it dives
+const CHAIN_TIME = 2.0   // seconds a chain of kills waits for the next one
+const BEST_PATH = "corewake.hi"
+const GROUND_CAP = 6
+const SPACE = 0x070C1D
+const CYAN = 0x65DEED
+const GOLD = 0xF7BC61
+const WHITE = 0xEDF7EF
+
+enum MODE
+    TITLE, PLAY, CLEAR, LOST, WON
+end
+
+struct Body
+    var live = false
+    var x = 0.0, y = 0.0
+    var vx = 0.0, vy = 0.0
+    var age = 0.0, timer = 0.0
+    var hp = 0, kind = 0
+    var home = 0.0
+    var hit = 0.0
+end
+
+var enemies = [], shots = [], orbs = [], sparks = [], pickups = [], rockets = []
+var fleet = []
+var playerArt = nil, boltArt = nil, orbArt = nil, explosionArt = nil
+var bossArt = nil, powerArt = nil, repairArt = nil
+var missileArt = nil, podArt = nil, wardenArt = nil
+// The homing missiles: 0 none, 1 one launcher, 2 two.
+var missiles = 0, missileWait = 0.0
+// A chain of kills, each within CHAIN_TIME of the last, multiplies their score.
+var chainKills = 0, chainTimer = 0.0, multiplier = 1
+// The record kept on disk, and the record when this run began.
+var savedBest = 0, runBest = 0
+// WARDEN, the mid-sector boss: the ground stops while it fights. Its spot is
+// an open stretch before the narrow pass of each sector.
+var midScroll = [1440, 1440, 1472, 1296]
+var midLive = false, midDone = false, midLeaving = false, midCalled = false
+var midHP = 0, midMax = 0, midTimer = 0.0, midAge = 0.0, midHit = 0.0, midVolley = 0
+var mx = 360.0, my = 120.0
+// The finale: fireworks over the last arena while the ship flies off.
+var fireworks = [], fireworkTimer = 0.0
+var FIREWORK_COLORS = [0x65DEED, 0xF7BC61, 0xF57567, 0x9BF06A, 0xEDF7EF]
+// Surface units, fixed to the terrain: x is a world position (map pixels),
+// y a screen height. Kind 0 floor turret, 1 ceiling turret, 2 tank.
+var ground = [], groundNext = 0
+var turretArt = nil, turretTopArt = nil, tankArt = nil
+// Where each sector has them: map column and kind, in column order. None in
+// the narrow pass, where WARDEN fights or near the boss arena. Most tanks start
+// a few columns to the right of a step, so they reach it while on screen.
+var GROUND_PLAN = [
+    [22,0, 30,1, 40,1, 53,2, 64,0, 80,1, 158,0, 164,1, 167,2, 176,1, 185,0, 193,2, 210,0],
+    [16,0, 22,1, 29,2, 48,1, 55,0, 70,2, 78,1, 116,0, 171,2, 178,0, 186,1, 198,0, 206,1],
+    [12,0, 22,1, 30,0, 40,1, 48,2, 66,1, 76,0, 84,1, 120,0, 176,0, 183,2, 193,1, 202,0, 210,1],
+    [10,0, 24,1, 28,2, 38,1, 50,0, 56,1, 66,2, 76,1, 104,0, 160,0, 165,2, 178,1, 186,2, 192,0, 196,1]
+]
+// The muzzle of a turret, from the pivot of its barrel, for each of its five
+// frames (left, up-left, up, up-right, right); a ceiling turret flips y.
+var TIP_X = [-10, -7, 0, 7, 10]
+var TIP_Y = [0, -7, -10, -7, 0]
+var room = nil
+var state = MODE.TITLE
+var stage = 1
+var score = 0, best = 0, lives = 3, weapon = 1, kills = 0
+var hull = HULL_MAX
+var px = 64.0, py = 120.0
+var invulnerable = 0.0, fireWait = 0.0, energy = 100.0
+var respawn = 0.0, onWall = false
+var shake = 0.0, shakePower = 0, shakeX = 0
+var bossDying = 0.0, boomTimer = 0.0
+var shotSound = 0.0
+var scroll = 0.0, elapsed = 0.0, screenTime = 0.0
+var waveTimer = 1.3, wave = 0
+var bossLive = false, bossHP = 0, bossMax = 0
+var bx = 365.0, by = 120.0, bossTimer = 0.0, bossAge = 0.0
+var flash = 0.0, hurtFlash = 0.0, bossHit = 0.0
+var paused = false, autoPilot = false, quit = false
+var musicPath = ""
+var starsX[28], starsY[28], starsSpeed[28]
+var sectorNames = ["ORBITAL APPROACH", "THE IRON FOUNDRY", "CRYSTAL RIFT", "REACTOR CORE"]
+var bossNames = ["NEMESIS", "CRUCIBLE", "BOREALIS", "HELIOS"]
+// The alarm before each boss, and CRUCIBLE's ram (0 still, 1 lining up,
+// 2 ramming, 3 backing off) and the volley it fires next.
+var warning = 0.0, warned = false, sirenTimer = 0.0
+var ramState = 0, ramTimer = 0.0, bossVolley = 0
+// W, A, R, N, I, G in 5 x 7 blocks, as the title logo.
+var WARN_GLYPHS = [
+    [17,17,17,21,21,27,17],
+    [14,17,17,31,17,17,17],
+    [30,17,17,30,20,18,17],
+    [17,25,21,19,17,17,17],
+    [14,4,4,4,4,4,14],
+    [14,17,16,23,17,17,15]
+]
+var WARN_WORD = [0, 1, 2, 3, 4, 3, 5]
+// The narrow pass in the middle of each sector, in map columns.
+var passFrom = [116, 126, 126, 114]
+var passTo = [152, 161, 170, 155]
+var passNotice = 0.0, passSeen = false
+// Order of the formations: the new ones are mixed in with the old.
+var orderNear = [0, 5, 1, 2, 6, 3, 7, 4]
+var orderFar = [0, 6, 1, 2, 7, 3, 8, 4, 5]
+
+// 0..4 original fleet; 5 Wasp, 6 Prism, 7 Leech, 8 Aegis.
+// Only the current sector's five templates and single boss stay resident.
+func LoadSectorArt(number)
+    fleet = []
+    bossArt = nil
+    GC.collect()
+    fleet = [nil,nil,nil,nil,nil,nil,nil,nil,nil]
+    fleet[0] = LoadArt("Sprites/Fighter.spr")
+    if (number <= 2) then
+        fleet[1] = LoadArt("Sprites/Gunship.spr")
+        fleet[2] = LoadArt("Sprites/Drone.spr")
+        fleet[3] = LoadArt("Sprites/Mine.spr")
+        fleet[4] = LoadArt("Sprites/Asteroid.spr")
+        if (number == 1) then bossArt = LoadArt("Sprites/Boss.spr")
+        else bossArt = LoadArt("Sprites/Crucible.spr") end
+    else
+        fleet[5] = LoadArt("Sprites/Wasp.spr")
+        fleet[6] = LoadArt("Sprites/Prism.spr")
+        fleet[7] = LoadArt("Sprites/Leech.spr")
+        fleet[8] = LoadArt("Sprites/Aegis.spr")
+        if (number == 3) then bossArt = LoadArt("Sprites/Borealis.spr")
+        else bossArt = LoadArt("Sprites/Helios.spr") end
+    end
+end
+
+func Limit(n, lo, hi)
+    if (n < lo) then return lo end
+    if (n > hi) then return hi end
+    return n
+end
+
+func str(value)
+    return value.toString()
+end
+
+func Near(x1,y1,x2,y2,hw,hh)
+    return abs(x1-x2) < hw and abs(y1-y2) < hh
+end
+
+// --- Terrain -----------------------------------------------------------------
+// x, y are screen coordinates; the map scrolls under them.
+func WallAt(x,y)
+    var col = int((x+scroll)/16)
+    var row = int(y/16)
+    if (col < 0 or col >= MAP_COLS or row < 0 or row >= 15) then return true end
+    // 255 is the VM's empty cell: the map leaves space empty, so anything
+    // else is armour plating.
+    return room.grids[0].get(col,row) != 255
+end
+
+// Like WallAt, but past either end of the map there is no rock: enemies and
+// bullets waiting off-screen to the right are not inside anything.
+func RockAt(x,y)
+    var col = int((x+scroll)/16)
+    if (col < 0 or col >= MAP_COLS) then return false end
+    return WallAt(x,y)
+end
+
+// The open gap at screen column x, in pixels. Row 7 (y = 120) is open in
+// every column of every sector, so the gap is searched from there.
+func GapTop(x)
+    for (var row=6; row>=0; row--)
+        if (WallAt(x,row*16+8)) then return row*16+16 end
+    end
+    return 0
+end
+
+func GapBottom(x)
+    for (var row=8; row<15; row++)
+        if (WallAt(x,row*16+8)) then return row*16 end
+    end
+    return 240
+end
+
+// True while the narrow pass of the sector is coming in on the right.
+func InPass()
+    var col = int((scroll+WIDTH)/16)
+    return col >= passFrom[stage-1]-2 and col <= passTo[stage-1]
+end
+
+// The ship's small collision core, 8 x 6 pixels.
+func PlayerInRock(x,y)
+    return WallAt(x-4,y-3) or WallAt(x+4,y-3) or WallAt(x-4,y+3) or WallAt(x+4,y+3)
+end
+
+// The nearest height at column x where the core is clear of the walls.
+func FreeY(x,y)
+    for (var d=0; d<=150; d+=2)
+        if (y-d >= 42 and not PlayerInRock(x,y-d)) then return Limit(y-d-2,42,196) end
+        if (y+d <= 196 and not PlayerInRock(x,y+d)) then return Limit(y+d+2,42,196) end
+    end
+    return 120.0
+end
+
+func PlayTrack(path, looped)
+    if (not audioReady) then return end
+    Sound.stopMusic()
+    Sound.unloadMusic()
+    musicPath = path
+    if (Sound.loadMusic(path)) then
+        Sound.playMusic(looped)
+    else
+        println("MUSIC LOAD FAILED: ",path)
+    end
+end
+
+func Sfx(kind)
+    if (not audioReady) then return end
+    switch (kind)
+        case 0: Sound.tone(0, 1350, 65, Sound.PULSE, 28, 30)
+        case 1: Sound.noise(105, 13, Sound.NOISE_WHITE, 95, 30)
+        case 2: Sound.tone(2, 1244, 100, Sound.TRIANGLE, 160, 35)
+        case 3:
+            Sound.noise(140, 24, Sound.NOISE_WHITE, 280, 40)
+            Sound.tone(1, 90, 100, Sound.SAW, 260, 40)
+        case 4: Sound.tone(1, 180, 90, Sound.TRIANGLE, 300, 40)
+        // 5: enemy fire (throttled), 6: a shot that hits armour.
+        case 5: Sound.tone(2, 560, 34, Sound.SQUARE, 45, 20)
+        case 6: Sound.noise(55, 3, Sound.NOISE_SHORT, 22, 20)
+        // 7: one whoop of the boss alarm, 8: CRUCIBLE charging its ram.
+        case 7:
+            Sound.tone(1, 330, 70, Sound.SAW, 620, 50)
+            Sound.slideFreq(1, 700, 560)
+        case 8:
+            Sound.tone(1, 110, 80, Sound.SAW, 760, 50)
+            Sound.slideFreq(1, 480, 720)
+        // 9: the chain multiplier goes up, 10: a missile leaves its launcher.
+        case 9:
+            Sound.tone(2, 880, 70, Sound.TRIANGLE, 150, 36)
+            Sound.slideFreq(2, 1760, 130)
+        case 10: Sound.noise(40, 6, Sound.NOISE_DARK, 120, 25)
+    end
+end
+
+// A short horizontal jolt of everything in the playfield (the HUD stays still).
+func Shake(seconds, power)
+    if (seconds > shake) then shake = seconds end
+    if (power > shakePower) then shakePower = power end
+end
+
+func LoadArt(path)
+    var s = Sprite.load(path)
+    s.frameRate = 0
+    s.bodyType = Sprite.VISUAL
+    return s
+end
+
+// The record lives in a one-line file next to the game (the flash on a board).
+func LoadBest()
+    if (not File.exists(BEST_PATH)) then return end
+    try
+        var f = File.open(BEST_PATH, "r")
+        var line = f.readLine()
+        f.close()
+        if (line != nil) then
+            line = line.strip()
+            savedBest = line.toInt()
+            if (savedBest > best) then best = savedBest end
+        end
+    catch (var e)
+        println("Could not read the record: ", e.name)
+    end
+end
+
+// Written only when the record has gone up, at the end of a run and on exit.
+func SaveBest()
+    if (best <= savedBest) then return end
+    try
+        var f = File.open(BEST_PATH, "w")
+        f.writeLine(best.toString())
+        f.close()
+        savedBest = best
+    catch (var e)
+        println("Could not save the record: ", e.name)
+    end
+end
+
+func Initialize()
+    Display.viewWidth = WIDTH
+    Display.viewHeight = HEIGHT
+    Display.open(WIDTH, HEIGHT)
+    Display.autoClear = false
+    Display.showBG = false
+    Display.mode(2)
+    draw.font(0)
+    SetupHardware()
+    playerArt = LoadArt("Sprites/Player.spr")
+    boltArt = LoadArt("Sprites/Bolt.spr")
+    orbArt = LoadArt("Sprites/Orb.spr")
+    explosionArt = LoadArt("Sprites/Explosion.spr")
+    powerArt = LoadArt("Sprites/Power.spr")
+    repairArt = LoadArt("Sprites/Repair.spr")
+    missileArt = LoadArt("Sprites/Missile.spr")
+    podArt = LoadArt("Sprites/MissilePod.spr")
+    wardenArt = LoadArt("Sprites/Warden.spr")
+    turretArt = LoadArt("Sprites/Turret.spr")
+    turretTopArt = LoadArt("Sprites/TurretTop.spr")
+    tankArt = LoadArt("Sprites/Tank.spr")
+    LoadBest()
+    LoadSectorArt(1)
+    for (var i=0; i<ENEMY_CAP; i++) enemies.append(Body()) end
+    for (var i=0; i<SHOT_CAP; i++) shots.append(Body()) end
+    for (var i=0; i<ORB_CAP; i++) orbs.append(Body()) end
+    for (var i=0; i<FX_CAP; i++) sparks.append(Body()) end
+    for (var i=0; i<PICKUP_CAP; i++) pickups.append(Body()) end
+    for (var i=0; i<MISSILE_CAP; i++) rockets.append(Body()) end
+    for (var i=0; i<6; i++) fireworks.append(Body()) end
+    for (var i=0; i<GROUND_CAP; i++) ground.append(Body()) end
+    for (var i=0; i<28; i++)
+        starsX[i] = (i*73+19)%320
+        starsY[i] = 33+(i*41)%171
+        // Three layers: far dots, near dots and streaks right in front.
+        starsSpeed[i] = 30
+        if (i%3 == 1) then starsSpeed[i] = 70 end
+        if (i%3 == 2) then starsSpeed[i] = 140 end
+    end
+    room = OrbitLoad(nil)
+    autoPilot = hardwareDemo
+    PlayTrack("Music/Launch.jmu", true)
+    println("COREWAKE READY | 320x240 | assets loaded | memory=",memUse()," free=",memFree())
+end
+
+func ClearPool(pool)
+    foreach (var e in pool) e.live = false end
+end
+
+func ClearObjects()
+    ClearPool(enemies)
+    ClearPool(shots)
+    ClearPool(orbs)
+    ClearPool(sparks)
+    ClearPool(pickups)
+    ClearPool(rockets)
+    ClearPool(ground)
+end
+
+func BeginStage(number)
+    ClearObjects()
+    stage = number
+    // Release the old scene before loading the next tileset/map.
+    room = nil
+    GC.collect()
+    if (stage == 1) then
+        room = OrbitLoad(nil)
+        PlayTrack(ORBIT_MUSIC, true)
+    elsif (stage == 2) then
+        room = FoundryLoad(nil)
+        PlayTrack(FOUNDRY_MUSIC, true)
+    elsif (stage == 3) then
+        room = RiftLoad(nil)
+        PlayTrack(RIFT_MUSIC, true)
+    else
+        room = CoreLoad(nil)
+        PlayTrack(CORE_MUSIC, true)
+    end
+    LoadSectorArt(stage)
+    scroll = 0.0
+    elapsed = 0.0
+    screenTime = 0.0
+    waveTimer = 1.4
+    wave = 0
+    passNotice = 0.0
+    passSeen = false
+    warning = 0.0
+    warned = false
+    midLive = false
+    midDone = false
+    midLeaving = false
+    midHit = 0.0
+    chainKills = 0
+    chainTimer = 0.0
+    multiplier = 1
+    missileWait = 0.0
+    groundNext = 0
+    px = 64.0
+    py = 120.0
+    fireWait = 0.0
+    invulnerable = 2.0
+    respawn = 0.0
+    hull = HULL_MAX
+    shake = 0.0
+    shakePower = 0
+    bossLive = false
+    bossDying = 0.0
+    bossAge = 0.0
+    bossHP = 0
+    flash = 0.0
+    paused = false
+    state = MODE.PLAY
+    println("STAGE ",stage," started | memory=",memUse())
+end
+
+func NewRun()
+    score = 0
+    lives = 3
+    weapon = 1
+    missiles = 0
+    kills = 0
+    energy = 100.0
+    runBest = best
+    BeginStage(1)
+end
+
+func Burst(x,y)
+    foreach (var e in sparks)
+        if (not e.live) then
+            e.live = true
+            e.x = x
+            e.y = y
+            e.age = 0.0
+            return
+        end
+    end
+end
+
+func Drop(x,y,kind)
+    foreach (var e in pickups)
+        if (not e.live) then
+            e.live = true
+            e.x = x
+            e.y = Limit(y,64,181)
+            e.home = e.y
+            e.age = 0.0
+            e.kind = kind
+            return
+        end
+    end
+end
+
+// A kill at screen position x, y worth points (before the multiplier).
+func Kill(x,y,points)
+    Burst(x,y)
+    // Each kill that comes before the chain runs out adds to it: x2 from the
+    // 4th kill, x3 from the 8th, up to x5.
+    if (chainTimer > 0) then chainKills++ else chainKills = 1 end
+    chainTimer = CHAIN_TIME
+    var before = multiplier
+    multiplier = Limit(1+int(chainKills/4),1,5)
+    if (multiplier > before) then Sfx(9) end
+    score += points*multiplier
+    if (score > best) then best = score end
+    kills++
+    energy = Limit(energy+2,0,100)
+    // Capsules: the weapon and the launchers only while they are not at their
+    // best, and a repair every 40 kills.
+    if (kills%7 == 0 and weapon < 3) then Drop(x,y,0)
+    elsif (kills%11 == 0 and missiles < 2) then Drop(x,y,2) end
+    if (kills%40 == 0) then Drop(x,y,1) end
+    Sfx(1)
+end
+
+func Defeat(e)
+    e.live = false
+    Kill(e.x,e.y,100+e.kind*25)
+end
+
+// A turret is worth 150, a tank 250.
+func DefeatGround(g)
+    g.live = false
+    var points = 150
+    if (g.kind == 2) then points = 250 end
+    Kill(g.x-scroll,g.y,points)
+end
+
+func BreakChain()
+    chainKills = 0
+    chainTimer = 0.0
+    multiplier = 1
+end
+
+// Each ship takes HULL_MAX hits; the last one destroys it. The next ship
+// appears where the last one was, out of the walls, after a short pause.
+func DamagePlayer()
+    if (invulnerable > 0 or state != MODE.PLAY) then return end
+    hull--
+    hurtFlash = 0.18
+    BreakChain()
+    if (hull > 0) then
+        Sfx(4)
+        Shake(0.2,2)
+        invulnerable = 1.0
+        return
+    end
+    lives--
+    Burst(px,py)
+    Burst(px-12,py-8)
+    Burst(px+10,py+7)
+    Sfx(3)
+    Shake(0.45,3)
+    hull = HULL_MAX
+    respawn = 0.7
+    invulnerable = 3.0
+    weapon = Limit(weapon-1,1,3)
+    missiles = Limit(missiles-1,0,2)
+    ClearPool(orbs)
+    py = FreeY(px,py)
+    if (lives <= 0) then
+        state = MODE.LOST
+        screenTime = 0.0
+        if (audioReady) then Sound.stopMusic() end
+        SaveBest()
+        println("GAME OVER | score=",score)
+    end
+end
+
+func Pulse()
+    if (energy < 100 or state != MODE.PLAY) then return end
+    energy = 0.0
+    flash = 0.32
+    invulnerable = Limit(invulnerable,0.8,3.0)
+    ClearPool(orbs)
+    foreach (var e in enemies)
+        if (e.live) then
+            e.hp -= 3
+            e.hit = 0.1
+            if (e.hp <= 0) then Defeat(e) end
+        end
+    end
+    foreach (var g in ground)
+        if (g.live and g.x-scroll < 330) then
+            g.hp -= 3
+            g.hit = 0.1
+            if (g.hp <= 0) then DefeatGround(g) end
+        end
+    end
+    if (bossLive) then bossHP -= 8 end
+    if (midLive and not midLeaving) then midHP -= 10 end
+    Sfx(3)
+end
+
+func NewShot(x,y,dy)
+    foreach (var b in shots)
+        if (not b.live) then
+            b.live = true
+            b.x = x
+            b.y = y
+            b.vy = dy
+            return
+        end
+    end
+end
+
+func LaunchMissile(x,y,vy)
+    foreach (var m in rockets)
+        if (not m.live) then
+            m.live = true
+            m.x = x
+            m.y = y
+            m.vx = 70.0
+            m.vy = vy
+            m.age = 0.0
+            return true
+        end
+    end
+    return false
+end
+
+func Fire()
+    NewShot(px+18,py,0)
+    if (weapon >= 2) then NewShot(px+10,py-6,-17) end
+    if (weapon >= 3) then NewShot(px+10,py+6,17) end
+    fireWait = 0.16
+    Sfx(0)
+    // The launchers fire with the gun, at their own slower pace: one goes
+    // out above the ship and, with two, another below.
+    if (missiles > 0 and missileWait <= 0) then
+        var out = LaunchMissile(px+2,py-7,-60)
+        if (missiles >= 2) then
+            if (LaunchMissile(px+2,py+7,60)) then out = true end
+        end
+        if (out) then Sfx(10) end
+        missileWait = 0.9
+    end
+end
+
+func EnemyBullet(x,y,vx,vy)
+    if (shotSound <= 0) then
+        Sfx(5)
+        shotSound = 0.12
+    end
+    foreach (var b in orbs)
+        if (not b.live) then
+            b.live = true
+            b.x = x
+            b.y = y
+            b.vx = vx
+            b.vy = vy
+            return
+        end
+    end
+end
+
+func AimAtPlayer(x,y,speed)
+    var dx = px-x
+    var dy = py-y
+    var length = Math.sqrt(dx*dx+dy*dy)
+    if (length < 1) then length = 1 end
+    EnemyBullet(x,y,dx/length*speed,dy/length*speed)
+end
+
+func SpawnEnemy(kind,x,y)
+    foreach (var e in enemies)
+        if (not e.live) then
+            e.live = true
+            e.kind = kind
+            e.x = x
+            e.y = y
+            e.home = y
+            e.age = 0.0
+            e.timer = 0.5
+            e.hit = 0.0
+            // vx: the age at which a wasp reached its stop (0 = not yet);
+            // vy: how far its lane shifts the weave.
+            e.vx = 0.0
+            e.vy = y*0.05
+            e.hp = 2
+            if (kind == 1) then e.hp = 5 end
+            if (kind == 2) then e.hp = 3 end
+            if (kind == 4) then e.hp = 4 end
+            if (kind == 5) then e.hp = 2 end
+            if (kind == 6) then e.hp = 4 end
+            if (kind == 7) then e.hp = 3 end
+            if (kind == 8) then e.hp = 6 end
+            // The lower Aegis of a pair fires a little later than the upper one.
+            if (kind == 8 and y > 120) then e.timer = 1.2 end
+            return
+        end
+    end
+end
+
+// Inside the narrow pass the ships come in single file along the middle,
+// where every sector leaves room (y = 120).
+func SpawnPassWave()
+    var pattern = wave%3
+    if (stage <= 2) then
+        if (pattern == 1) then
+            SpawnEnemy(1,346,120)
+        else
+            SpawnEnemy(0,340,120)
+            SpawnEnemy(0,372,120)
+            SpawnEnemy(0,404,120)
+        end
+    else
+        if (pattern == 0) then
+            SpawnEnemy(5,340,120)
+            SpawnEnemy(5,410,120)
+        elsif (pattern == 1) then
+            SpawnEnemy(0,340,120)
+            SpawnEnemy(0,372,120)
+            SpawnEnemy(0,404,120)
+        else
+            SpawnEnemy(7,346,120)
+        end
+    end
+    wave++
+end
+
+func SpawnFormationNear(row)
+    var kind = orderNear[wave%8]
+    if (kind == 0) then
+        SpawnEnemy(0,338,row)
+        SpawnEnemy(0,375,row+12)
+        SpawnEnemy(0,412,row+24)
+    elsif (kind == 1) then
+        SpawnEnemy(1,346,row)
+        SpawnEnemy(0,395,180-row/2)
+    elsif (kind == 2) then
+        SpawnEnemy(2,342,94)
+        SpawnEnemy(2,390,159)
+    elsif (kind == 3) then
+        SpawnEnemy(3,344,78)
+        SpawnEnemy(3,381,164)
+    elsif (kind == 4) then
+        SpawnEnemy(4,352,row)
+        SpawnEnemy(0,415,110)
+    elsif (kind == 5) then
+        // Arrowhead of five fighters.
+        SpawnEnemy(0,340,120)
+        SpawnEnemy(0,366,100)
+        SpawnEnemy(0,366,140)
+        SpawnEnemy(0,392,80)
+        SpawnEnemy(0,392,160)
+    elsif (kind == 6) then
+        // Pincer: two pairs close to the ceiling and the floor.
+        SpawnEnemy(0,340,80)
+        SpawnEnemy(0,374,80)
+        SpawnEnemy(0,340,160)
+        SpawnEnemy(0,374,160)
+    else
+        // A gunship behind two drones.
+        SpawnEnemy(2,342,88)
+        SpawnEnemy(2,342,152)
+        SpawnEnemy(1,400,120)
+    end
+end
+
+func SpawnFormationFar(row)
+    // Hand-authored formations alternate threats and leave an escape lane.
+    var pattern = orderFar[wave%9]
+    if (pattern == 0) then
+        SpawnEnemy(5,340,88)
+        SpawnEnemy(5,405,157)
+        if (stage == 4) then SpawnEnemy(8,460,120) end
+    elsif (pattern == 1) then
+        SpawnEnemy(6,346,88)
+        SpawnEnemy(6,424,162)
+    elsif (pattern == 2) then
+        SpawnEnemy(7,340,row)
+        SpawnEnemy(0,400,120)
+        if (stage == 4) then SpawnEnemy(7,459,164) end
+    elsif (pattern == 3) then
+        SpawnEnemy(8,346,120)
+        SpawnEnemy(5,418,82)
+    elsif (pattern == 4) then
+        SpawnEnemy(6,352,154)
+        SpawnEnemy(7,424,86)
+    elsif (pattern == 5) then
+        SpawnEnemy(5,338,88)
+        SpawnEnemy(8,425,159)
+        SpawnEnemy(0,476,120)
+    elsif (pattern == 6) then
+        // Wasp swarm: three dives at three heights.
+        SpawnEnemy(5,340,80)
+        SpawnEnemy(5,372,120)
+        SpawnEnemy(5,404,160)
+    elsif (pattern == 7) then
+        // A prism with two leeches on its flanks.
+        SpawnEnemy(6,350,120)
+        SpawnEnemy(7,412,80)
+        SpawnEnemy(7,412,160)
+    else
+        // Two Aegis turrets: their cannons leave the middle lane free.
+        SpawnEnemy(8,346,86)
+        SpawnEnemy(8,346,154)
+        if (stage == 4) then SpawnEnemy(0,420,120) end
+    end
+end
+
+func SpawnWave()
+    var row = 72+(wave%3)*45
+    if (stage >= 3) then SpawnFormationFar(row) else SpawnFormationNear(row) end
+    // The second half of the sector brings one more ship with each wave.
+    if (scroll > SCROLL_END*0.5) then
+        if (stage <= 2) then SpawnEnemy(0,470,240-row) else SpawnEnemy(5,470,240-row) end
+    end
+    wave++
+end
+
+func StartBoss()
+    bossLive = true
+    bx = 365.0
+    by = 120.0
+    bossAge = 0.0
+    bossTimer = 2.0
+    bossMax = 110+stage*45
+    bossHP = bossMax
+    warning = 0.0
+    ramState = 0
+    ramTimer = 3.0
+    bossVolley = 0
+    ClearPool(enemies)
+    ClearPool(orbs)
+    if (stage == 2) then PlayTrack("Music/Crucible.jmu",true)
+    elsif (stage == 3) then PlayTrack("Music/Borealis.jmu",true)
+    elsif (stage == 4) then PlayTrack("Music/Helios.jmu",true)
+    else PlayTrack("Music/Nemesis.jmu",true) end
+    println("BOSS ",stage," active")
+end
+
+func FinishBoss()
+    bossLive = false
+    score += 2500*stage
+    if (score > best) then best = score end
+    ClearPool(orbs)
+    ClearPool(shots)
+    Burst(bx,by)
+    Burst(bx-22,by-18)
+    Burst(bx+21,by+18)
+    flash = 0.45
+    Sfx(3)
+    Shake(0.5,3)
+    state = MODE.CLEAR
+    screenTime = 0.0
+    PlayTrack("Music/Clear.jmu",false)
+    println("BOSS ",stage," defeated | score=",score)
+end
+
+// CRUCIBLE, the Foundry boss: molten blobs from its spout and a pincer from
+// its two press hammers, in turn. Once half broken it also rams across the
+// screen: it glows and lines up with the ship first, so there is time to
+// get out of the way.
+func UpdateCrucible(dt)
+    var angry = bossHP < bossMax/2
+    if (ramState == 0) then
+        bx = Limit(bx-dt*40,262,365)
+        by = 120+Math.sin(bossAge*0.7)*40
+        if (angry and bx <= 270) then
+            ramTimer -= dt
+            if (ramTimer <= 0) then
+                ramState = 1
+                ramTimer = 0.8
+                Sfx(8)
+            end
+        end
+        if (bossTimer <= 0 and bx <= 275) then
+            if (bossVolley%2 == 0) then
+                // Molten blobs from the spout: one at the ship, two beside it.
+                AimAtPlayer(bx-38,by,84)
+                EnemyBullet(bx-38,by,-82,-27)
+                EnemyBullet(bx-38,by,-82,27)
+            else
+                // The hammers close like a press: their shots cross ahead.
+                EnemyBullet(bx-30,by-26,-96,30)
+                EnemyBullet(bx-12,by-26,-96,30)
+                EnemyBullet(bx-30,by+26,-96,-30)
+                EnemyBullet(bx-12,by+26,-96,-30)
+            end
+            bossVolley++
+            bossTimer = 1.0
+            if (angry) then bossTimer = 0.8 end
+        end
+    elsif (ramState == 1) then
+        ramTimer -= dt
+        by = Limit(by+Limit(py-by,-70*dt,70*dt),60,180)
+        if (ramTimer <= 0) then
+            ramState = 2
+            Shake(0.4,2)
+        end
+    elsif (ramState == 2) then
+        bx -= 290*dt
+        if (bx <= 90) then ramState = 3 end
+    else
+        bx += 110*dt
+        if (bx >= 262) then
+            bx = 262.0
+            ramState = 0
+            ramTimer = 4.5
+            bossTimer = 0.6
+        end
+    end
+end
+
+func UpdateBoss(dt)
+    bossAge += dt
+    bossTimer -= dt
+    bossHit = Limit(bossHit-dt,0,1)
+    if (stage == 2) then
+        UpdateCrucible(dt)
+    else
+        bx = Limit(bx-dt*40,264,365)
+        by = 120+Math.sin(bossAge*1.0)*48
+        if (stage == 3) then by = 120+Math.sin(bossAge*0.8)*45 end
+        if (stage == 4) then
+            by = 120+Math.sin(bossAge*0.65)*38
+            if (bossAge > 3) then bx = 258+Math.sin(bossAge*0.9)*13 end
+        end
+        if (bossTimer <= 0 and bx <= 275) then
+            if (stage == 1) then
+                AimAtPlayer(bx-34,by,78+stage*8)
+                EnemyBullet(bx-26,by-21,-83,-24)
+                EnemyBullet(bx-26,by+21,-83,24)
+                if (bossHP < bossMax/2) then
+                    EnemyBullet(bx-28,by-15,-108,0)
+                    EnemyBullet(bx-28,by+15,-108,0)
+                end
+                bossTimer = 1.05
+                if (bossHP < bossMax/2) then bossTimer = 0.74 end
+            elsif (stage == 3) then
+                // Three crystal lances, alternating with an aimed fan in phase two.
+                EnemyBullet(bx-29,by-22,-94,-18)
+                EnemyBullet(bx-33,by,-108,0)
+                EnemyBullet(bx-29,by+22,-94,18)
+                if (bossHP < bossMax/2) then
+                    AimAtPlayer(bx-30,by-12,82)
+                    AimAtPlayer(bx-30,by+12,82)
+                end
+                bossTimer = 1.15
+                if (bossHP < bossMax/2) then bossTimer = 0.9 end
+            else
+                // Opposed guns draw a crossing pattern; the reactor adds a slow aim.
+                EnemyBullet(bx-29,by-24,-105,32)
+                EnemyBullet(bx-29,by+24,-105,-32)
+                AimAtPlayer(bx-33,by,76)
+                if (bossHP < bossMax/2) then
+                    EnemyBullet(bx-30,by-24,-100,-26)
+                    EnemyBullet(bx-30,by+24,-100,26)
+                end
+                bossTimer = 1.0
+                if (bossHP < bossMax/2) then bossTimer = 0.8 end
+            end
+        end
+    end
+    if (Near(px,py,bx,by,42,29)) then DamagePlayer() end
+    if (bossHP <= 0) then
+        // The boss breaks up for a moment before the sector is clear.
+        bossHP = 0
+        bossDying = 1.6
+        boomTimer = 0.0
+        ClearPool(orbs)
+        Shake(1.6,2)
+        Sfx(3)
+    end
+end
+
+func UpdateBossDeath(dt)
+    bossDying -= dt
+    boomTimer -= dt
+    bossHit = Limit(bossHit-dt,0,1)
+    by += 14*dt
+    if (boomTimer <= 0) then
+        Burst(bx+Math.sin(bossDying*31)*26,by+Math.cos(bossDying*23)*20)
+        Sfx(1)
+        boomTimer = 0.14
+    end
+    if (bossDying <= 0) then
+        bossDying = 0.0
+        FinishBoss()
+    end
+end
+
+// WARDEN, the mid-sector boss. The ground stops while it fights; if it is not
+// destroyed within MID_TIME seconds it pulls out and the sector goes on.
+func StartMid()
+    midLive = true
+    midDone = true
+    midLeaving = false
+    midCalled = false
+    mx = 372.0
+    my = 120.0
+    midAge = 0.0
+    midTimer = 2.2
+    midHit = 0.0
+    midVolley = 0
+    midMax = 60+stage*20
+    midHP = midMax
+    Sfx(8)
+    println("WARDEN ",stage," active")
+end
+
+func FinishMid()
+    midLive = false
+    score += 1000*stage
+    if (score > best) then best = score end
+    ClearPool(orbs)
+    Burst(mx,my)
+    Burst(mx-18,my-14)
+    Burst(mx+16,my+13)
+    Drop(mx,my-22,0)
+    Drop(mx,my+22,2)
+    Sfx(3)
+    Shake(0.4,3)
+    println("WARDEN ",stage," destroyed | score=",score)
+end
+
+func UpdateMid(dt)
+    midAge += dt
+    midTimer -= dt
+    midHit = Limit(midHit-dt,0,1)
+    if (midLeaving) then
+        mx += 95*dt
+        if (mx > 384) then midLive = false end
+        return
+    end
+    mx = Limit(mx-45*dt,250,372)
+    my = 120+Math.sin(midAge*0.9)*34+Math.sin(midAge*2.3)*6
+    var angry = midHP < midMax/2
+    if (angry and not midCalled) then
+        // Half broken, it calls two fighters in.
+        midCalled = true
+        SpawnEnemy(0,345,72)
+        SpawnEnemy(0,345,168)
+    end
+    if (midTimer <= 0 and mx <= 262) then
+        var volley = midVolley%3
+        if (volley == 2 and angry) then
+            // A ring of eight shots out of the eye.
+            for (var k=0; k<8; k++)
+                var a = k*0.7854+0.3927
+                EnemyBullet(mx-4,my,Math.cos(a)*72,Math.sin(a)*72)
+            end
+        elsif (volley == 1) then
+            // The eye: one shot at the ship and two beside it.
+            AimAtPlayer(mx-8,my,82)
+            EnemyBullet(mx-8,my,-80,-24)
+            EnemyBullet(mx-8,my,-80,24)
+        else
+            // The two cannons, straight ahead; deeper in, they also angle in.
+            EnemyBullet(mx-33,my-13,-112,0)
+            EnemyBullet(mx-33,my+13,-112,0)
+            if (stage >= 3) then
+                EnemyBullet(mx-33,my-13,-104,18)
+                EnemyBullet(mx-33,my+13,-104,-18)
+            end
+        end
+        midVolley++
+        midTimer = 1.05-stage*0.05
+        if (angry) then midTimer -= 0.2 end
+    end
+    if (midAge > MID_TIME) then midLeaving = true end
+    if (Near(px,py,mx,my,28,19)) then DamagePlayer() end
+    if (midHP <= 0) then FinishMid() end
+end
+
+// --- Surface units: turrets and tanks -----------------------------------------
+func SpawnGround(col,kind)
+    foreach (var g in ground)
+        if (not g.live) then
+            g.live = true
+            g.kind = kind
+            g.x = col*16+8.0
+            var sx = g.x-scroll
+            if (kind == 1) then g.y = GapTop(sx)+9.0
+            elsif (kind == 2) then g.y = GapBottom(sx)-8.0
+            else g.y = GapBottom(sx)-9.0 end
+            g.vx = -1.0
+            g.home = 0.0
+            g.timer = 1.0+random(0,10)*0.1
+            g.hp = 3
+            if (kind == 2) then g.hp = 5 end
+            g.hit = 0.0
+            g.age = 0.0
+            return
+        end
+    end
+end
+
+// The frame of a turret's barrel that points nearest to the ship.
+func TurretFrame(g,sx)
+    var dx = px-sx
+    var up = g.y-py
+    if (g.kind == 1) then up = py-g.y end
+    if (up <= 0) then
+        if (dx < 0) then return 0 end
+        return 4
+    end
+    var r = dx/up
+    if (r < -2.414) then return 0 end
+    if (r < -0.414) then return 1 end
+    if (r <= 0.414) then return 2 end
+    if (r <= 2.414) then return 3 end
+    return 4
+end
+
+// Two shots up and toward the ship's side.
+func TankSalvo(g,sx)
+    var side = -1
+    if (px > sx) then side = 1 end
+    EnemyBullet(sx+side*6,g.y-8,side*52,-88)
+    EnemyBullet(sx+side*6,g.y-8,side*88,-58)
+end
+
+// A tank rolls along the floor. At a step up it stops, fires and turns round;
+// at a step down it drops to the lower floor.
+func UpdateTank(g,sx,dt)
+    if (g.home > 0) then
+        g.home -= dt
+        if (g.home <= 0) then g.vx = -g.vx end
+    elsif (GapBottom(sx+g.vx*14) < GapBottom(sx)) then
+        g.home = 0.9
+        if (sx > 16 and sx < 304) then TankSalvo(g,sx) end
+        g.timer = 2.5
+    else
+        g.x += g.vx*28*dt
+    end
+    var floorY = GapBottom(g.x-scroll)-8.0
+    if (g.y < floorY) then g.y = Limit(g.y+150*dt,0,floorY) else g.y = floorY end
+    g.timer -= dt
+    if (g.timer <= 0 and sx > 16 and sx < 304) then
+        TankSalvo(g,sx)
+        g.timer = 2.5
+    end
+end
+
+func UpdateGround(dt)
+    // The units of the plan come in from the right as the ground scrolls.
+    var plan = GROUND_PLAN[stage-1]
+    while (groundNext < len(plan))
+        if (plan[groundNext]*16-scroll >= 336) then break end
+        SpawnGround(plan[groundNext],plan[groundNext+1])
+        groundNext += 2
+    end
+    foreach (var g in ground)
+        if (g.live) then
+            g.age += dt
+            g.hit = Limit(g.hit-dt,0,1)
+            var sx = g.x-scroll
+            if (g.kind == 2) then
+                UpdateTank(g,sx,dt)
+                sx = g.x-scroll
+            else
+                g.home = TurretFrame(g,sx)
+                g.timer -= dt
+                if (g.timer <= 0 and sx > 16 and sx < 304) then
+                    var f = int(g.home)
+                    if (g.kind == 1) then
+                        AimAtPlayer(sx+TIP_X[f],g.y-2-TIP_Y[f],64+stage*6)
+                    else
+                        AimAtPlayer(sx+TIP_X[f],g.y+2+TIP_Y[f],64+stage*6)
+                    end
+                    g.timer = 2.1
+                end
+            end
+            if (sx < -24) then g.live = false end
+            if (g.live and Near(px,py,sx,g.y,15,10)) then DamagePlayer() end
+        end
+    end
+end
+
+func UpdateEnemies(dt)
+    foreach (var e in enemies)
+        if (e.live) then
+            e.age += dt
+            var speed = 51.0
+            if (e.kind == 1) then speed = 33 end
+            if (e.kind == 2) then speed = 43 end
+            if (e.kind == 3 or e.kind == 4) then speed = 37 end
+            if (e.kind == 5) then
+                // Each wasp stops where the others did, so they dive one by one.
+                speed = 58
+                if (e.vx == 0 and e.x <= WASP_STOP_X) then e.vx = e.age end
+                if (e.vx > 0) then
+                    if (e.age-e.vx < 0.4) then speed = 0 else speed = 164 end
+                end
+            end
+            if (e.kind == 6) then speed = 29 end
+            if (e.kind == 7) then
+                speed = 56
+                if (e.x > px+95) then e.y += Limit(py-e.y,-32*dt,32*dt) end
+            end
+            if (e.kind == 8) then
+                speed = 38
+                // The lower one of a pair stays a little longer.
+                var leave = 4.4
+                if (e.home > 120) then leave = 5.0 end
+                if (e.x < 260 and e.age < leave) then speed = 0 end
+                if (e.age >= leave) then speed = 68 end
+            end
+            e.x -= speed*ENEMY_SPEED*dt
+            // Same weave as before (3, 2.5 and 1.8 turns a second at their speed),
+            // measured by the distance flown and shifted by the lane.
+            var flown = (WEAVE_FROM-e.x)/ENEMY_SPEED
+            if (e.kind == 0) then e.y = e.home+Math.sin(flown/51*3.0+e.vy)*12 end
+            if (e.kind == 2) then e.y = e.home+Math.sin(flown/43*2.5+e.vy)*25 end
+            if (e.kind == 6) then e.y = e.home+Math.sin(flown/29*1.8+e.vy)*12 end
+            // Steer out of the rock toward the open middle of the corridor
+            // (rows 4-10 are open in every sector).
+            if (RockAt(e.x,e.y-10) or RockAt(e.x,e.y+10)) then
+                var push = Limit(120-e.y,-70*dt,70*dt)
+                e.home += push
+                e.y += push
+            end
+            e.hit = Limit(e.hit-dt,0,1)
+            if (e.kind == 1 or e.kind == 2) then
+                e.timer -= dt
+                if (e.timer <= 0 and e.x < 310 and e.x > px+40) then
+                    AimAtPlayer(e.x-12,e.y,68+stage*8)
+                    e.timer = 1.7
+                end
+            end
+            if (e.kind >= 6 and e.x < 315 and e.x > px+40) then
+                e.timer -= dt
+                if (e.timer <= 0) then
+                    if (e.kind == 6) then
+                        EnemyBullet(e.x-12,e.y,-77,-29)
+                        EnemyBullet(e.x-12,e.y,-83,0)
+                        EnemyBullet(e.x-12,e.y,-77,29)
+                        e.timer = 1.8
+                    elsif (e.kind == 7) then
+                        AimAtPlayer(e.x-12,e.y,84)
+                        e.timer = 1.7
+                    else
+                        EnemyBullet(e.x-16,e.y-9,-105,0)
+                        EnemyBullet(e.x-16,e.y+9,-105,0)
+                        e.timer = 1.45
+                    end
+                end
+            end
+            if (e.x < -32) then e.live = false end
+            if (e.live and Near(px,py,e.x,e.y,18,12)) then DamagePlayer() end
+        end
+    end
+end
+
+func UpdateShots(dt)
+    foreach (var b in shots)
+        if (b.live) then
+            b.x += 255*dt
+            b.y += b.vy*dt
+            if (b.x > 332 or b.y < 28 or b.y > 211) then b.live = false
+            elsif (b.x < 320 and RockAt(b.x,b.y)) then b.live = false end
+            foreach (var e in enemies)
+                if (b.live and e.live) then
+                    var radius = 17
+                    if (e.kind == 1 or e.kind == 8) then radius = 21 end
+                    if (Near(b.x,b.y,e.x,e.y,radius,13)) then
+                        b.live = false
+                        e.hp--
+                        e.hit = 0.07
+                        if (e.hp <= 0) then Defeat(e) else Sfx(6) end
+                    end
+                end
+            end
+            foreach (var g in ground)
+                if (b.live and g.live and Near(b.x,b.y,g.x-scroll,g.y,13,9)) then
+                    b.live = false
+                    g.hp--
+                    g.hit = 0.07
+                    if (g.hp <= 0) then DefeatGround(g) else Sfx(6) end
+                end
+            end
+            if (b.live and midLive and not midLeaving and Near(b.x,b.y,mx,my,30,21)) then
+                b.live = false
+                midHP--
+                midHit = 0.08
+                Sfx(6)
+            end
+            if (b.live and bossLive and bossDying <= 0 and Near(b.x,b.y,bx,by,38,27)) then
+                b.live = false
+                bossHP--
+                bossHit = 0.08
+                Sfx(6)
+            end
+        end
+    end
+    foreach (var b in orbs)
+        if (b.live) then
+            b.x += b.vx*dt
+            b.y += b.vy*dt
+            if (b.x < -8 or b.x > 330 or b.y < 28 or b.y > 211) then b.live = false
+            elsif (b.x < 320 and RockAt(b.x,b.y)) then b.live = false end
+            if (b.live and Near(px,py,b.x,b.y,7,6)) then
+                b.live = false
+                DamagePlayer()
+            end
+        end
+    end
+end
+
+// A missile speeds up and turns toward the nearest ship ahead, or toward
+// WARDEN or the boss; with nothing to chase it goes straight on. Each one
+// does two hits of damage.
+func UpdateRockets(dt)
+    foreach (var m in rockets)
+        if (m.live) then
+            m.age += dt
+            var speed = Limit(90+m.age*420,90,240)
+            var tx = 0.0, ty = 0.0, found = false
+            var nearest = 99999.0
+            foreach (var e in enemies)
+                if (e.live and e.x > m.x-10 and e.x < 330) then
+                    var d = abs(e.x-m.x)+abs(e.y-m.y)
+                    if (d < nearest) then
+                        nearest = d
+                        tx = e.x
+                        ty = e.y
+                        found = true
+                    end
+                end
+            end
+            foreach (var g in ground)
+                var gx = g.x-scroll
+                if (g.live and gx > m.x-10 and gx < 330) then
+                    var d = abs(gx-m.x)+abs(g.y-m.y)
+                    if (d < nearest) then
+                        nearest = d
+                        tx = gx
+                        ty = g.y
+                        found = true
+                    end
+                end
+            end
+            if (not found and midLive and not midLeaving) then
+                tx = mx
+                ty = my
+                found = true
+            end
+            if (not found and bossLive and bossDying <= 0) then
+                tx = bx
+                ty = by
+                found = true
+            end
+            var turn = Limit(5*dt,0,1)
+            if (found) then
+                var dx = tx-m.x
+                var dy = ty-m.y
+                var length = Math.sqrt(dx*dx+dy*dy)
+                if (length < 1) then length = 1 end
+                m.vx += (dx/length*speed-m.vx)*turn
+                m.vy += (dy/length*speed-m.vy)*turn
+            else
+                m.vx += (speed-m.vx)*turn
+                m.vy -= m.vy*turn
+            end
+            m.x += m.vx*dt
+            m.y += m.vy*dt
+            if (m.age > 3.0 or m.x > 334 or m.x < -12 or m.y < 20 or m.y > 218) then m.live = false
+            elsif (m.x < 320 and RockAt(m.x,m.y)) then
+                m.live = false
+                Sfx(6)
+            end
+            foreach (var e in enemies)
+                if (m.live and e.live and Near(m.x,m.y,e.x,e.y,16,12)) then
+                    m.live = false
+                    e.hp -= 2
+                    e.hit = 0.07
+                    if (e.hp <= 0) then Defeat(e) else Sfx(6) end
+                end
+            end
+            foreach (var g in ground)
+                if (m.live and g.live and Near(m.x,m.y,g.x-scroll,g.y,14,10)) then
+                    m.live = false
+                    g.hp -= 2
+                    g.hit = 0.07
+                    if (g.hp <= 0) then DefeatGround(g) else Sfx(6) end
+                end
+            end
+            if (m.live and midLive and not midLeaving and Near(m.x,m.y,mx,my,30,21)) then
+                m.live = false
+                midHP -= 2
+                midHit = 0.08
+                Sfx(6)
+            end
+            if (m.live and bossLive and bossDying <= 0 and Near(m.x,m.y,bx,by,38,27)) then
+                m.live = false
+                bossHP -= 2
+                bossHit = 0.08
+                Sfx(6)
+            end
+        end
+    end
+end
+
+func UpdateEffects(dt)
+    foreach (var e in sparks)
+        if (e.live) then
+            e.age += dt
+            e.x -= SCROLL_SPEED*0.4*dt
+            if (e.age >= 0.36) then e.live = false end
+        end
+    end
+    foreach (var e in pickups)
+        if (e.live) then
+            e.age += dt
+            e.x -= SCROLL_SPEED*0.84*dt
+            e.y = e.home+Math.sin(e.age*4)*5
+            if (e.x < -12) then e.live = false end
+            if (state == MODE.PLAY and respawn <= 0 and Near(px,py,e.x,e.y,20,19)) then
+                e.live = false
+                if (e.kind == 0) then
+                    weapon = Limit(weapon+1,1,3)
+                    score += 250
+                elsif (e.kind == 2) then
+                    // Green: a missile launcher, up to two.
+                    if (missiles < 2) then score += 250 else score += 500 end
+                    missiles = Limit(missiles+1,0,2)
+                else
+                    // Repair: the hull back to whole; with it whole, only points.
+                    hull = HULL_MAX
+                    score += 500
+                end
+                if (score > best) then best = score end
+                Sfx(2)
+            end
+        end
+    end
+    flash = Limit(flash-dt,0,1)
+    hurtFlash = Limit(hurtFlash-dt,0,1)
+    shotSound = Limit(shotSound-dt,0,1)
+    shake = Limit(shake-dt,0,5)
+    if (shake <= 0) then shakePower = 0 end
+end
+
+func Pilot(dt)
+    var target = 120+Math.sin(elapsed*0.6)*42
+    if (bossLive) then target = by end
+    if (midLive) then target = my end
+    var closest = 600.0
+    foreach (var e in enemies)
+        if (e.live and e.x > px+30 and e.x < closest) then
+            closest = e.x
+            target = e.y
+        end
+    end
+    foreach (var p in pickups)
+        if (p.live and p.x > px and p.x < px+70) then target = p.y end
+    end
+    foreach (var b in orbs)
+        if (b.live and b.x > px and b.x < px+72 and abs(b.y-py) < 20) then
+            if (py < 120) then target = py+38 else target = py-38 end
+        end
+    end
+    // Out of the way of CRUCIBLE's ram.
+    if (bossLive and stage == 2 and ramState >= 1 and ramState <= 2) then
+        if (by < 120) then target = by+75 else target = by-75 end
+    end
+    // Stay inside the gap, here and a little ahead (the narrow passes).
+    var lo = GapTop(px)
+    var ahead = GapTop(px+48)
+    if (ahead > lo) then lo = ahead end
+    var hi = GapBottom(px)
+    ahead = GapBottom(px+48)
+    if (ahead < hi) then hi = ahead end
+    // A turret or a tank nearby makes the gap smaller.
+    foreach (var g in ground)
+        var gx = g.x-scroll
+        if (g.live and gx > px-26 and gx < px+60) then
+            if (g.kind == 1) then
+                if (g.y+10 > lo) then lo = g.y+10 end
+            elsif (g.y-10 < hi) then
+                hi = g.y-10
+            end
+        end
+    end
+    lo += 14
+    hi -= 14
+    if (lo > hi) then target = (lo+hi)/2 else target = Limit(target,lo,hi) end
+    py += Limit(target-py,-100*dt,100*dt)
+    if (energy >= 100 and (bossLive or midLive or closest < 140)) then Pulse() end
+end
+
+func PlayerInput(dt)
+    if (respawn > 0) then
+        // The next ship is on its way: no control until it shows.
+        respawn = Limit(respawn-dt,0,1)
+        invulnerable = Limit(invulnerable-dt,0,3)
+        energy = Limit(energy+2.5*dt,0,100)
+        return
+    end
+    var wantFire = autoPilot
+    if (autoPilot) then
+        Pilot(dt)
+    else
+        var dx = 0.0, dy = 0.0
+        if (Input.pressed(KEY.UP)) then dy -= 1 end
+        if (Input.pressed(KEY.DOWN)) then dy += 1 end
+        if (Input.pressed(KEY.LEFT)) then dx -= 1 end
+        if (Input.pressed(KEY.RIGHT)) then dx += 1 end
+        wantFire = Input.pressed(KEY.FIRE)
+        if (dx != 0 and dy != 0) then dx *= 0.7071 dy *= 0.7071 end
+        px += dx*110*dt
+        py += dy*110*dt
+        if (Input.justPressed(KEY.PULSE)) then Pulse() end
+    end
+    px = Limit(px,24,220)
+    py = Limit(py,42,196)
+    fireWait -= dt
+    missileWait -= dt
+    invulnerable = Limit(invulnerable-dt,0,3)
+    if (wantFire and fireWait <= 0) then Fire() end
+    energy = Limit(energy+2.5*dt,0,100)
+end
+
+func UpdatePlay(dt)
+    elapsed += dt
+    if (not bossLive and not midLive) then
+        scroll += SCROLL_SPEED*dt
+        if (scroll >= SCROLL_END) then
+            scroll = SCROLL_END+0.0
+            StartBoss()
+        elsif (not midDone and scroll >= midScroll[stage-1]) then
+            scroll = midScroll[stage-1]+0.0
+            StartMid()
+        elsif (scroll >= SCROLL_END-WARNING_TIME*SCROLL_SPEED) then
+            // The last stretch before the arena: no more waves, the alarm.
+            if (not warned) then
+                warned = true
+                warning = WARNING_TIME
+                sirenTimer = 0.0
+                if (audioReady) then Sound.stopMusic() end
+            end
+        else
+            var inPass = InPass()
+            if (inPass and not passSeen) then
+                passSeen = true
+                passNotice = 2.4
+            end
+            // No new waves in the last 2.5 seconds before WARDEN comes in.
+            var calm = not midDone and scroll > midScroll[stage-1]-150
+            if (not calm) then waveTimer -= dt end
+            if (waveTimer <= 0) then
+                if (inPass) then SpawnPassWave() else SpawnWave() end
+                // The gap between waves follows the ground speed, and it
+                // shrinks as the sector goes on: 1.2 times the base gap at
+                // the start, 0.75 at the end. The pass leaves more room.
+                var gap = (2.7-stage*0.2)*37/SCROLL_SPEED
+                gap = gap*(1.2-0.45*scroll/SCROLL_END)
+                if (inPass) then gap = gap*1.3 end
+                waveTimer = gap
+            end
+        end
+    end
+    passNotice = Limit(passNotice-dt,0,3)
+    if (warning > 0) then
+        warning = Limit(warning-dt,0,WARNING_TIME)
+        sirenTimer -= dt
+        if (sirenTimer <= 0) then
+            Sfx(7)
+            sirenTimer = 0.75
+        end
+    end
+    PlayerInput(dt)
+    // The walls are solid: they push the ship out, and the crash hurts it.
+    // Staying pressed against the same wall only blocks it.
+    if (PlayerInRock(px,py)) then
+        py = FreeY(px,py)
+        if (not onWall) then DamagePlayer() end
+        onWall = true
+    else
+        onWall = false
+    end
+    if (chainTimer > 0) then
+        chainTimer -= dt
+        if (chainTimer <= 0) then BreakChain() end
+    end
+    UpdateEnemies(dt)
+    UpdateGround(dt)
+    UpdateShots(dt)
+    UpdateRockets(dt)
+    if (midLive and state == MODE.PLAY) then UpdateMid(dt) end
+    if (bossLive and state == MODE.PLAY) then
+        if (bossDying > 0) then UpdateBossDeath(dt) else UpdateBoss(dt) end
+    end
+end
+
+// After the last boss: a rocket of fireworks every 0.3 s for five seconds,
+// and the ship speeds away to the right.
+func UpdateFinale(dt)
+    fireworkTimer -= dt
+    if (fireworkTimer <= 0 and screenTime < 5) then
+        foreach (var f in fireworks)
+            if (not f.live) then
+                f.live = true
+                f.x = random(40,280)
+                f.y = random(44,150)
+                f.age = 0.0
+                f.kind = random(0,4)
+                if (f.kind%2 == 0) then Burst(f.x,f.y) end
+                Sfx(1)
+                break
+            end
+        end
+        fireworkTimer = 0.3
+    end
+    foreach (var f in fireworks)
+        if (f.live) then
+            f.age += dt
+            if (f.age > 0.9) then f.live = false end
+        end
+    end
+    if (screenTime > 1.2 and px < 400) then px += (30+(screenTime-1.2)*90)*dt end
+end
+
+func DrawFireworks()
+    foreach (var f in fireworks)
+        if (f.live) then
+            // Twelve sparks in a ring that grows; the outer ones dim.
+            var r = 6+f.age*64
+            draw.color = FIREWORK_COLORS[f.kind]
+            if (f.age > 0.55) then draw.color = 0x6F8CA3 end
+            for (var k=0; k<12; k++)
+                var a = k*0.5236+f.kind*0.2
+                var sx = int(f.x+Math.cos(a)*r)
+                var sy = int(f.y+Math.sin(a)*r+f.age*f.age*30)
+                draw.rect(sx,sy,2,2,true)
+                if (f.age < 0.45) then draw.setPixel(int(f.x+Math.cos(a)*r*0.7),int(f.y+Math.sin(a)*r*0.7+f.age*f.age*30)) end
+            end
+        end
+    end
+end
+
+func Tick(dt)
+    if (paused) then return end
+    screenTime += dt
+    for (var i=0; i<28; i++)
+        starsX[i] -= starsSpeed[i]*dt
+        if (starsX[i] < 0) then starsX[i] += 320 end
+    end
+    UpdateEffects(dt)
+    if (state == MODE.PLAY) then
+        UpdatePlay(dt)
+    elsif (state == MODE.CLEAR and screenTime > 3.0) then
+        if (stage < TOTAL_STAGES) then
+            lives = Limit(lives+1,1,5)
+            energy = 100.0
+            BeginStage(stage+1)
+        else
+            state = MODE.WON
+            screenTime = 0.0
+            fireworkTimer = 0.4
+            ClearPool(orbs)
+            ClearPool(enemies)
+            SaveBest()
+            PlayTrack("Music/Victory.jmu",false)
+            println("MISSION ACCOMPLISHED | score=",score)
+        end
+    elsif (state == MODE.WON) then
+        UpdateFinale(dt)
+    elsif (state == MODE.TITLE and hardwareDemo and screenTime > 5) then
+        autoPilot = true
+        NewRun()
+    end
+    if (autoPilot and ((state == MODE.LOST and screenTime > 7) or (state == MODE.WON and screenTime > 14))) then
+        NewRun()
+    end
+end
+
+func Paint(s,x,y,frame)
+    s.x = int(x)+shakeX
+    s.y = int(y)
+    s.frame = frame
+    draw.sprite(s)
+end
+
+func Label(x,y,text,color)
+    draw.color = color
+    draw.text(x,y,text)
+end
+
+func Panel(x,y,w,h)
+    draw.color = 0x101B30
+    draw.rect(x,y,w,h,true)
+    draw.color = 0x3A627A
+    draw.rect(x,y,w,h,false)
+    draw.color = CYAN
+    draw.line(x,y,x+22,y)
+    draw.line(x+w-22,y+h-1,x+w-1,y+h-1)
+end
+
+func Background()
+    draw.cls(SPACE)
+    for (var i=0; i<28; i++)
+        var sx = int(starsX[i])
+        var sy = int(starsY[i])
+        if (i%3 == 0) then
+            draw.color = 0x40526E
+            draw.setPixel(sx,sy)
+        elsif (i%3 == 1) then
+            draw.color = 0x6F8CA3
+            draw.line(sx,sy,sx+2,sy)
+        else
+            // The fastest layer: single bright dots, so they are not
+            // mistaken for shots.
+            draw.color = 0x91BBC4
+            draw.setPixel(sx,sy)
+        end
+    end
+    // The scene's camera only moves sideways (its bounds keep y at 0), so the
+    // shake is sideways too: the camera steps back, the world steps right.
+    room.scene.setCamera(scroll-shakeX,0)
+    // Each sector's Draw paints its nebula (an image layer that scrolls at a
+    // tenth of the speed, far behind) and then the fortress.
+    if (stage == 1) then
+        OrbitDraw(room)
+    elsif (stage == 2) then
+        FoundryDraw(room)
+    elsif (stage == 3) then
+        RiftDraw(room)
+    else
+        CoreDraw(room)
+    end
+end
+
+func HUD()
+    draw.color = 0x0D1729
+    draw.rect(0,0,320,16,true)
+    draw.color = 0x28556B
+    draw.line(0,16,319,16)
+    Label(7,4,"SC "+str(score),WHITE)
+    Label(98,4,"HI "+str(best),GOLD)
+    // Ships left: a small arrow and the count.
+    draw.color = WHITE
+    draw.polygon([170,4, 170,11, 179,8],true)
+    Label(183,4,"x"+str(lives),WHITE)
+    Label(223,4,"HULL",CYAN)
+    for (var i=0; i<HULL_MAX; i++)
+        draw.color = 0x253246
+        if (i < hull) then
+            draw.color = CYAN
+            if (hull == 1) then draw.color = 0xF57567 end
+        end
+        draw.rect(258+i*19,4,16,7,true)
+    end
+    draw.color = 0x0D1729
+    draw.rect(0,224,320,16,true)
+    // Sector, gun level and, with launchers, M and how many.
+    var arms = "0"+str(stage)+" "+str(weapon)+"x"
+    if (missiles > 0) then arms = arms+" M"+str(missiles) end
+    Label(7,228,arms,WHITE)
+    Label(85,228,"PULSE",CYAN)
+    draw.color = 0x253246
+    draw.rect(132,229,55,5,true)
+    draw.color = GOLD
+    draw.rect(133,230,int(energy*0.53),3,true)
+    if (energy >= 100) then Label(195,228,"READY",GOLD) end
+    if (autoPilot) then Label(270,228,"DEMO",GOLD) else Label(270,228,"JARU",0x567D91) end
+    if (bossLive) then
+        Label(69,20,bossNames[stage-1],GOLD)
+        draw.color = 0x253246
+        draw.rect(143,21,98,5,true)
+        draw.color = 0xF57567
+        draw.rect(144,22,int(96*Limit(bossHP,0,bossMax)/bossMax),3,true)
+    end
+    if (midLive and not midLeaving) then
+        Label(69,20,"WARDEN",GOLD)
+        draw.color = 0x253246
+        draw.rect(143,21,98,5,true)
+        draw.color = 0xF57567
+        draw.rect(144,22,int(96*Limit(midHP,0,midMax)/midMax),3,true)
+    end
+    // The chain multiplier and the time left to keep it going.
+    if (multiplier > 1) then
+        Panel(3,18,24,17)
+        Label(7,20,"x"+str(multiplier),GOLD)
+        draw.color = GOLD
+        draw.rect(7,30,int(18*chainTimer/CHAIN_TIME),2,true)
+    end
+end
+
+// A dark red band with hazard stripes, a big blinking WARNING and the name
+// of the boss that is coming. It sits at the bottom, just above the HUD and
+// over the floor, so it hides as little of the play area as it can.
+func DrawWarning()
+    draw.color = 0x3A0A10
+    draw.rect(0,191,320,32,true)
+    draw.color = 0x20242C
+    draw.rect(0,191,320,4,true)
+    draw.rect(0,219,320,4,true)
+    draw.color = 0xE8C228
+    for (var i=-8; i<328; i+=16)
+        draw.polygon([i,191, i+8,191, i+4,194, i-4,194],true)
+        draw.polygon([i,219, i+8,219, i+4,222, i-4,222],true)
+    end
+    if (int(warning*4)%2 == 0) then
+        draw.color = 0xFF6450
+        for (var k=0; k<7; k++)
+            var glyph = WARN_GLYPHS[WARN_WORD[k]]
+            for (var row=0; row<7; row++)
+                var bits = glyph[row]
+                for (var col=0; col<5; col++)
+                    if (bits%2 == 1) then draw.rect(14+k*20+(4-col)*3,197+row*3,3,3,true) end
+                    bits = int(bits/2)
+                end
+            end
+        end
+    end
+    var name = bossNames[stage-1]+" APPROACHING"
+    Label(234-int(len(name)*3.5),203,name,WHITE)
+end
+
+func DrawPlay()
+    foreach (var g in ground)
+        if (g.live) then
+            var gx = g.x-scroll
+            if (g.kind == 0) then Paint(turretArt,gx,g.y,int(g.home))
+            elsif (g.kind == 1) then Paint(turretTopArt,gx,g.y,int(g.home))
+            else
+                // Tracks roll while it moves; frames 2 and 3 face right.
+                var frame = 0
+                if (g.home <= 0) then frame = int(g.age*8)%2 end
+                if (g.vx > 0) then frame += 2 end
+                Paint(tankArt,gx,g.y,frame)
+            end
+            if (g.hit > 0) then
+                draw.color = WHITE
+                draw.circle(int(gx)+shakeX,int(g.y),4,false)
+            end
+        end
+    end
+    foreach (var e in enemies)
+        if (e.live) then
+            if (e.hit > 0) then
+                // Knocked back two pixels, with a white spark on its nose.
+                Paint(fleet[e.kind],e.x+2,e.y,0)
+                draw.color = WHITE
+                draw.circle(int(e.x)-9+shakeX,int(e.y),3,true)
+            else
+                Paint(fleet[e.kind],e.x,e.y,0)
+            end
+            if (e.kind == 5 and e.vx > 0 and e.age-e.vx < 0.4) then
+                draw.color = GOLD
+                draw.line(int(e.x)-26+shakeX,int(e.y),int(e.x)-17+shakeX,int(e.y))
+            end
+        end
+    end
+    foreach (var e in pickups)
+        if (e.live) then
+            if (e.kind == 0) then Paint(powerArt,e.x,e.y,0)
+            elsif (e.kind == 2) then Paint(podArt,e.x,e.y,0)
+            else Paint(repairArt,e.x,e.y,0) end
+        end
+    end
+    if (midLive) then
+        Paint(wardenArt,mx,my,0)
+        if (midHit > 0) then
+            draw.color = WHITE
+            draw.circle(int(mx)-2+shakeX,int(my),9,false)
+        end
+    end
+    if (bossLive) then
+        if (bossDying > 0) then
+            Paint(bossArt,bx+(int(bossDying*40)%2)*3,by,0)
+        elsif (stage == 2 and ramState == 1) then
+            // CRUCIBLE shakes and its core flares before it rams.
+            Paint(bossArt,bx+(int(ramTimer*30)%2)*2,by,0)
+            draw.color = GOLD
+            draw.circle(int(bx)-1+shakeX,int(by),13+int(ramTimer*30)%3,false)
+        else
+            Paint(bossArt,bx,by,0)
+        end
+        if (bossHit > 0) then
+            draw.color = WHITE
+            draw.circle(int(bx-5)+shakeX,int(by),6,false)
+        end
+    end
+    foreach (var b in shots)
+        if (b.live) then Paint(boltArt,b.x,b.y,0) end
+    end
+    foreach (var m in rockets)
+        if (m.live) then
+            var frame = 0
+            if (m.vy < -0.4*abs(m.vx)) then frame = 1 end
+            if (m.vy > 0.4*abs(m.vx)) then frame = 2 end
+            // A short trail of smoke behind it.
+            draw.color = 0x56677A
+            var speed = Math.sqrt(m.vx*m.vx+m.vy*m.vy)
+            if (speed < 1) then speed = 1 end
+            draw.setPixel(int(m.x-m.vx/speed*8)+shakeX,int(m.y-m.vy/speed*8))
+            draw.setPixel(int(m.x-m.vx/speed*11)+shakeX,int(m.y-m.vy/speed*11))
+            Paint(missileArt,m.x,m.y,frame)
+        end
+    end
+    foreach (var b in orbs)
+        if (b.live) then Paint(orbArt,b.x,b.y,0) end
+    end
+    if (state == MODE.WON) then DrawFireworks() end
+    if ((state == MODE.PLAY or state == MODE.CLEAR or state == MODE.WON) and respawn <= 0) then
+        if (invulnerable <= 0 or int(invulnerable*14)%2 == 0) then
+            Paint(playerArt,px,py,0)
+            // Small luminous core communicates the forgiving player hitbox.
+            draw.color = WHITE
+            draw.setPixel(int(px)+1+shakeX,int(py))
+        end
+    end
+    foreach (var e in sparks)
+        if (e.live) then Paint(explosionArt,e.x,e.y,Limit(int(e.age/0.12),0,2)) end
+    end
+    if (flash > 0) then
+        draw.color = CYAN
+        draw.circle(int(px)+shakeX,int(py),int((0.46-flash)*710),false)
+        draw.circle(int(px)+shakeX,int(py),int((0.46-flash)*700)+4,false)
+    end
+    if (hurtFlash > 0) then
+        draw.color = 0xF57567
+        draw.rect(1,18,318,203,false)
+    end
+    HUD()
+    if (passNotice > 0 and int(passNotice*4)%2 == 0) then
+        Label(108,40,"NARROW PASSAGE",GOLD)
+    end
+    if (warning > 0) then DrawWarning() end
+    if (state == MODE.PLAY and elapsed < 2.7) then
+        Panel(59,86,202,54)
+        Label(80,96,"SECTOR 0"+str(stage),GOLD)
+        Label(80,115,sectorNames[stage-1],WHITE)
+    end
+end
+
+// Small code-native display lettering: identical on SDL and LovyanGFX fonts.
+// C, O, R, E, W, A, K, E in 5 x 7 blocks.
+var LOGO = [
+    [14,17,16,16,16,17,14],
+    [14,17,17,17,17,17,14],
+    [30,17,17,30,20,18,17],
+    [31,16,16,30,16,16,31],
+    [17,17,17,21,21,27,17],
+    [14,17,17,31,17,17,17],
+    [17,18,20,24,20,18,17],
+    [31,16,16,30,16,16,31]
+]
+
+func DrawLogo()
+    for (var letter=0; letter<8; letter++)
+        for (var row=0; row<7; row++)
+            var bits = LOGO[letter][row]
+            for (var col=0; col<5; col++)
+                if (bits%2 == 1) then
+                    draw.color = 0x183C58
+                    draw.rect(47+letter*24+(4-col)*4,71+row*4,4,4,true)
+                    draw.color = WHITE
+                    if (row > 3) then draw.color = CYAN end
+                    draw.rect(45+letter*24+(4-col)*4,69+row*4,4,4,true)
+                end
+                bits = int(bits/2)
+            end
+        end
+    end
+end
+
+func Title()
+    Panel(24,39,272,157)
+    Label(44,50,"DEEP SPACE INTERCEPTOR / 01",CYAN)
+    DrawLogo()
+    Paint(playerArt,258,83,0)
+    draw.color = 0x2A4A62
+    draw.line(43,120,276,120)
+    Label(46,131,"BREAK THE LINE. REACH THE CORE.",0xA3B7C7)
+    if (int(screenTime*2)%2 == 0) then
+        if (hardwareDemo) then Label(66,156,"DEMO STARTS AUTOMATICALLY",GOLD)
+        elsif (platform() == HW_WIN32) then Label(72,156,"ENTER  /  LAUNCH MISSION",WHITE)
+        else Label(83,156,"START / LAUNCH MISSION",WHITE) end
+    end
+    if (platform() == HW_WIN32) then
+        Label(51,178,"ARROWS MOVE  Z FIRE  X PULSE",CYAN)
+        draw.color = SPACE
+        draw.rect(42,205,238,13,true)
+        Label(56,208,"P PAUSE   D DEMO   ESC EXIT",0xA3B7C7)
+    elsif (not hardwareDemo) then
+        Label(51,178,"STICK MOVE  A FIRE  B PULSE",CYAN)
+        draw.color = SPACE
+        draw.rect(42,205,238,13,true)
+        Label(77,208,"START PAUSE  SELECT DEMO",0xA3B7C7)
+    end
+    Label(8,4,"COREWAKE FLIGHT SYSTEMS",0x91BBC4)
+    Label(238,4,"320 x 240",0x91BBC4)
+    draw.color = 0x0D1729
+    draw.rect(0,224,320,16,true)
+    Label(100,229,"ORIGINAL / JARU",0x91BBC4)
+end
+
+func Centered(y,text,color)
+    Label(160-int(len(text)*3.5),y,text,color)
+end
+
+// The end of the campaign: the four guardians that fell, the score and,
+// if it is one, the new record.
+func Finale()
+    Panel(30,46,260,150)
+    Centered(58,"MISSION ACCOMPLISHED",GOLD)
+    Centered(76,"THE LINE IS BROKEN",CYAN)
+    draw.color = 0x2A4A62
+    draw.line(48,92,272,92)
+    Centered(100,"NEMESIS    CRUCIBLE",0xA3B7C7)
+    Centered(114,"BOREALIS    HELIOS",0xA3B7C7)
+    draw.line(48,130,272,130)
+    Centered(138,"SCORE  "+str(score),WHITE)
+    Centered(154,"BEST   "+str(best),CYAN)
+    if (score > runBest and int(screenTime*3)%2 == 0) then Centered(168,"NEW RECORD",GOLD) end
+    if (screenTime > 7) then
+        if (platform() == HW_WIN32) then Centered(182,"ENTER / FLY AGAIN",WHITE)
+        else Centered(182,"START / FLY AGAIN",WHITE) end
+    end
+end
+
+func Render()
+    shakeX = 0
+    if (shake > 0 and not paused) then
+        shakeX = int(abs(Math.sin(screenTime*83))*shakePower+0.5)
+    end
+    Background()
+    if (state == MODE.TITLE) then
+        Title()
+    else
+        DrawPlay()
+        if (paused) then
+            Panel(84,90,152,51)
+            Label(128,102,"PAUSED",WHITE)
+            Label(104,122,"P TO CONTINUE",CYAN)
+        elsif (state == MODE.CLEAR) then
+            Panel(60,85,200,63)
+            Label(86,99,"SECTOR CLEAR",GOLD)
+            Label(83,123,"BONUS +"+str(2500*stage),WHITE)
+        elsif (state == MODE.WON) then
+            if (screenTime > 5) then Finale() end
+        elsif (state == MODE.LOST) then
+            Panel(37,69,246,109)
+            Label(98,86,"SIGNAL LOST",GOLD)
+            Label(87,108,"SCORE  "+str(score),WHITE)
+            Label(87,125,"BEST   "+str(best),CYAN)
+            if (score > runBest and int(screenTime*3)%2 == 0) then Label(203,125,"NEW!",GOLD) end
+            if (platform() == HW_WIN32) then Label(77,151,"ENTER / FLY AGAIN",WHITE)
+            else Label(77,151,"START / FLY AGAIN",WHITE) end
+        end
+    end
+end
+
+func HandleInput()
+    // No room runs an update in this game, so the gamepad is read here.
+    SceneInputRead()
+    Input.update()
+    if (Input.justPressed(KEY.QUIT)) then quit = true end
+    if (Input.justPressed(KEY.DEMO)) then
+        autoPilot = not autoPilot
+        if (state != MODE.PLAY) then NewRun() end
+    end
+    if (Input.justPressed(KEY.PAUSE) and state == MODE.PLAY) then
+        paused = not paused
+        if (audioReady) then
+            if (paused) then Sound.stopMusic() else Sound.playMusic(true) end
+        end
+    end
+    var start = Input.justPressed(KEY.START) or Input.justPressed(KEY.FIRE) or Input.justPressed(KEY.PULSE)
+    // On the gamepad, Start is the pause control; on the title it also launches.
+    if (platform() != HW_WIN32 and Input.justPressed(KEY.PAUSE)) then start = true end
+    var finished = state == MODE.WON and screenTime > 7
+    if (start and (state == MODE.TITLE or state == MODE.LOST or finished)) then
+        NewRun()
+    end
+end
+
+// ENTRY POINT (the verification harness imports everything above this line).
+Initialize()
+// The VM keeps the pace: Display.update() waits until the next 1/30 s frame is
+// due, and Display.dt is the length of the previous frame, in seconds.
+Display.fps = 30
+while (not quit)
+    var dt = Limit(Display.dt,0.001,0.05)
+    HandleInput()
+    Tick(dt)
+    Render()
+    Display.update()
+end
+SaveBest()
+if (audioReady) then Sound.stopAll() end
+Display.close()
